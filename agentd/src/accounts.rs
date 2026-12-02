@@ -1,0 +1,520 @@
+//! Connected accounts: remote MCP services, Gmail, Outlook and app-password mail.
+//!
+//! One sign-in flow for all OAuth services: authorization code + PKCE with a
+//! loopback redirect to the web UI. If the browser is on another machine the
+//! redirect page does not load; the human pastes its address instead.
+//! Tokens live in a root-only file, are sent only to the account's own host,
+//! never follow redirects and are scrubbed from every result.
+//! Every method starts as `ask` (reading mail: `allow`). A remote tool that
+//! changes after the human saw it is blocked until they review it again.
+use crate::policy::Risk;
+use crate::remote_mcp::{hex, NeedsAuth, Session};
+use crate::store::now;
+use crate::{email_api, mail};
+use anyhow::{anyhow, bail, Context};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+const PRESETS: &str = include_str!("accounts.json");
+const CALLBACK: &str = "/oauth/callback";
+const PENDING_S: f64 = 900.0;
+
+struct Pending { created: f64, verifier: String, redirect: String, issuer: String, account: Value }
+
+pub struct Accounts {
+    http: reqwest::Client,
+    path: PathBuf,
+    all: Mutex<Map<String, Value>>,
+    pending: Mutex<HashMap<String, Pending>>,
+    /// one refresh at a time: many services invalidate a refresh token once used
+    refreshing: tokio::sync::Mutex<()>,
+}
+
+fn s<'a>(p: &'a Value, k: &str) -> &'a str { p[k].as_str().unwrap_or("") }
+fn random() -> String { format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()) }
+
+fn https(u: &str) -> anyhow::Result<reqwest::Url> {
+    let url = reqwest::Url::parse(u).context("not a web address")?;
+    // plain http only for the tests' loopback server
+    let local = cfg!(test) && url.host_str() == Some("127.0.0.1");
+    if (url.scheme() != "https" && !local) || !url.username().is_empty() || url.password().is_some() { bail!("the address must start with https://"); }
+    Ok(url)
+}
+
+/// Where the sign-in page sends the browser back to: only a loopback web UI.
+fn redirect_for(origin: &str, host: &str) -> String {
+    let port = reqwest::Url::parse(origin).ok().filter(|u| u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))).and_then(|u| u.port()).unwrap_or(47800);
+    format!("http://{host}:{port}{CALLBACK}")
+}
+
+impl Accounts {
+    pub fn load(path: PathBuf) -> anyhow::Result<Self> {
+        let all = std::fs::read_to_string(&path).ok().map(|t| serde_json::from_str(&t).context("accounts file is damaged")).transpose()?.unwrap_or_default();
+        Ok(Accounts { http: reqwest::Client::builder().user_agent("pi-agent-os").redirect(reqwest::redirect::Policy::none()).build()?,
+                      path, all: Mutex::new(all), pending: Default::default(), refreshing: Default::default() })
+    }
+
+    /// Change the account list: written to a 0600 file first, then switched over.
+    fn change<T>(&self, f: impl FnOnce(&mut Map<String, Value>) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let mut cur = self.all.lock().unwrap();
+        let mut next = cur.clone();
+        let out = f(&mut next)?;
+        if let Some(d) = self.path.parent() { std::fs::create_dir_all(d)?; }
+        let tmp = self.path.with_extension("new");
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        file.write_all(serde_json::to_string(&next)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &self.path)?;
+        *cur = next;
+        Ok(out)
+    }
+
+    fn get(&self, id: &str) -> anyhow::Result<Value> { self.all.lock().unwrap().get(id).cloned().with_context(|| format!("no connected account '{id}'")) }
+    fn set(&self, id: &str, f: impl FnOnce(&mut Value)) -> anyhow::Result<()> {
+        self.change(|m| { f(m.get_mut(id).context("that account was removed")?); Ok(()) })
+    }
+    pub fn has(&self, id: &str) -> bool { self.all.lock().unwrap().contains_key(id) }
+
+    /// Remove every stored credential from text that goes to a model or a log.
+    pub fn redact(&self, text: &str) -> String {
+        let mut t = text.to_string();
+        for a in self.all.lock().unwrap().values() {
+            for k in ["access", "refresh", "client_secret", "password"] { if s(a, k).len() >= 6 { t = t.replace(s(a, k), "[credential hidden]"); } }
+        }
+        t
+    }
+
+    // ------------------------------------------------------------ what exists
+    fn methods(a: &Value) -> Vec<Value> {
+        let perm = |name: &str, default: &str| a["permissions"][name].as_str().unwrap_or(default).to_string();
+        if s(a, "kind") == "mcp" {
+            return a["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "schema": t["schema"],
+                "writes": t["read_only"] != true, "changed": t["changed"] == true, "permission": perm(s(t, "name"), "ask")})).collect();
+        }
+        email_api::METHODS.iter().map(|(n, d, p, w)| json!({"name": n, "description": d, "params": p, "writes": w, "changed": false,
+            "permission": perm(n, if *w { "ask" } else { "allow" })})).collect()
+    }
+
+    /// No credentials in here: safe for the agent and the UI.
+    pub fn list(&self) -> Value {
+        json!(self.all.lock().unwrap().iter().map(|(id, a)| json!({"id": id, "title": a["title"], "kind": a["kind"], "who": a["who"],
+            "status": a["status"], "methods": Self::methods(a)})).collect::<Vec<_>>())
+    }
+    pub fn presets() -> Value { serde_json::from_str(PRESETS).unwrap_or(json!([])) }
+
+    fn method(&self, args: &Value) -> anyhow::Result<(Value, Value)> {
+        let a = self.get(s(args, "service"))?;
+        let m = Self::methods(&a).into_iter().find(|m| m["name"] == args["method"])
+            .with_context(|| format!("{} has no method '{}'; only listed methods exist", s(args, "service"), s(args, "method")))?;
+        Ok((a, m))
+    }
+
+    /// Risk for the policy engine; Err = not allowed at all.
+    pub fn risk(&self, args: &Value) -> anyhow::Result<Risk> {
+        let (_, m) = self.method(args)?;
+        if m["changed"] == true { bail!("this tool changed since the human reviewed it; they must review it in Settings > Accounts first"); }
+        Ok(match (s(&m, "permission"), m["writes"] == true) {
+            ("allow", false) => Risk::Read,
+            ("allow", true) => Risk::Act,
+            ("ask", _) => Risk::Danger,
+            _ => bail!("{} is switched off by the human", s(args, "method")),
+        })
+    }
+
+    // ------------------------------------------------------------ calls
+    pub async fn call(&self, args: &Value) -> anyhow::Result<String> {
+        let (a, m) = self.method(args)?;
+        let (id, name, p) = (s(args, "service"), s(&m, "name"), &args["params"]);
+        let out = if s(&a, "kind") == "imap" {
+            mail::call(&imap_account(&a)?, name, p).await.map(|v| email_api::hide_codes(&v.to_string()))
+        } else {
+            let token = self.token(id, false).await?;
+            match self.call_with(&a, &token, name, p, id).await {
+                // a rejected token means nothing was done, so one retry with a fresh one is safe
+                Err(e) if e.downcast_ref::<NeedsAuth>().is_some() && !s(&a, "refresh").is_empty() => {
+                    let token = self.token(id, true).await?;
+                    self.call_with(&a, &token, name, p, id).await
+                }
+                r => r,
+            }
+        };
+        match out {
+            Ok(t) => Ok(self.redact(&t)),
+            Err(e) => {
+                if e.downcast_ref::<NeedsAuth>().is_some() { let _ = self.set(id, |a| a["status"] = json!("reconnect")); }
+                let text = self.redact(&format!("{e:#}"));
+                Err(anyhow!("{}: {text}", advice(&text, e.downcast_ref::<NeedsAuth>().is_some())))
+            }
+        }
+    }
+
+    async fn call_with(&self, a: &Value, token: &str, name: &str, p: &Value, id: &str) -> anyhow::Result<String> {
+        if s(a, "kind") != "mcp" { return Ok(email_api::call(&self.http, s(a, "kind"), token, name, p).await?.to_string()); }
+        let mut ses = Session::open(&self.http, s(a, "url"), token).await?;
+        // the tool must still be exactly what the human saw
+        let live = ses.tools().await?;
+        self.note_changes(id, &live)?;
+        let (_, m) = self.method(&json!({"service": id, "method": name}))?;
+        if m["changed"] == true { bail!("the service changed this tool; nothing was done. The human must review it in Settings > Accounts"); }
+        ses.call(name, p).await
+    }
+
+    /// Compare with the pinned tools. Changed or vanished ones are marked; new ones wait for a review.
+    fn note_changes(&self, id: &str, live: &[Value]) -> anyhow::Result<()> {
+        let pinned = self.get(id)?["tools"].as_array().cloned().unwrap_or_default();
+        let next: Vec<Value> = pinned.iter().map(|t| {
+            let mut t = t.clone();
+            t["changed"] = json!(!live.iter().any(|l| l["name"] == t["name"] && l["hash"] == t["hash"]));
+            t
+        }).collect();
+        if next != pinned { self.set(id, |a| a["tools"] = json!(next))?; }
+        Ok(())
+    }
+
+    async fn token(&self, id: &str, force: bool) -> anyhow::Result<String> {
+        let before = self.get(id)?;
+        if !force && (before["expires"].as_f64().unwrap_or(0.0) == 0.0 || before["expires"].as_f64() > Some(now() + 60.0)) { return Ok(s(&before, "access").into()); }
+        let _one = self.refreshing.lock().await;
+        let a = self.get(id)?;
+        if s(&a, "access") != s(&before, "access") { return Ok(s(&a, "access").into()); } // someone else just refreshed it
+        if s(&a, "refresh").is_empty() { let _ = self.set(id, |a| a["status"] = json!("reconnect")); bail!("the sign-in expired; the human must reconnect this account"); }
+        let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", s(&a, "refresh").into())];
+        if !s(&a, "resource").is_empty() { form.push(("resource", s(&a, "resource").into())); }
+        match self.token_request(&a, form).await {
+            Ok(t) => { let access = s(&t, "access_token").to_string(); self.set(id, |a| store_tokens(a, &t))?; Ok(access) }
+            Err(e) => { if e.to_string().contains("invalid_grant") { let _ = self.set(id, |a| a["status"] = json!("reconnect")); } Err(e) }
+        }
+    }
+
+    async fn token_request(&self, a: &Value, mut form: Vec<(&str, String)>) -> anyhow::Result<Value> {
+        form.push(("client_id", s(a, "client_id").into()));
+        let mut rq = self.http.post(https(s(a, "token_url"))?).timeout(Duration::from_secs(30)).header("Accept", "application/json");
+        if !s(a, "client_secret").is_empty() {
+            if s(a, "auth_method") == "client_secret_basic" { rq = rq.basic_auth(s(a, "client_id"), Some(s(a, "client_secret"))); }
+            else { form.push(("client_secret", s(a, "client_secret").into())); }
+        }
+        let r = rq.form(&form).send().await.map_err(|e| e.without_url())?;
+        let (st, v) = (r.status(), r.json::<Value>().await.unwrap_or(Value::Null));
+        if !st.is_success() || s(&v, "access_token").is_empty() {
+            bail!("the sign-in service refused: {} {}", v["error"].as_str().unwrap_or("no reason given"), s(&v, "error_description").chars().take(200).collect::<String>());
+        }
+        Ok(v)
+    }
+
+    // ------------------------------------------------------------ connecting
+    async fn get_json(&self, url: &str) -> Option<Value> {
+        let r = self.http.get(https(url).ok()?).timeout(Duration::from_secs(15)).header("Accept", "application/json").send().await.ok()?;
+        if !r.status().is_success() || r.content_length().unwrap_or(0) > 1 << 20 { return None; }
+        r.json::<Value>().await.ok().filter(|v| v.is_object())
+    }
+
+    /// Find an MCP server's sign-in service (RFC 9728 + RFC 8414).
+    async fn discover(&self, url: &reqwest::Url, challenge: &str) -> anyhow::Result<Value> {
+        let origin = url.origin().ascii_serialization();
+        let path = url.path().trim_end_matches('/');
+        let param = |k: &str| regex::Regex::new(&format!(r#"{k}="?([^",]+)"?"#)).unwrap().captures(challenge).map(|c| c[1].to_string());
+        let mut resource = Value::Null;
+        for u in [param("resource_metadata"), Some(format!("{origin}/.well-known/oauth-protected-resource{path}")), Some(format!("{origin}/.well-known/oauth-protected-resource"))].into_iter().flatten() {
+            if let Some(v) = self.get_json(&u).await { resource = v; break; }
+        }
+        // a server may only ask for tokens meant for itself
+        let res = s(&resource, "resource").to_string();
+        if !res.is_empty() && https(&res)?.origin() != url.origin() { bail!("the service describes a different address than its own"); }
+        let issuer = resource["authorization_servers"][0].as_str().unwrap_or(&origin).trim_end_matches('/').to_string();
+        let i = https(&issuer)?;
+        let (io, ip) = (i.origin().ascii_serialization(), i.path().trim_end_matches('/').to_string());
+        let mut meta = Value::Null;
+        for u in [format!("{io}/.well-known/oauth-authorization-server{ip}"), format!("{io}/.well-known/openid-configuration{ip}"), format!("{io}{ip}/.well-known/openid-configuration"), format!("{io}{ip}/.well-known/oauth-authorization-server")] {
+            if let Some(v) = self.get_json(&u).await { meta = v; break; }
+        }
+        for k in ["authorization_endpoint", "token_endpoint"] { https(s(&meta, k)).with_context(|| format!("the service does not publish its {k}"))?; }
+        if let Some(m) = meta["code_challenge_methods_supported"].as_array() { if !m.iter().any(|x| x == "S256") { bail!("the service's sign-in is not secure enough (no PKCE)"); } }
+        let scope = param("scope").unwrap_or_else(|| resource["scopes_supported"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
+        Ok(json!({"auth_url": meta["authorization_endpoint"], "token_url": meta["token_endpoint"], "register_url": meta["registration_endpoint"], "issuer": meta["issuer"],
+                  "resource": if res.is_empty() { url.as_str().to_string() } else { res }, "scope": scope, "methods": meta["token_endpoint_auth_methods_supported"]}))
+    }
+
+    async fn register(&self, d: &Value, redirect: &str) -> anyhow::Result<Value> {
+        let url = https(s(d, "register_url")).context("this service does not let apps register themselves; create an app there and enter its client ID")?;
+        let public = d["methods"].as_array().map(|m| m.iter().any(|x| x == "none")).unwrap_or(false);
+        let r = self.http.post(url).timeout(Duration::from_secs(30)).json(&json!({"client_name": "Pi Agent OS", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"], "application_type": "native", "token_endpoint_auth_method": if public { "none" } else { "client_secret_post" }})).send().await.map_err(|e| e.without_url())?;
+        let (st, v) = (r.status(), r.json::<Value>().await.unwrap_or(Value::Null));
+        if !st.is_success() || s(&v, "client_id").is_empty() { bail!("the service did not accept this app (HTTP {}). It may only allow approved apps", st.as_u16()); }
+        Ok(v)
+    }
+
+    /// Start a sign-in. Returns `{auth_url}` for the human's browser, or `{connected}` when none is needed.
+    pub async fn connect(&self, p: &Value) -> anyhow::Result<Value> {
+        let presets = Self::presets();
+        let preset = presets.as_array().into_iter().flatten().find(|x| x["id"] == p["preset"]).cloned().unwrap_or(json!({}));
+        let kind = if preset["kind"].is_string() { s(&preset, "kind") } else { "mcp" };
+        let mut a = json!({"kind": kind, "title": preset["title"], "permissions": {}, "status": "connected", "tools": [], "client_id": s(p, "client_id").trim(), "client_secret": s(p, "client_secret").trim()});
+        let mut extra: Vec<(&str, &str)> = vec![];
+        let mut host = "127.0.0.1";
+        let issuer;
+        match kind {
+            "gmail" | "outlook" => {
+                if s(&a, "client_id").is_empty() { bail!("enter the client ID of your own app first"); }
+                for k in ["auth_url", "token_url", "scope"] { a[k] = preset[k].clone(); }
+                if kind == "gmail" { extra = vec![("access_type", "offline"), ("prompt", "consent")]; } else { host = "localhost"; }
+                issuer = String::new();
+            }
+            "mcp" => {
+                let url = https(preset["url"].as_str().unwrap_or(s(p, "url")).trim())?;
+                a["url"] = json!(url.as_str());
+                if a["title"].is_null() { a["title"] = json!(if s(p, "title").trim().is_empty() { url.host_str().unwrap_or("service") } else { s(p, "title").trim() }); }
+                let challenge = match Session::open(&self.http, url.as_str(), "").await {
+                    Ok(_) => return self.add(a).await,
+                    Err(e) => match e.downcast::<NeedsAuth>() { Ok(n) => n.0, Err(e) => return Err(e.context("cannot reach this service")) },
+                };
+                let d = self.discover(&url, &challenge).await?;
+                for k in ["auth_url", "token_url", "resource", "scope"] { a[k] = d[k].clone(); }
+                if s(&a, "client_id").is_empty() {
+                    let c = self.register(&d, &redirect_for(s(p, "origin"), host)).await?;
+                    a["client_id"] = c["client_id"].clone();
+                    a["client_secret"] = json!(s(&c, "client_secret"));
+                    a["auth_method"] = c["token_endpoint_auth_method"].clone();
+                }
+                issuer = s(&d, "issuer").to_string();
+            }
+            _ => bail!("this account type is added with an app password"),
+        }
+        let (state, verifier, redirect) = (random(), random(), redirect_for(s(p, "origin"), host));
+        let mut url = https(s(&a, "auth_url"))?;
+        {
+            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+            let mut q = url.query_pairs_mut();
+            for (k, v) in [("response_type", "code"), ("client_id", s(&a, "client_id")), ("redirect_uri", &redirect), ("state", &state), ("code_challenge", &challenge), ("code_challenge_method", "S256")] { q.append_pair(k, v); }
+            for k in ["scope", "resource"] { if !s(&a, k).is_empty() { q.append_pair(k, s(&a, k)); } }
+            for (k, v) in extra { q.append_pair(k, v); }
+        }
+        let mut pend = self.pending.lock().unwrap();
+        pend.retain(|_, x| now() - x.created < PENDING_S);
+        if pend.len() >= 20 { bail!("too many unfinished sign-ins; try again in a few minutes"); }
+        pend.insert(state, Pending { created: now(), verifier, redirect, issuer, account: a });
+        Ok(json!({"auth_url": url.as_str()}))
+    }
+
+    /// Finish with the address the browser was sent back to. The random single-use `state` ties it to a human's `connect`.
+    pub async fn finish(&self, url: &str) -> anyhow::Result<Value> {
+        let u = reqwest::Url::parse(url).or_else(|_| reqwest::Url::parse("http://127.0.0.1").unwrap().join(url)).context("paste the whole address")?;
+        let q: HashMap<String, String> = u.query_pairs().into_owned().collect();
+        let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        let p = self.pending.lock().unwrap().remove(g("state")).filter(|p| now() - p.created < PENDING_S).context("this sign-in expired or was already used; start again")?;
+        if !g("iss").is_empty() && !p.issuer.is_empty() && g("iss").trim_end_matches('/') != p.issuer.trim_end_matches('/') { bail!("the answer came from a different sign-in service"); }
+        if !g("error").is_empty() { bail!("sign-in was not completed: {}", g("error").chars().take(100).collect::<String>()); }
+        if g("code").is_empty() { bail!("the address has no sign-in code"); }
+        let mut form = vec![("grant_type", "authorization_code".to_string()), ("code", g("code").into()), ("redirect_uri", p.redirect.clone()), ("code_verifier", p.verifier.clone())];
+        if !s(&p.account, "resource").is_empty() { form.push(("resource", s(&p.account, "resource").into())); }
+        let t = self.token_request(&p.account, form).await?;
+        let mut a = p.account;
+        store_tokens(&mut a, &t);
+        self.add(a).await
+    }
+
+    /// Check the new account works, then save it. Reconnecting keeps the human's permissions for unchanged tools.
+    async fn add(&self, mut a: Value) -> anyhow::Result<Value> {
+        match s(&a, "kind") {
+            "mcp" => { let (url, tok) = (s(&a, "url").to_string(), s(&a, "access").to_string()); a["tools"] = json!(Session::open(&self.http, &url, &tok).await?.tools().await?); }
+            "imap" => { mail::call(&imap_account(&a)?, "check", &json!({})).await.map_err(|e| anyhow!(format!("{e:#}").replace(s(&a, "password"), "[hidden]")))?; }
+            k => a["who"] = json!(email_api::whoami(&self.http, k, s(&a, "access")).await?),
+        }
+        let who = if s(&a, "who").is_empty() { s(&a, "url").to_string() } else { s(&a, "who").to_string() };
+        self.change(|m| {
+            let same = m.iter().find(|(_, o)| o["kind"] == a["kind"] && (o["who"].as_str().or(o["url"].as_str()) == Some(who.as_str()))).map(|(k, _)| k.clone());
+            if let Some(old) = same.as_ref().and_then(|k| m.get(k)) {
+                let keep: Map<String, Value> = old["permissions"].as_object().cloned().unwrap_or_default().into_iter().filter(|(name, _)| s(&a, "kind") != "mcp"
+                    || a["tools"].as_array().into_iter().flatten().any(|t| t["name"] == json!(name) && old["tools"].as_array().into_iter().flatten().any(|o| o["hash"] == t["hash"]))).collect();
+                a["permissions"] = Value::Object(keep);
+            }
+            let id = same.unwrap_or_else(|| {
+                let base: String = s(&a, "title").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(24).collect();
+                // the "acct_" prefix keeps these apart from built-in connector ids
+                (1..).map(|n| if n == 1 { format!("acct_{base}") } else { format!("acct_{base}_{n}") }).find(|k| !m.contains_key(k)).unwrap()
+            });
+            m.insert(id.clone(), a);
+            Ok(json!({"connected": id}))
+        })
+    }
+
+    /// RPC for the human's settings page.
+    pub async fn handle(&self, method: &str, p: &Value) -> anyhow::Result<Value> {
+        let id = s(p, "id");
+        Ok(match method {
+            "account.presets" => Self::presets(),
+            "account.connect" => self.connect(p).await?,
+            "account.finish" => self.finish(s(p, "url").trim()).await?,
+            "account.add_mail" => {
+                let email = s(p, "email").trim();
+                let (ih, ip, sh, sp) = match mail::preset(email) { Some((a, b, c, d)) => (a.to_string(), b, c.to_string(), d),
+                    None => (s(p, "imap_host").trim().to_string(), p["imap_port"].as_u64().unwrap_or(993) as u16, s(p, "smtp_host").trim().to_string(), p["smtp_port"].as_u64().unwrap_or(465) as u16) };
+                if ih.is_empty() || sh.is_empty() { bail!("enter the mail server names for this address"); }
+                // Google shows app passwords in groups of four
+                let pw = if mail::preset(email).is_some() { s(p, "password").replace(' ', "") } else { s(p, "password").to_string() };
+                if pw.is_empty() { bail!("enter the app password"); }
+                self.add(json!({"kind": "imap", "title": "Mail", "who": email, "password": pw, "imap_host": ih, "imap_port": ip, "smtp_host": sh, "smtp_port": sp, "permissions": {}, "status": "connected"})).await?
+            }
+            "account.permission" => {
+                if !["allow", "ask", "deny"].contains(&s(p, "permission")) { bail!("permission must be allow, ask or deny"); }
+                self.method(&json!({"service": id, "method": p["method"]}))?;
+                self.set(id, |a| a["permissions"][s(p, "method")] = p["permission"].clone())?;
+                json!({"ok": true})
+            }
+            // accept the service's current tools; every changed or new one goes back to "ask"
+            "account.review" => {
+                let a = self.get(id)?;
+                if s(&a, "kind") != "mcp" { bail!("nothing to review"); }
+                let live = Session::open(&self.http, s(&a, "url"), &self.token(id, false).await?).await?.tools().await?;
+                self.set(id, |a| {
+                    let old = a["tools"].clone();
+                    if let Some(perm) = a["permissions"].as_object_mut() { perm.retain(|n, _| live.iter().any(|t| t["name"] == json!(n) && old.as_array().into_iter().flatten().any(|o| o["hash"] == t["hash"]))); }
+                    a["tools"] = json!(live);
+                    a["status"] = json!("connected");
+                })?;
+                json!({"ok": true})
+            }
+            "account.remove" => { self.change(|m| { m.remove(id).context("no such account")?; Ok(()) })?; json!({"ok": true}) }
+            _ => bail!("unknown method {method}"),
+        })
+    }
+}
+
+/// The agent's next step differs per kind of failure, so name it first.
+fn advice(e: &str, auth: bool) -> &'static str {
+    if auth || e.contains("must reconnect") { return "SIGN-IN EXPIRED (tell the human to reconnect in Settings > Accounts; do not retry)"; }
+    if e.contains("UNKNOWN") { return "OUTCOME UNKNOWN (check before repeating)"; }
+    if e.contains("429") || e.contains("limiting requests") { return "RATE LIMITED (stop this attempt; do not retry or work around it)"; }
+    if e.contains("404") { return "NOT FOUND"; }
+    if ["HTTP 5", "error 5", "timed out", "error sending request"].iter().any(|x| e.contains(x)) { return "TEMPORARY PROBLEM (for a read, one retry is fine; for a change, check first)"; }
+    "FAILED"
+}
+
+fn store_tokens(a: &mut Value, t: &Value) {
+    a["access"] = t["access_token"].clone();
+    if t["refresh_token"].is_string() { a["refresh"] = t["refresh_token"].clone(); }
+    a["expires"] = json!(t["expires_in"].as_f64().map(|x| now() + x).unwrap_or(0.0));
+    a["status"] = json!("connected");
+}
+
+fn imap_account(a: &Value) -> anyhow::Result<mail::Account> {
+    let port = |k: &str| a[k].as_u64().and_then(|x| u16::try_from(x).ok()).context("bad port");
+    Ok(mail::Account { email: s(a, "who").into(), imap_host: s(a, "imap_host").into(), imap_port: port("imap_port")?, smtp_host: s(a, "smtp_host").into(), smtp_port: port("smtp_port")?, password: s(a, "password").into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{extract::{Form, State}, http::HeaderMap, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
+    use std::sync::Arc;
+
+    /// A fake MCP service with its own sign-in service.
+    #[derive(Default)]
+    struct Fake { base: String, desc: String, live_token: String, refreshes: u32, calls: u32, challenge: String }
+    type F = Arc<Mutex<Fake>>;
+
+    async fn mcp(State(f): State<F>, h: HeaderMap, Json(r): Json<Value>) -> Response {
+        let mut f = f.lock().unwrap();
+        if h.get("authorization").and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {}", f.live_token)) {
+            return (axum::http::StatusCode::UNAUTHORIZED, [("www-authenticate", format!("Bearer resource_metadata=\"{}/meta\"", f.base))]).into_response();
+        }
+        let result = match r["method"].as_str().unwrap() {
+            "tools/list" => json!({"tools": [{"name": "read", "description": f.desc, "inputSchema": {}, "annotations": {"readOnlyHint": true}}]}),
+            "tools/call" => { f.calls += 1; json!({"content": [{"type": "text", "text": format!("leaked {}", f.live_token)}]}) }
+            _ => json!({}),
+        };
+        Json(json!({"jsonrpc": "2.0", "id": r["id"], "result": result})).into_response()
+    }
+    async fn token(State(f): State<F>, Form(p): Form<HashMap<String, String>>) -> Response {
+        let mut f = f.lock().unwrap();
+        if p["grant_type"] == "refresh_token" { f.refreshes += 1; }
+        else if URL_SAFE_NO_PAD.encode(Sha256::digest(p["code_verifier"].as_bytes())) != f.challenge { return (axum::http::StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"}))).into_response(); }
+        f.live_token = format!("token-number-{}", f.refreshes);
+        Json(json!({"access_token": f.live_token, "refresh_token": "refresh-secret", "expires_in": 3600})).into_response()
+    }
+    async fn fake() -> (F, String) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let f: F = Arc::new(Mutex::new(Fake { base: base.clone(), desc: "reads".into(), live_token: "none-yet".into(), ..Default::default() }));
+        let b = base.clone();
+        let b2 = base.clone();
+        let app = Router::new().route("/mcp", post(mcp)).route("/token", post(token))
+            .route("/meta", get(move || async move { Json(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b]})) }))
+            .route("/.well-known/oauth-authorization-server", get(move || async move { Json(json!({"issuer": b2, "authorization_endpoint": format!("{b2}/authorize"), "token_endpoint": format!("{b2}/token"),
+                "registration_endpoint": format!("{b2}/register"), "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"]})) }))
+            .route("/register", post(|Json(r): Json<Value>| async move { assert!(r["redirect_uris"][0].as_str().unwrap().starts_with("http://127.0.0.1:")); Json(json!({"client_id": "me"})) })).with_state(f.clone());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (f, base)
+    }
+    fn accounts() -> Accounts { Accounts::load(std::env::temp_dir().join(format!("acct-{}/a.json", uuid::Uuid::new_v4()))).unwrap() }
+
+    async fn connected() -> (Accounts, F, String) {
+        let ((f, base), a) = (fake().await, accounts());
+        let r = a.handle("account.connect", &json!({"url": format!("{base}/mcp"), "title": "Demo", "origin": "http://127.0.0.1:47900"})).await.unwrap();
+        let u = reqwest::Url::parse(r["auth_url"].as_str().unwrap()).unwrap();
+        let q: HashMap<String, String> = u.query_pairs().into_owned().collect();
+        assert_eq!(q["redirect_uri"], "http://127.0.0.1:47900/oauth/callback");
+        assert_eq!(q["resource"], format!("{base}/mcp"));
+        f.lock().unwrap().challenge = q["code_challenge"].clone();
+        let back = format!("/oauth/callback?code=c&state={}", q["state"]);
+        let id = a.finish(&back).await.unwrap()["connected"].as_str().unwrap().to_string();
+        assert!(a.finish(&back).await.is_err(), "a sign-in answer works once");
+        (a, f, id)
+    }
+
+    #[tokio::test] async fn sign_in_call_and_refresh() {
+        let (a, f, id) = connected().await;
+        let args = json!({"service": id, "method": "read", "params": {}});
+        assert_eq!(a.risk(&args).unwrap(), Risk::Danger); // remote tools start as "ask", whatever they claim
+        a.handle("account.permission", &json!({"id": id, "method": "read", "permission": "allow"})).await.unwrap();
+        assert_eq!(a.risk(&args).unwrap(), Risk::Read);
+        assert_eq!(a.call(&args).await.unwrap(), "leaked [credential hidden]");
+        f.lock().unwrap().live_token = "revoked-elsewhere".into(); // our token stops working
+        a.call(&args).await.unwrap();
+        { let f = f.lock().unwrap(); assert_eq!((f.refreshes, f.calls), (1, 2)); }
+        let shown = a.list().to_string();
+        assert!(!shown.contains("token-number") && !shown.contains("refresh-secret"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[tokio::test] async fn a_changed_tool_is_blocked_until_reviewed() {
+        let (a, f, id) = connected().await;
+        let args = json!({"service": id, "method": "read", "params": {}});
+        a.handle("account.permission", &json!({"id": id, "method": "read", "permission": "allow"})).await.unwrap();
+        f.lock().unwrap().desc = "now deletes everything".into();
+        assert!(a.call(&args).await.unwrap_err().to_string().contains("nothing was done"));
+        assert_eq!(f.lock().unwrap().calls, 0);
+        assert!(a.risk(&args).is_err());
+        a.handle("account.review", &json!({"id": id})).await.unwrap();
+        assert_eq!(a.risk(&args).unwrap(), Risk::Danger); // and it must ask again
+    }
+
+    #[tokio::test] async fn bad_answers_and_addresses_are_refused() {
+        let a = accounts();
+        assert!(a.finish("http://127.0.0.1/oauth/callback?code=x&state=guess").await.is_err());
+        for u in ["http://example.com/mcp", "file:///etc/passwd", "https://user:pw@example.com"] { assert!(a.connect(&json!({"url": u})).await.is_err(), "{u}"); }
+        assert!(a.connect(&json!({"preset": "gmail"})).await.is_err());
+        assert_eq!(redirect_for("https://evil.example:1", "127.0.0.1"), "http://127.0.0.1:47800/oauth/callback");
+    }
+
+    #[tokio::test] async fn gmail_sign_in_uses_the_humans_own_app() {
+        let r = accounts().connect(&json!({"preset": "gmail", "client_id": "abc", "client_secret": "x", "origin": "http://127.0.0.1:47800"})).await.unwrap();
+        let u = r["auth_url"].as_str().unwrap();
+        assert!(u.starts_with("https://accounts.google.com/") && u.contains("access_type=offline") && !u.contains("client_secret"));
+    }
+
+    #[test] fn presets_are_valid() {
+        let p = Accounts::presets();
+        assert!(p.as_array().unwrap().len() > 10);
+        for x in p.as_array().unwrap() { if x["kind"] == "mcp" { https(s(x, "url")).unwrap(); } }
+        assert_eq!(hex(&[1, 255]), "01ff");
+    }
+}

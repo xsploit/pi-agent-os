@@ -3,17 +3,21 @@
 //!   agentd broker   root daemon (policy, tools, keys, D-Bus, socket, web UI)
 //!   agentd brain    the agent team (runs as user `agent`)
 //!   agent ...       command-line client (symlink to agentd)
+mod accounts;
 mod brain;
 mod broker;
 mod config;
 mod connectors;
 mod ctl;
 mod dbus;
+mod email_api;
 mod events;
 mod http;
 mod life;
 mod llm;
+mod mail;
 mod policy;
+mod remote_mcp;
 mod store;
 mod tools;
 

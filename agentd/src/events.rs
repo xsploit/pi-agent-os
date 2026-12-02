@@ -18,33 +18,33 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-pub fn local_hhmm_day() -> (String, i32) {
+pub fn local_hhmm() -> String {
     unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
-        (format!("{:02}:{:02}", tm.tm_hour, tm.tm_min), tm.tm_yday)
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
     }
 }
 
-pub fn due(goal: &Value, t: f64, hhmm: &str, yday: i32) -> bool {
+pub fn due(goal: &Value, t: f64, hhmm: &str) -> bool {
     let last = goal["last_run"].as_f64().unwrap_or(0.0);
     let every = goal["every_s"].as_f64().unwrap_or(0.0);
     let at = goal["at_hhmm"].as_str().unwrap_or("");
     if every > 0.0 && t - last >= every { return true; }
-    if !at.is_empty() && at == hhmm {
-        // once per day: last run must be more than 23h ago
-        return t - last > 23.0 * 3600.0 || last == 0.0 && yday >= 0;
-    }
-    false
+    // once per day at `at`, or later the same day when the Pi was off at that time
+    let minutes = |x: &str| x.split_once(':').and_then(|(h, m)| Some(h.parse::<f64>().ok()? * 60.0 + m.parse::<f64>().ok()?));
+    let (Some(now_m), Some(at_m)) = (minutes(hhmm), minutes(at)) else { return false };
+    let today = t - (now_m - at_m) * 60.0;
+    now_m >= at_m && goal["created"].as_f64().unwrap_or(t) <= today && last < today - 60.0
 }
 
 pub async fn scheduler(b: Arc<Broker>) {
     loop {
-        let (hhmm, yday) = local_hhmm_day();
+        let hhmm = local_hhmm();
         let t = now();
         for g in b.store.q("SELECT * FROM goals WHERE status='active'", params![]) {
-            if due(&g, t, &hhmm, yday) {
+            if due(&g, t, &hhmm) {
                 b.store.exec("UPDATE goals SET last_run=? WHERE id=?", params![t, g["id"].as_str().unwrap_or("")]);
                 let busy = b.store.one("SELECT id FROM tasks WHERE goal_id=? AND status IN ('queued','running')", params![g["id"].as_str().unwrap_or("")]);
                 if busy.is_some() { continue; }
@@ -186,13 +186,22 @@ mod tests {
     use super::*;
     #[test] fn goal_due() {
         let g = json!({"every_s": 3600, "last_run": 1000.0, "at_hhmm": ""});
-        assert!(!due(&g, 2000.0, "08:00", 1));
-        assert!(due(&g, 4700.0, "08:00", 1));
+        assert!(!due(&g, 2000.0, "08:00"));
+        assert!(due(&g, 4700.0, "08:00"));
         let g = json!({"every_s": 0, "last_run": 0.0, "at_hhmm": "08:00"});
-        assert!(due(&g, 100000.0, "08:00", 1));
-        assert!(!due(&g, 100000.0, "08:01", 1));
+        assert!(due(&g, 100000.0, "08:00"));
+        assert!(!due(&g, 100000.0, "08:01"));
         let g = json!({"every_s": 0, "last_run": 99990.0, "at_hhmm": "08:00"});
-        assert!(!due(&g, 100000.0, "08:00", 1));
+        assert!(!due(&g, 100000.0, "08:00"));
+    }
+    #[test] fn a_daily_goal_missed_while_off_runs_later_that_day() {
+        let day = 86400.0;
+        let g = |last: f64, created: f64| json!({"every_s": 0, "last_run": last, "created": created, "at_hhmm": "08:00"});
+        let at_ten = 10.0 * day;
+        assert!(due(&g(at_ten - 26.0 * 3600.0, 1.0), at_ten, "10:00")); // last ran yesterday at 8
+        assert!(!due(&g(at_ten - 7200.0, 1.0), at_ten, "10:00")); // ran today at 8
+        assert!(!due(&g(0.0, at_ten - 60.0), at_ten, "10:00")); // created after 8 today: starts tomorrow
+        assert!(!due(&g(at_ten - 26.0 * 3600.0, 1.0), at_ten - 3.0 * 3600.0, "07:00"));
     }
     #[test] fn filters() {
         assert!(journal_filter(r#"{"_SYSTEMD_UNIT":"piagent-broker.service","MESSAGE":"x"}"#).is_none());

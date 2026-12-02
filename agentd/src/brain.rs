@@ -80,7 +80,8 @@ fn life_tools() -> Vec<Value> {
           obj(json!({"action": {"type": "string", "enum": ["list", "read", "save"]}, "id": st, "name": st, "description": st, "body": st}), &["action"])),
         f("library", "The human's files. 'fetch' copies a file to ~/library and returns the path; 'save' adds a file from your home so the human can download it.",
           obj(json!({"action": {"type": "string", "enum": ["list", "fetch", "save"]}, "id": st, "path": st}), &["action"])),
-        f("connectors", "List connected services with their methods, params and permissions. Connect one by asking the human to open Settings > Connectors.", obj(json!({}), &[])),
+        f("connectors", "Connected services and accounts (email, Slack, MCP services...). Without `service`: what is connected. With it: that service's methods, params and permissions. To connect one, ask the human to open Settings.", obj(json!({"service": st}), &[])),
+        f("text_draft", "Prepare a text message (SMS). You cannot send texts: the human gets a card, opens it on their phone and presses send themselves. Never say it was sent.", obj(json!({"to": {"type": "string", "description": "phone number"}, "name": st, "body": st}), &["to", "body"])),
         f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
         f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
           obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
@@ -409,7 +410,20 @@ impl Run {
                 _ => c.call("item.list", json!({"kind": "file"})).await?.to_string(),
             },
             "agents" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("agents", json!({"task_id": self.task_id, "action": a["action"], "id": a["id"]})).await?, crate::broker::EXT_CLOSE),
-            "connectors" => c.call("connector.list", json!({})).await?.to_string(),
+            "connectors" => {
+                let mut all = c.call("account.list", json!({})).await?.as_array().cloned().unwrap_or_default();
+                all.extend(c.call("connector.list", json!({})).await?.as_array().cloned().unwrap_or_default());
+                // names and descriptions of remote tools come from outside
+                let text = if g("service").is_empty() {
+                    json!(all.iter().map(|x| json!({"service": x["id"], "title": x["title"], "who": x["who"], "status": if x["connected"] == false { json!("not connected") } else { x["status"].clone() },
+                        "methods": x["methods"].as_array().into_iter().flatten().map(|m| m["name"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>())
+                } else { all.into_iter().find(|x| x["id"] == g("service")).context("no such service")? };
+                format!("{}\n{text}\n{}", crate::broker::EXT_OPEN, crate::broker::EXT_CLOSE)
+            }
+            "text_draft" => {
+                c.call("item.add", json!({"kind": "text_draft", "title": if g("name").is_empty() { g("to") } else { g("name") }, "body": g("body"), "data": {"to": g("to")}})).await?;
+                "A draft card is in the chat. It is NOT sent; the human sends it from their phone.".into()
+            }
             "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
             "request_secret" => {
                 c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "tools": a["tools"], "hosts": a["hosts"]}})).await?;

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 const MAX_FILE: usize = 16 << 20;
 const MAX_BODY: usize = 512 << 10;
-const KINDS: &[&str] = &["feed", "idea", "space", "skill", "journal", "file", "secret_request"];
+const KINDS: &[&str] = &["feed", "idea", "space", "skill", "journal", "file", "secret_request", "text_draft"];
 /// Sources that are not the human talking.
 const AGENT_SOURCES: &str = "('goal','trigger','hook','triage','agent','job','handoff')";
 
@@ -58,8 +58,14 @@ fn valid_status(kind: &str, st: &str) -> bool {
         "space" => ["active", "pinned"].contains(&st),
         "skill" => ["draft", "enabled", "disabled"].contains(&st),
         "secret_request" => ["new", "done", "dismissed"].contains(&st),
+        "text_draft" => ["new", "sent", "dismissed"].contains(&st),
         _ => st == "new",
     }
+}
+
+fn valid_phone(n: &str) -> bool {
+    let digits = n.chars().filter(char::is_ascii_digit).count();
+    (3..=15).contains(&digits) && n.len() <= 24 && n.chars().enumerate().all(|(i, c)| c.is_ascii_digit() || " -().".contains(c) || (c == '+' && i == 0))
 }
 
 fn valid_secret_name(n: &str) -> bool {
@@ -204,6 +210,7 @@ impl Broker {
                 if !KINDS.contains(&kind) || kind == "file" { bail!("cannot add kind {kind}"); }
                 if s(p, "title").trim().is_empty() { bail!("title is required"); }
                 if s(p, "body").len() > MAX_BODY || p["data"].to_string().len() > 8000 { bail!("item too large"); }
+                if kind == "text_draft" && (!valid_phone(s(&p["data"], "to")) || s(p, "body").trim().is_empty() || s(p, "body").len() > 1600) { bail!("a text needs a phone number and a short message"); }
                 if kind == "secret_request" && !valid_secret_name(s(&p["data"], "name")) { bail!("secret name must be letters, digits or _"); }
                 let status = match kind { "skill" if human => "enabled", "skill" => "draft", "space" => "active", _ => "new" };
                 let data = if p["data"].is_object() { p["data"].clone() } else { json!({}) };
@@ -301,6 +308,15 @@ impl Broker {
                 ok
             }
             "secret.delete" => { need_human()?; self.policy.sentinel.remove(s(p, "name"))?; ok }
+
+            // ---- accounts: signed-in services and mailboxes (accounts.rs)
+            "account.list" => self.accounts.list(),
+            m if m.starts_with("account.") => {
+                need_human()?;
+                let r = self.accounts.handle(m, p).await?;
+                self.emit(json!({"event": "accounts"}));
+                r
+            }
 
             // ---- connectors (a token is saved with secret.set, tool "connector")
             "connector.list" => crate::connectors::list(&|k| self.setting(k), &|n| self.policy.sentinel.has(n)),
@@ -522,6 +538,20 @@ mod tests {
         assert_eq!(b.policy.sentinel.redact("got hunter2hunter2"), "got {{secret:GH}}");
         b.handle(&pi(), "secret.delete", json!({"name": "GH"})).await.unwrap();
         assert!(!b.handle(&pi(), "secrets.catalog", json!({})).await.unwrap().to_string().contains("GH"));
+    }
+
+    #[tokio::test] async fn text_drafts_are_only_drafts() {
+        let b = broker();
+        let d = |to: &str| json!({"kind": "text_draft", "title": "Text", "body": "on my way", "data": {"to": to}});
+        let t = b.handle(&Caller::Brain, "item.add", d("+1 (555) 010-9999")).await.unwrap();
+        assert_eq!(t["status"], "new");
+        for bad in ["", "12", "555;body=x", "5550109999?body=x"] { assert!(b.handle(&Caller::Brain, "item.add", d(bad)).await.is_err(), "{bad}"); }
+        // only the human can say it was sent
+        assert!(b.handle(&Caller::Brain, "item.set", json!({"id": t["id"], "status": "sent"})).await.is_err());
+        b.handle(&pi(), "item.set", json!({"id": t["id"], "status": "sent"})).await.unwrap();
+        // accounts are managed by the human; the agent only sees the list
+        assert!(b.handle(&Caller::Brain, "account.connect", json!({})).await.is_err());
+        assert_eq!(b.handle(&Caller::Brain, "account.list", json!({})).await.unwrap(), json!([]));
     }
 
     #[tokio::test] async fn job_output_is_validated() {

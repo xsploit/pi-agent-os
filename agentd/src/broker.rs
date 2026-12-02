@@ -35,6 +35,7 @@ pub struct Broker {
     pub web_token: String,
     pub mcp_token: String,
     pub state_dir: std::path::PathBuf,
+    pub accounts: crate::accounts::Accounts,
     /// tasks the brain has claimed and not finished: tool calls must name one
     pub running: std::sync::Mutex<std::collections::HashSet<String>>,
 }
@@ -126,7 +127,7 @@ impl Broker {
         set_perms(&st.join("mcp.token"), 0o640, "agentsock");
         set_perms(&st.join("state.db"), 0o600, "");
         let b = Arc::new(Broker {
-            keys: config::load_keys(), state_dir: st, web_token, mcp_token, cfg, store, policy, ctx, events,
+            keys: config::load_keys(), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events,
             task_added: Notify::new(), agent_uid, running: Default::default(),
         });
         b.deliver_handoffs(); // children that ended just before a crash
@@ -165,6 +166,10 @@ impl Broker {
         let ids = self.store.cancel(id)?;
         for i in &ids {
             self.running.lock().unwrap().remove(i);
+            // nothing may be approved for a task that no longer exists
+            for a in self.store.q("SELECT id,requirement FROM approvals WHERE task_id=? AND status='pending'", params![i]) {
+                let _ = self.policy.decide(a["id"].as_str().unwrap_or(""), "deny", a["requirement"].as_str().unwrap_or(""), "the task was cancelled");
+            }
             self.emit(json!({"event": "task_status", "id": i, "status": "cancelled"}));
         }
         self.deliver_handoffs(); // siblings may have been waiting for a cancelled child
@@ -196,6 +201,8 @@ impl Broker {
         self.store.mem_set(key, value);
     }
 
+    fn is_account(&self, args: &Value) -> bool { self.accounts.has(args["service"].as_str().unwrap_or("")) }
+
     fn task_ctx(&self, task_id: &str, caller: &Caller) -> TaskCtx {
         let t = self.store.task(task_id).unwrap_or(json!({}));
         TaskCtx { id: task_id.into(), proactive: t["proactive"].as_i64().unwrap_or(0) == 1,
@@ -223,7 +230,7 @@ impl Broker {
         }
         let t = self.task_ctx(task_id, caller);
         let risk = if name == "connector" {
-            match crate::connectors::risk(&args, &|k| self.setting(k)) {
+            match if self.is_account(&args) { self.accounts.risk(&args) } else { crate::connectors::risk(&args, &|k| self.setting(k)) } {
                 Ok(r) => r,
                 Err(e) => { self.store.audit(task_id, &caller.name(), name, &args, "block", false, &e.to_string());
                             return Ok(json!({"text": format!("BLOCKED: {e:#}")})); }
@@ -255,7 +262,8 @@ impl Broker {
             }
             Decision::Allow => {}
         }
-        let call = if name == "connector" {
+        let account = name == "connector" && self.is_account(&args);
+        let call = if name == "connector" && !account {
             match crate::connectors::build(&args) { Ok(c) => c, Err(e) => return Ok(json!({"text": format!("ERROR: {e:#}"), "ok": false})) }
         } else { args.clone() };
         let real = match self.policy.sentinel.inject(name, &call) {
@@ -264,7 +272,9 @@ impl Broker {
                         return Ok(json!({"text": format!("BLOCKED by Sentinel: {e}")})); }
         };
         self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "args": args, "decision": decision, "risk": v.risk}));
-        let res = tools::execute(&self.ctx, name, &real).await;
+        // the human may have cancelled the task while this waited for their approval
+        if *caller == Caller::Brain && !self.running.lock().unwrap().contains(task_id) { bail!("the task was cancelled; the action was NOT done"); }
+        let res = if account { self.accounts.call(&real).await.map(ToolOut::ext) } else { tools::execute(&self.ctx, name, &real).await };
         let (ok, out) = match res { Ok(o) => (true, o), Err(e) => (false, ToolOut::text(format!("ERROR: {e:#}"))) };
         if tools::sys::taints(name, &real) {
             self.policy.mark_taint(task_id);
@@ -806,6 +816,17 @@ mod tests {
         assert!(h.len() == 1 && h[0]["prompt"].as_str().unwrap().contains(&c1) && !h[0]["prompt"].as_str().unwrap().contains(&c2));
         // an empty id must not match every task's empty parent
         assert_eq!(b.handle(&pi(), "task.cancel", json!({"id": ""})).await.unwrap()["cancelled"], json!([]));
+    }
+
+    #[tokio::test] async fn cancelling_closes_waiting_approvals() {
+        let b = test_broker();
+        let p = lead(&b, "p").await;
+        let (b2, p2) = (b.clone(), p.clone());
+        let call = tokio::spawn(async move { b2.tool_call(&Caller::Brain, &p2, "shell", json!({"command": "systemctl stop nothing-at-all.service"})).await });
+        while b.handle(&pi(), "approval.list", json!({})).await.unwrap().as_array().unwrap().is_empty() { tokio::time::sleep(Duration::from_millis(20)).await; }
+        b.handle(&pi(), "task.cancel", json!({"id": p})).await.unwrap();
+        assert!(b.handle(&pi(), "approval.list", json!({})).await.unwrap().as_array().unwrap().is_empty());
+        assert!(call.await.unwrap().unwrap()["text"].as_str().unwrap().starts_with("DENIED"));
     }
 
     #[tokio::test] async fn children_are_limited_and_never_starve_the_human() {

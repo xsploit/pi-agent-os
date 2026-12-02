@@ -154,9 +154,19 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
     }).into_response()
 }
 
+/// Where a sign-in page sends the human's browser back to. Not token-gated: the
+/// single-use random `state` in the address is what ties it to the human's request.
+async fn oauth_callback(State(w): State<Web>, uri: axum::http::Uri) -> Response {
+    let text = match w.b.accounts.finish(&uri.to_string()).await {
+        Ok(_) => { w.b.emit(json!({"event": "accounts"})); "Connected. You can close this tab.".to_string() }
+        Err(e) => format!("Not connected: {e:#}"),
+    };
+    ([("content-type", "text/plain; charset=utf-8"), ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"), ("cache-control", "no-store")], text).into_response()
+}
+
 fn router(w: Web) -> Router {
     Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
-        .route("/mcp", post(mcp)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
+        .route("/mcp", post(mcp)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
 }
 
 pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
