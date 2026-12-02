@@ -86,6 +86,8 @@ check "agent desktop is a Wayland session" "SUDO ls /run/user/\$(id -u agent)/ |
 check "agent screen over VNC (5901) + noVNC (6080)" "ss -ltn | grep -q 127.0.0.1:5901 && ss -ltn | grep -q 127.0.0.1:6080"
 check "task flows CLI->broker->brain (no key yet: clear error)" "timeout 120 agent \"hello\" 2>&1 | tee /dev/stderr | grep -q keys.env"
 check "a11y tree of the agent desktop"     "u=\$(id -u agent); SUDO -u agent env XDG_RUNTIME_DIR=/run/user/\$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$u/bus python3 /usr/lib/piagent/a11y.py \"{\\\"op\\\":\\\"tree\\\",\\\"max\\\":20}\" | python3 -c \"import json,sys; print(len(json.load(sys.stdin)), chr(110)+chr(111)+chr(100)+chr(101)+chr(115))\""
+check "agent can make a PDF"                  "echo eyJ0aXRsZSI6IlQiLCJtYXJrZG93biI6ImhpIn0= | base64 -d > /tmp/j; chmod 644 /tmp/j; SUDO -u agent sh -c \"python3 /usr/lib/piagent/document.py pdf /home/agent/work/t.pdf < /tmp/j\" | grep -q true"
+check "engine runner starts"                  "SUDO -u agent sh -c \"node /usr/lib/piagent/engine.mjs nope < /dev/null\" | grep -q usage"
 check "Super+Space summon bound in labwc"  "grep -rq agent-summon /etc/xdg/labwc"
 echo "--- service logs"
 ssh_pi "echo $PASS | sudo -S -p \"\" journalctl -u piagent-broker -u piagent-brain -u piagent-desktop -b --no-pager | tail -40" || true

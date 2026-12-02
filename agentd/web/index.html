@@ -148,7 +148,7 @@ const state = {
   page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
   profile: {}, library: 'Spaces', attachments: [], drafts: new Map(), approvals: new Map(),
   steps: new Map(), events: [], tasks: new Map(), options: new Map(), chatVersion: 0,
-  busy: false, uploads: 0, recognition: null, call: null, voice: '', previousFocus: null
+  busy: false, uploads: 0, briefings: [], recognition: null, call: null, voice: '', previousFocus: null
 };
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const asText = value => value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
@@ -614,6 +614,7 @@ function approvalCard(entry, open = new Set()) {
   const actions = row();
   const node = card(el('h3', '', (entry.status && entry.status !== 'pending' ? '' : profileName() + ' wants to use ') + asText(entry.tool).replaceAll('_', ' ')), el('p', '', entry.reason || entry.tool), payload);
   node.classList.add('approval');
+  if (entry.pre) node.append(el('p', 'small muted', 'Asked in advance: covers exactly this action once, for this task, within 24 hours.'));
   if (entry.review) node.append(el('p', 'muted copy', 'Reviewer note · ' + asText(entry.review)));
   const labels = {allow_once:'Allow once', allow_task:'Allow for this task', allow_always:'Always allow', deny:"Don't allow"};
   if (entry.status && entry.status !== 'pending') node.append(el('p', 'muted', entry.status));
@@ -918,6 +919,12 @@ function goalRow(goal, nested = false) {
   if (!done) options.push(button(paused ? 'Resume' : 'Pause', () => {
     if (confirm(paused ? 'Resume this goal?' : 'Pause this goal?')) return change('goal.set', {id:goal.id, status:paused ? 'active' : 'paused'});
   }));
+  const letters = state.briefings.filter(item => item.data?.goal === goal.id);
+  if (letters.length) options.unshift(button('Read briefings (' + letters.length + ')', () => dialog('Briefings', ...letters.map(letter => {
+    const body = el('div');
+    renderResult(body, letter.body);
+    return card(el('h3', '', letter.title), el('time', '', age(letter.created)), body);
+  }))));
   if (!nested && !done) options.push(button('Add subgoal', () => addGoal(goal.id)));
   const node = entryRow({icon:toggle, title:goal.text, sub:goal.note || (paused ? 'Paused' : done ? 'Completed' : goalSchedule(goal)), meta:[menu(...options)]});
   node.classList.add('goal');
@@ -926,7 +933,9 @@ function goalRow(goal, nested = false) {
 }
 function drawGoals(target) {
   target.append(row(button('Add goal', () => addGoal(), 'primary')));
-  return section(target, 'goal.list', {}, goals => {
+  return section(target, 'goal.list', {}, async goals => {
+    state.briefings = await rpc('item.list', {kind:'briefing'}).catch(() => []);
+    if (!target.isConnected) return;
     const tracking = group(target, 'Tracking');
     tracking.firstElementChild.classList.add('tracking');
     const completed = group(target, 'Completed');
@@ -941,7 +950,8 @@ function drawGoals(target) {
     }
   });
 }
-const kinds = {Spaces:'space', Files:'file', Skills:'skill'};
+const kinds = {Spaces:'space', Files:'file', Skills:'skill', People:'person', 'Daily log':'day'};
+const kindLabels = {space:'Space', file:'File', skill:'Skill', person:'Person', day:'Day'};
 function showSpace(item) {
   const frame = el('iframe');
   frame.title = item.title || 'Space';
@@ -952,7 +962,7 @@ function showSpace(item) {
 async function openSpace(id) { showSpace(await rpc('item.get', {id})); }
 function addLibrary(kind) {
   if (kind === 'file') return $('files').click();
-  editor('Create ' + kind, {title:['Name', ''], body:[kind === 'space' ? 'HTML' : 'Instructions', '', 'textarea']}, values => {
+  editor('Create ' + kind, {title:['Name', ''], body:[kind === 'space' ? 'HTML' : kind === 'person' ? 'What to remember' : 'Instructions', '', 'textarea']}, values => {
     if (!values.title.trim()) throw new Error('Enter a name.');
     return change('item.add', {kind, ...values, data: kind === 'space' ? {icon:'◈'} : {}}, refreshLive);
   });
@@ -966,16 +976,19 @@ function drawLibrary(target) {
     }, 'pill');
     tab.setAttribute('aria-pressed', String(state.library === name));
     return tab;
-  }), button('+ Add ' + kind, () => addLibrary(kind), 'primary pill'));
+  }), ...(kind === 'day' ? [] : [button('+ Add ' + kind, () => addLibrary(kind), 'primary pill')]));
   tabs.classList.add('tabsrow');
   const grid = el('div', 'grid');
   target.append(tabs, grid);
   return section(grid, 'item.list', {kind}, items => list(grid, items, 'No ' + state.library.toLowerCase() + ' yet.', item => {
-    const preview = el('div', 'preview', item.data?.icon || (kind === 'skill' ? '◇' : kind === 'file' ? '▤' : '◈'));
+    const preview = el('div', 'preview', item.data?.icon || ({skill:'◇', file:'▤', person:'☺', day:'☰'}[kind] || '◈'));
     const open = kind === 'file' ? fileButton({...item, name:item.title}) : button(item.title, async () => {
       if (kind === 'space') return openSpace(item.id);
-      const skill = await rpc('item.get', {id:item.id});
-      dialog(skill.title, el('p', 'copy', skill.body || skill.data?.description));
+      const entry = await rpc('item.get', {id:item.id});
+      const body = el('div');
+      renderResult(body, entry.body || entry.data?.description);
+      dialog(entry.title, body, ...(kind === 'person' ? [button('Edit', () => editor(entry.title, {body:['What to remember', entry.body, 'textarea'], relation:['Relation', entry.data?.relation || '']},
+        values => change('item.set', {id:entry.id, body:values.body, data:{relation:values.relation}})))] : []));
     }, 'flat');
     const options = [remove('Delete ' + kind, 'item.delete', {id:item.id}, refreshLive)];
     if (kind === 'space') options.unshift(button(item.status === 'pinned' ? 'Unpin' : 'Pin', () =>
@@ -983,7 +996,7 @@ function drawLibrary(target) {
     if (kind === 'skill') options.unshift(button(item.status === 'enabled' ? 'Disable' : 'Enable', () =>
       change('item.set', {id:item.id, status:item.status === 'enabled' ? 'disabled' : 'enabled'})));
     const label = el('div', 'item');
-    label.append(open, menu(...options), el('p', 'sub', [kind[0].toUpperCase() + kind.slice(1),
+    label.append(open, menu(...options), el('p', 'sub', [kindLabels[kind], item.data?.relation,
       time(item.created, {month:'short', day:'numeric'}), kind === 'skill' ? item.status : ''].filter(Boolean).join(' · ')));
     return card(preview, label);
   }));
@@ -997,7 +1010,7 @@ function jobCard(job, controls = false) {
   return node;
 }
 function permissionRow(method, save, node) {
-  const line = el('label', 'perm', asText(method.name).replaceAll('_', ' ') + (method.writes ? ' · can change things' : '') + (method.changed ? ' · CHANGED, blocked until you review' : ''));
+  const line = el('label', 'perm', asText(method.name).replaceAll('_', ' ') + (method.writes ? ' · can change things' : '') + (method.changed ? ' · CHANGED, blocked until you review' : '') + (method.reconnect ? ' · connect this account again to use it' : ''));
   const select = el('select');
   for (const [value, label] of [['allow', 'Allow'], ['ask', 'Ask me'], ['deny', 'Never']]) select.append(new Option(label, value));
   select.value = method.permission;
@@ -1091,6 +1104,16 @@ function drawModels(target) {
       acts:[button('Change', () => roleDialog(role, all)), ...(role.custom ? [button('Use default', () => change('role.set', {id:role.id, provider:''}))] : [])]})));
   });
 }
+function drawPrefs(target) {
+  return section(target, 'prefs.get', {}, prefs => {
+    const clock = value => value ? new Date('2000-01-01T' + value).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true}) : '';
+    target.append(card(el('p', '', prefs.quiet_from ? 'Quiet from ' + clock(prefs.quiet_from) + ' to ' + clock(prefs.quiet_to) : 'No quiet hours'),
+      el('p', 'muted small', 'At most ' + prefs.daily_limit + ' unasked messages a day.' + (prefs.held ? ' ' + prefs.held + ' waiting.' : '')), ...(prefs.notes ? [el('p', 'copy', prefs.notes)] : []),
+      button('Change', () => editor('Interruptions', {quiet_from:['Quiet from (empty = never)', prefs.quiet_from, 'time'], quiet_to:['Quiet until', prefs.quiet_to, 'time'],
+        daily_limit:['Unasked messages a day', prefs.daily_limit, 'number'], notes:['What is worth telling you about', prefs.notes, 'textarea']},
+      values => change('prefs.set', {...values, daily_limit:Number(values.daily_limit)})))));
+  });
+}
 function roleDialog(role, providers) {
   const provider = el('select');
   for (const entry of providers) provider.append(new Option(entry.id + (entry.ready ? '' : ' (not set up)'), entry.id));
@@ -1132,6 +1155,7 @@ function connectorCard(connector) {
 function drawSettings(target) {
   const accounts = group(target, 'Accounts');
   const roles = group(target, 'Models');
+  const prefs = group(target, 'Interruptions');
   const permissions = group(target, 'Permissions');
   const secrets = group(target, 'Secrets');
   const jobs = group(target, 'Background jobs');
@@ -1142,7 +1166,7 @@ function drawSettings(target) {
   events.id = 'os-events';
   drawOsEvents();
   return Promise.all([
-    drawAccounts(accounts), drawModels(roles),
+    drawAccounts(accounts), drawModels(roles), drawPrefs(prefs),
     section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
       card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
         remove('Remove rule', 'rules.delete', {id:rule.id})))),
@@ -1458,6 +1482,7 @@ function handleEvent(entry) {
       if (entry.kind === 'space') loadPins();
       if (({Feed:'feed', Ideas:'idea', Library:kinds[state.library], Chat:'secret_request'})[state.page] === entry.kind) refreshPage();
       return;
+    case 'prefs':
     case 'accounts': return state.page === 'Settings' ? refreshPage() : undefined;
     case 'chats':
       if (state.chatDrawer?.isConnected && $('dialog').open) state.refreshChatDrawer();

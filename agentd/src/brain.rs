@@ -30,8 +30,8 @@ fn team_tools(depth: u32) -> Vec<Value> {
     let mut v = vec![
         f("browse", "Give the browser agent a self-contained web assignment (outcome wanted, constraints, sites, what to return). It drives your own Chromium and returns a report or a question. Use this for anything on a website.",
           json!({"type": "object", "properties": {"assignment": {"type": "string"}, "start_url": {"type": "string"}}, "required": ["assignment"]})),
-        f("run_coding_engine", "Hand a coding job to a coding agent working in a folder: 'codex' (OpenAI Codex), 'claude' (Claude Code, the Claude Agent SDK's engine) or 'muse' (Meta Muse Code). Use for multi-file code changes. continue=true goes on with that folder's last codex or claude session.",
-          json!({"type": "object", "properties": {"engine": {"type": "string", "enum": ["codex", "claude", "muse"]}, "task": {"type": "string"}, "cwd": {"type": "string"}, "continue": {"type": "boolean"}}, "required": ["engine", "task", "cwd"]})),
+        f("run_coding_engine", "Hand a coding job to a coding agent working in a folder: 'codex' (OpenAI Codex), 'claude' (Claude Code, the Claude Agent SDK's engine) or 'muse' (Meta Muse Code). Use for multi-file code changes. The answer has a session id; pass it as `session` to go on with that work.",
+          json!({"type": "object", "properties": {"engine": {"type": "string", "enum": ["codex", "claude", "muse"]}, "task": {"type": "string"}, "cwd": {"type": "string"}, "session": {"type": "string"}}, "required": ["engine", "task", "cwd"]})),
         f("memory", "Save or delete a durable fact about the human or this computer (you see all saved facts every turn). Newer facts supersede older ones.",
           json!({"type": "object", "properties": {"action": {"type": "string", "enum": ["set", "delete"]}, "key": {"type": "string"}, "value": {"type": "string"}}, "required": ["action", "key"]})),
         f("goal", "Manage background goals that run on a schedule (read-only unless the human enables actions).",
@@ -82,6 +82,9 @@ fn life_tools() -> Vec<Value> {
           obj(json!({"action": {"type": "string", "enum": ["list", "fetch", "save"]}, "id": st, "path": st}), &["action"])),
         f("connectors", "Connected services and accounts (email, Slack, MCP services...). Without `service`: what is connected. With it: that service's methods, params and permissions. To connect one, ask the human to open Settings.", obj(json!({"service": st}), &[])),
         f("text_draft", "Prepare a text message (SMS). You cannot send texts: the human gets a card, opens it on their phone and presses send themselves. Never say it was sent.", obj(json!({"to": {"type": "string", "description": "phone number"}, "name": st, "body": st}), &["to", "body"])),
+        f("document", "Make a Word (docx), PDF, PowerPoint (pptx) or Excel (xlsx) file and put it in the human's library. docx/pdf: title + markdown. pptx: title, subtitle, slides [{title, bullets, notes, table}]. xlsx: sheets [{name, columns, rows}] (a formula cell is {\"formula\": \"=SUM(A1:A3)\"}).",
+          obj(json!({"format": {"type": "string", "enum": ["docx", "pdf", "pptx", "xlsx"]}, "name": {"type": "string", "description": "file name without ending"}, "title": st, "subtitle": st, "markdown": st,
+                     "slides": {"type": "array", "items": {"type": "object"}}, "sheets": {"type": "array", "items": {"type": "object"}}}), &["format", "name"])),
         f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
         f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
           obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
@@ -116,7 +119,8 @@ fn history(rows: &Value, task_id: &str) -> Vec<Value> {
 fn mime_of(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
         "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "svg" => "image/svg+xml",
-        "pdf" => "application/pdf", "md" | "txt" | "log" => "text/plain", "csv" => "text/csv", "json" => "application/json",
+        "pdf" => "application/pdf", "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation", "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "md" | "txt" | "log" => "text/plain", "csv" => "text/csv", "json" => "application/json",
         "html" => "text/html", "mp3" => "audio/mpeg", "wav" => "audio/wav", "mp4" => "video/mp4", "zip" => "application/zip",
         _ => "application/octet-stream",
     }
@@ -352,7 +356,7 @@ impl Run {
                 "run_coding_engine" => {
                     let task = args["task"].as_str().unwrap_or("");
                     let cwd = args["cwd"].as_str().unwrap_or("/home/agent/work");
-                    let cmd = engine_command(args["engine"].as_str().unwrap_or("codex"), task, cwd, args["continue"] == true);
+                    let cmd = engine_command(args["engine"].as_str().unwrap_or("codex"), task, cwd, args["session"].as_str().unwrap_or(""));
                     self.os_call("shell", json!({"command": cmd, "yield_s": 1700, "timeout_s": 1800})).await
                 }
                 n if depth == 0 && life_tools().iter().any(|t| t["function"]["name"] == n) =>
@@ -452,6 +456,7 @@ impl Run {
                 c.call("item.add", json!({"kind": "text_draft", "title": if g("name").is_empty() { g("to") } else { g("name") }, "body": g("body"), "data": {"to": g("to")}})).await?;
                 "A draft card is in the chat. It is NOT sent; the human sends it from their phone.".into()
             }
+            "document" => self.make_document(&mut c, a).await?,
             "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
             "request_secret" => {
                 c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "tools": a["tools"], "hosts": a["hosts"]}})).await?;
@@ -464,6 +469,24 @@ impl Run {
             }
             _ => anyhow::bail!("unknown tool {name}"),
         })
+    }
+
+    /// document.py needs more than the brain's sandbox allows, so it runs as a normal (policy-checked) command.
+    async fn make_document(&self, c: &mut Client, a: &Value) -> anyhow::Result<String> {
+        let format = a["format"].as_str().filter(|f| ["docx", "pdf", "pptx", "xlsx"].contains(f)).context("format must be docx, pdf, pptx or xlsx")?;
+        let name: String = a["name"].as_str().unwrap_or("").chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).take(80).collect();
+        if name.trim().is_empty() { anyhow::bail!("name is required"); }
+        let dir = format!("{}/work/documents", home());
+        std::fs::create_dir_all(&dir)?;
+        let (job, out) = (format!("{dir}/.job-{}.json", self.task_id), format!("{dir}/{}.{format}", name.trim()));
+        std::fs::write(&job, a.to_string())?;
+        let r = self.os_call("shell", json!({"command": format!("python3 /usr/lib/piagent/document.py {format} {} < {}", shell_quote(&out), shell_quote(&job)), "yield_s": 170, "timeout_s": 180})).await;
+        let _ = std::fs::remove_file(&job);
+        let text = r["text"].as_str().unwrap_or("");
+        if !text.contains("\"ok\": true") && !text.contains("\"ok\":true") { anyhow::bail!("the document was not made: {}", text.chars().take(1500).collect::<String>()); }
+        let data = tokio::fs::read(&out).await?;
+        let f = c.call("file.put", json!({"name": format!("{}.{format}", name.trim()), "mime": mime_of(&out), "data": B64.encode(data)})).await?;
+        Ok(format!("made {out} and added it to the library: {f}"))
     }
 
     async fn os_call(&self, name: &str, args: Value) -> Value {
@@ -506,16 +529,12 @@ impl Run {
     }
 }
 
-/// Each engine runs headless with its own edit permissions, as the unprivileged agent user.
-fn engine_command(engine: &str, task: &str, cwd: &str, go_on: bool) -> String {
-    let q = shell_quote(task);
-    let run = match (engine, go_on) {
-        ("claude", c) => format!("claude -p {q} --permission-mode acceptEdits --output-format text{}", if c { " --continue" } else { "" }),
-        ("muse", _) => format!("muse exec --disable-approval {q}"), // its own sandbox stays on
-        (_, true) => format!("codex exec resume --last --skip-git-repo-check {q}"),
-        _ => format!("codex exec --sandbox workspace-write --skip-git-repo-check {q}"),
-    };
-    format!("mkdir -p {d} && cd {d} && {run}", d = shell_quote(cwd))
+/// The SDK runner reads its job as JSON, so the human sees the whole task on an approval card.
+fn engine_command(engine: &str, task: &str, cwd: &str, session: &str) -> String {
+    let engine = if ["claude", "muse"].contains(&engine) { engine } else { "codex" };
+    let mut job = json!({"task": task, "cwd": cwd});
+    if !session.is_empty() { job["session"] = json!(session); }
+    format!("printf %s {} | node /usr/lib/piagent/engine.mjs {engine}", shell_quote(&job.to_string()))
 }
 
 /// Put a library file into ~/library (as the agent user) and return its path.
@@ -596,10 +615,10 @@ mod tests {
     use super::*;
     #[test] fn quoting() { assert_eq!(shell_quote("it's"), "'it'\\''s'"); }
     #[test] fn engine_tasks_are_quoted() {
-        let task = "x'; rm -rf ~; '";
-        for e in ["codex", "claude", "muse"] {
-            for c in [false, true] { assert!(engine_command(e, task, "/home/agent/work", c).contains(&shell_quote(task)), "{e}"); }
-        }
+        let c = engine_command("codex; reboot", "x'; rm -rf ~; '", "/home/agent/work", "s1");
+        assert!(c.ends_with("| node /usr/lib/piagent/engine.mjs codex"));
+        let job = json!({"task": "x'; rm -rf ~; '", "cwd": "/home/agent/work", "session": "s1"}).to_string();
+        assert!(c.starts_with(&format!("printf %s {} |", shell_quote(&job))));
     }
     #[test] fn team_depth() {
         assert!(team_tools(0).iter().any(|t| t["function"]["name"] == "spawn_agent"));

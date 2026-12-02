@@ -56,7 +56,7 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 | Texting | built as draft cards the human sends from their phone; no reading of texts, no sending by the agent |
 | Messenger and other sites without an API | missing; browser only |
 | Model providers: Vercel, Anthropic, OpenAI, Meta, ChatGPT plan, local, own endpoints; per-role choice | built; ChatGPT sign-in follows OpenAI's open-source flow but was never run against a real account |
-| Coding engines: Codex, Claude Code (Agent SDK engine), Muse Code | commands built; no engine run on a Pi yet. Each needs its own sign-in as user `agent` |
+| Coding engines: Claude Agent SDK, Codex SDK, Muse Code SDK | built (engine.mjs + keyless relay); Claude and Codex SDKs ran against a fake model; Muse never run |
 | Agent's own mailbox | missing: needs a mail domain/provider |
 | External side chats (agent talks to other people) with discretion rules | missing |
 | Wallet / checkout, one-time login codes, login agent | missing; payments stay blocked |
@@ -64,7 +64,7 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 | Quiet hours and daily message limit, held messages delivered together | built, unit/e2e tested; no settings screen yet |
 | Calendar (Google, Microsoft) | built on the Gmail and Outlook sign-ins, no invitations; tested against a fake service, no real account. Older sign-ins must reconnect |
 | People pages, dated daily logs, goal briefings | built; output validation tested, never run against a real model; no screens yet. Group pages missing |
-| Documents, PDFs, decks, spreadsheets builders | missing as dedicated tools (shell + library only) |
+| Documents, PDFs, decks, spreadsheets | built: `document` tool (docx, pdf, pptx, xlsx) into the library; generator tested, not yet used by a real model |
 | Generated avatar | emoji or image only |
 | Background sub-agents with a handoff turn | built (broker and brain; unit and e2e tests on a fake model, never run against a real model); marked in the Activity panel |
 | Pre-approval of one exact later action | built, unit/e2e tested |

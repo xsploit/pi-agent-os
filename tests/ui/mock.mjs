@@ -44,6 +44,9 @@ addItem('idea', 'Review the daily checklist', 'Look for redundant steps in the w
 addItem('space', 'Workshop board', '<style>body{background:#222;color:white;font:16px system-ui;padding:16px}</style><h1>Workshop board</h1><button onclick="this.textContent=&quot;Checked&quot;">Mark inventory checked</button>', {icon:'🧰'}, 'pinned');
 addItem('skill', 'Summarize a checklist', 'Summarize the list by due date and flag missing owners.', {description:'Create a short checklist summary.', learned:true}, 'draft');
 addItem('journal', 'Workshop log', 'Inventory practice session completed.');
+addItem('person', 'Sam', 'Runs the **workshop** next door.', {relation:'neighbour'});
+addItem('day', '2026-12-01', 'Checked the stock.');
+addItem('briefing', 'Station letter', 'All checks were fine this week.', {goal:'g1'});
 addItem('text_draft', 'Sam', 'On my way, 10 minutes.', {to:'+1 555 010 9999'}, 'new');
 addItem('secret_request', 'Weather connector setup', '', {name:'forecast_demo', reason:'A demo key is needed to show the forecast.', tools:['weather.read'], hosts:['example.invalid']}, 'new');
 const task = {
@@ -109,6 +112,8 @@ function submit(params) {
 }
 function rpc(method, p) {
   switch (method) {
+    case 'prefs.get': return {quiet_from:'22:00', quiet_to:'08:00', daily_limit:3, notes:'', quiet_now:false, held:2};
+    case 'prefs.set': return {ok:true};
     case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];
     case 'account.presets': return [{id:'gmail', kind:'gmail', title:'Gmail', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
