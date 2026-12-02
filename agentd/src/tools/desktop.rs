@@ -14,17 +14,22 @@ fn who(a: &Value) -> &str { if a["screen"] == "user" { "user" } else { "agent" }
 const T: Duration = Duration::from_secs(30);
 
 pub async fn screenshot(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
-    let mut args = vec!["-t", "jpeg", "-q", "75"];
     let region = a["region"].as_str().unwrap_or("");
-    if !region.is_empty() { args.extend(["-g", region]); }
-    args.push("-");
-    let mut c = user_cmd(ctx, who(a), "grim", &args);
-    c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let o = tokio::time::timeout(T, c.output()).await.context("grim timed out")??;
+    let capture = |args: &[&str]| {
+        let mut cmd = user_cmd(ctx, who(a), "grim", args);
+        if !region.is_empty() { cmd.args(["-g", region]); }
+        cmd.arg("-").output()
+    };
+    let mut mime = "image/jpeg";
+    let mut o = tokio::time::timeout(T, capture(&["-t", "jpeg", "-q", "75"])).await.context("grim timed out")??;
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("jpeg support disabled") {
+        mime = "image/png";
+        o = tokio::time::timeout(T, capture(&["-t", "png"])).await.context("grim timed out")??;
+    }
     if !o.status.success() { bail!("grim failed: {}", String::from_utf8_lossy(&o.stderr)); }
     let b64 = base64::engine::general_purpose::STANDARD.encode(&o.stdout);
     Ok(ToolOut { text: format!("screenshot of the {} desktop ({} KB)", who(a), o.stdout.len() / 1024),
-                 image: Some(("image/jpeg".into(), b64)), external: true })
+                 image: Some((mime.into(), b64)), external: true })
 }
 
 pub async fn list_windows(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {

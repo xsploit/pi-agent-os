@@ -2,7 +2,7 @@
 //! It runs as the `agent` user on the agent's desktop, with its own profile,
 //! so the human can watch or take over through VNC. The model never runs page
 //! JavaScript: it gets a numbered element snapshot and acts by ref.
-use super::sys::{run, user_cmd};
+use super::sys::user_cmd;
 use super::{Ctx, ToolOut};
 use anyhow::{bail, Context};
 use futures_util::{SinkExt, StreamExt};
@@ -86,7 +86,13 @@ impl Browser {
             "--force-renderer-accessibility", "--window-size=1280,900"];
         let headless = std::env::var("PIAGENT_BROWSER_HEADLESS").is_ok();
         if headless { args.extend(["--headless=new", "--no-sandbox"]); }
-        run(user_cmd(ctx, "agent", "setsid", &args), Duration::from_secs(10)).await?;
+        // The detached browser inherits these descriptors and keeps them open.
+        // Wait for the launcher only, then check the CDP endpoint below.
+        let mut launcher = user_cmd(ctx, "agent", "setsid", &args);
+        launcher.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(10), launcher.status()).await??;
+        if !status.success() { bail!("chromium launcher exited with {status}"); }
         for _ in 0..60 {
             if self.alive(ctx).await { return Ok(()); }
             tokio::time::sleep(Duration::from_millis(250)).await;

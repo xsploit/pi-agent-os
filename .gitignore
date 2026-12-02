@@ -2,5 +2,6 @@ upstream/
 __pycache__/
 *.pyc
 build/work/
+build/out/
 build/deploy/
 .pytest_cache/
