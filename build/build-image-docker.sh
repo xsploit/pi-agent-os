@@ -50,7 +50,7 @@ TIMEZONE_DEFAULT=${TIMEZONE_DEFAULT:-Etc/UTC}
 STAGE_LIST="stage0 stage1 stage2 stage3 stage4 stage-agent"
 EOF
 # pi-gen scripts must keep LF endings even when the repo was checked out on Windows
-find "$ctx" -type f ! -name agentd -print0 | xargs -0 grep -IlZ $'\r' 2>/dev/null | xargs -0 -r sed -i 's/\r$//'
+find "$ctx" -type f ! -name agentd -print0 | { xargs -0 grep -IlZ $'\r' 2>/dev/null || true; } | xargs -0 -r sed -i 's/\r$//'
 
 # 3. builder image (same Dockerfile pi-gen uses, trixie base)
 docker build -q --build-arg BASE_IMAGE=debian:trixie -t piagentos-pigen "$ctx" >/dev/null
