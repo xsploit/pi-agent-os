@@ -13,6 +13,11 @@ pending() { approval=$(approval_id); }
 tool_text() {
     jq -ser --arg call "$1" '[.[].messages[] | select(.role == "tool" and .tool_call_id == $call)][-1].content // empty' "$state/requests.jsonl"
 }
+# jq: the request a model call is about = its last plain-text user message (chats are continuous).
+current='def current: [.messages[] | select(.role == "user" and (.content|type) == "string") | .content][-1]; '
+rpc() {
+    curl -fsS --json "$(jq -nc --arg method "$1" --argjson params "$2" '{$method,$params}')"         -H "Authorization: Bearer $(as_user pi cat /var/lib/piagent/web.token)" http://127.0.0.1:47800/api/rpc | jq -e .result
+}
 audit() {
     pi audit 100 | awk -v tool="$1" -v decision="$2" '$3 == tool && $4 == decision {found=1} END {exit !found}'
     # CLI rows omit task IDs. Check that the matching record belongs to this task.
@@ -84,7 +89,7 @@ desktop() {
     submit desktop
     finish desktop
     tool_text desktop-0 | sed '1d;$d' | jq -e '(.toplevels | type) == "array"'
-    jq -ser '[.[] | select(.messages[1].content == "desktop") | .messages[] |
+    jq -ser "$current"'[.[] | select(current == "desktop") | .messages[] |
         select(.role == "user" and (.content|type) == "array") | .content[] |
         select(.type == "image_url") | .image_url.url][-1]' "$state/requests.jsonl" > "$state/image.url"
     cut -d, -f2 "$state/image.url" | base64 -d > "$state/screenshot"
@@ -126,7 +131,7 @@ restart() {
     start_broker
     finish restart
     grep -F 're-queued 1 interrupted task' "$state/broker.log"
-    jq -se '[.[] | select(.messages[1].content == "restart")] | length == 2' "$state/requests.jsonl"
+    jq -se "$current"'[.[] | select(current == "restart")] | length == 2' "$state/requests.jsonl"
 }
 model_privacy() {
     test -s "$state/requests.jsonl"
@@ -135,10 +140,34 @@ model_privacy() {
     fi
     jq -se 'any(.[]; .messages[0].content | contains("strict reviewer"))' "$state/requests.jsonl"
 }
+conversation() {
+    local chat main side
+    submit remember-me
+    finish remember-me
+    submit follow-up
+    finish follow-up
+    main=$(jq -sc "$current"'[.[] | select(current == "follow-up")][0].messages | map([.role, .content])' "$state/requests.jsonl")
+    # the previous turn and its answer sit right before the new message
+    jq -e '.[-3:] == [["user","remember-me"],["assistant","remember-me complete"],["user","follow-up"]]' <<<"$main"
+    chat=$(rpc chat.create '{"title":"Side"}' | jq -er .id)
+    id=$(rpc task.submit "$(jq -nc --arg chat "$chat" '{prompt:"side-chat",$chat}')" | jq -er .id)
+    finish side-chat
+    side=$(jq -sc "$current"'[.[] | select(current == "side-chat")][0].messages | map(.role)' "$state/requests.jsonl")
+    test "$side" = '["system","user"]'
+}
+screen() {
+    # the live screen is token-gated and never serves files from outside the noVNC package
+    local url=http://127.0.0.1:47800/screen/ws
+    local -a ws=(-sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
+        -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+    test "$(curl "${ws[@]}" "$url")" = 401
+    test "$(curl "${ws[@]}" "$url?token=wrong")" = 401
+    test "$(curl -sS -o /dev/null -w '%{http_code}' --path-as-is http://127.0.0.1:47800/screen/../../../etc/passwd.js)" = 404
+}
 run_scenarios() {
     local result failed=0 scenario
     local -a table=()
-    for scenario in happy block approvals identity sentinel browser desktop mcp dbus restart model_privacy; do
+    for scenario in happy block approvals identity sentinel browser desktop mcp dbus restart conversation screen model_privacy; do
         set +e
         (set -Eeuo pipefail; trap 'echo "Failure at line $LINENO: $BASH_COMMAND" >&2' ERR; "$scenario") > "$state/$scenario.log" 2>&1
         result=$?

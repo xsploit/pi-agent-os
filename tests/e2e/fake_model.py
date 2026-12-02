@@ -33,6 +33,9 @@ SCRIPTS = {
              ("browser_type", {"ref": 1, "text": "chromium proof"}),
              ("browser_click", {"ref": 2})],
     "desktop": [("list_windows", {}), ("screenshot", {})],
+    "remember-me": [],
+    "follow-up": [],
+    "side-chat": [],
     "dbus": [],
     "restart": [],
 }
@@ -40,7 +43,10 @@ SCRIPTS = {
 
 def reply(body):
     messages = body["messages"]
-    system, prompt = [m["content"] for m in messages[:2]]
+    system = messages[0]["content"]
+    # chats are continuous: earlier turns come first, the current request is the last
+    # plain-text user message (tool images arrive as a list)
+    prompt = [m["content"] for m in messages if m["role"] == "user" and isinstance(m["content"], str)][-1]
     if "strict reviewer" in system:
         answer = json.dumps({"pass": True, "issues": ""})
     elif system.startswith("You review one risky action"):
