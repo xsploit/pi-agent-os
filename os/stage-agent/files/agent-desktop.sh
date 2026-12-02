@@ -28,16 +28,11 @@ dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_SESSION_TYPE XD
 
 wayvnc -C /dev/null 127.0.0.1 5901 &
 websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 &
-# Without a GPU render node (VMs, broken drivers) Chromium's GPU process can
-# hang every renderer; fall back to software rendering there. Real Pis keep V3D.
-gpu_flags=()
-if ! compgen -G '/dev/dri/renderD*' >/dev/null; then
-	gpu_flags=(--disable-gpu --disable-gpu-compositing)
+# The browser runs as its own user (piagent-browser.service); let exactly that user draw here.
+if id agentweb >/dev/null 2>&1; then
+	setfacl -m u:agentweb:x "${XDG_RUNTIME_DIR}"
+	setfacl -m u:agentweb:rw "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}"
 fi
-# No keyring: nobody is here to answer its "choose a password" dialog, which blocks the browser.
-chromium --ozone-platform=wayland --remote-debugging-address=127.0.0.1 \
-	--remote-debugging-port=9222 --user-data-dir="${HOME}/.local/share/piagent-browser" \
-	--no-first-run --password-store=basic --hide-crash-restore-bubble --force-renderer-accessibility "${gpu_flags[@]}" about:blank &
 
 # If a component exits, systemd clears the service cgroup before restarting.
 wait -n

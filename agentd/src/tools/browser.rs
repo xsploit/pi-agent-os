@@ -75,6 +75,16 @@ impl Browser {
         if self.alive(ctx).await { return Ok(()); }
         let _g = self.start.lock().await;
         if self.alive(ctx).await { return Ok(()); }
+        // on the image the browser belongs to its own isolated user; never start one as the agent there
+        if std::path::Path::new("/etc/systemd/system/piagent-browser.service").exists() {
+            let st = tokio::process::Command::new("systemctl").args(["start", "piagent-browser.service"]).status().await?;
+            if !st.success() { bail!("the browser service did not start"); }
+            for _ in 0..120 {
+                if self.alive(ctx).await { return Ok(()); }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            bail!("the browser service is running but does not answer");
+        }
         let home = crate::config::lookup_user(&ctx.cfg.s("general.agent_user")).map(|u| u.2).unwrap_or("/tmp".into());
         let profile = format!("--user-data-dir={home}/.local/share/piagent/chromium");
         let port = format!("--remote-debugging-port={}", self.port);

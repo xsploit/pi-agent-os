@@ -1,0 +1,9 @@
+# Chromium's control port is for the root broker only.
+table inet piagent
+delete table inet piagent
+table inet piagent {
+	chain output {
+		type filter hook output priority 0; policy accept;
+		tcp dport 9222 ip daddr 127.0.0.0/8 meta skuid != 0 ct state new reject with tcp reset
+	}
+}

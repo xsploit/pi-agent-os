@@ -5,14 +5,17 @@ files="${STAGE_DIR}/files"
 install -Dm0755 "${files}/agentd" "${ROOTFS_DIR}/usr/bin/agentd"
 ln -sfn agentd "${ROOTFS_DIR}/usr/bin/agent"
 
-for script in a11y.py agent-desktop.sh document.py engine.mjs firstboot.sh; do
+for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh; do
 	install -Dm0755 "${files}/${script}" "${ROOTFS_DIR}/usr/lib/piagent/${script}"
 done
-for unit in piagent-broker piagent-brain piagent-desktop piagent-firstboot piagent-ollama; do
+for unit in piagent-broker piagent-brain piagent-browser piagent-desktop piagent-firstboot piagent-ollama; do
 	install -Dm0644 "${files}/${unit}.service" "${ROOTFS_DIR}/etc/systemd/system/${unit}.service"
 done
 install -Dm0644 "${files}/org.piagent.Agent1.conf" \
 	"${ROOTFS_DIR}/usr/share/dbus-1/system.d/org.piagent.Agent1.conf"
+install -Dm0644 "${files}/browser.nft" "${ROOTFS_DIR}/usr/lib/piagent/browser.nft"
+install -Dm0644 "${files}/piagent.sysusers" "${ROOTFS_DIR}/usr/lib/sysusers.d/piagent.conf"
+install -Dm0644 "${files}/piagent.tmpfiles" "${ROOTFS_DIR}/usr/lib/tmpfiles.d/piagent.conf"
 install -Dm0644 "${files}/agent-path.sh" "${ROOTFS_DIR}/etc/profile.d/piagent.sh"
 install -d -m0755 "${ROOTFS_DIR}/etc/piagent/labwc"
 install -Dm0644 "${files}/agent.toml" "${ROOTFS_DIR}/etc/piagent/agent.toml"
@@ -39,6 +42,8 @@ fi
 # Set the complete supplementary group list, including on a resumed build.
 # no "input" group: it would expose the human's keystrokes via /dev/input
 usermod --groups agentsock,video,render,audio,gpio,i2c,spi agent
+systemd-sysusers /usr/lib/sysusers.d/piagent.conf
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/piagent.conf
 usermod --append --groups agentsock,agentctl "${FIRST_USER_NAME}"
 install -d -o root -g root -m0755 /var/lib/piagent /var/lib/systemd/linger
 install -d -o agent -g agent -m0755 /home/agent/work
@@ -54,5 +59,5 @@ printf '[Unit]\nRequires=user@%s.service\nAfter=user@%s.service\n' "${uid}" "${u
 	> /etc/systemd/system/piagent-desktop.service.d/user-session.conf
 
 systemctl enable piagent-broker.service piagent-brain.service \
-	piagent-desktop.service piagent-firstboot.service
+	piagent-desktop.service piagent-browser.service piagent-firstboot.service
 EOF

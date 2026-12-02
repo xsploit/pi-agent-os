@@ -1,0 +1,22 @@
+[Unit]
+Description=Pi Agent browser (isolated user)
+After=piagent-desktop.service
+BindsTo=piagent-desktop.service
+
+[Service]
+User=agentweb
+WorkingDirectory=/var/lib/agentweb
+RuntimeDirectory=piagent-browser
+RuntimeDirectoryMode=0700
+UMask=0077
+# the firewall rule must be in place before the port opens; no rule, no browser
+ExecStartPre=+/usr/sbin/nft -f /usr/lib/piagent/browser.nft
+ExecStart=/usr/lib/piagent/agent-browser.sh
+Restart=always
+RestartSec=3s
+# not ProtectHome: that also hides /run/user, where the desktop socket is
+InaccessiblePaths=/home /root
+PrivateTmp=yes
+
+[Install]
+WantedBy=piagent-desktop.service
