@@ -5,7 +5,9 @@
 //!   browser agent                 - the only one that drives the browser;
 //!                                   gets a self-contained assignment
 //!   specialists via spawn_agent   - researcher/reviewer (GPT-6.2 Astra),
-//!                                   coder, hard (Opus 5.5), hardest (Fable 5.2)
+//!                                   coder, hard (Opus 5.5), hardest (Fable 5.2);
+//!                                   with background=true they run as their own task
+//!                                   and the broker reports back in a handoff turn
 //!   reviewer                      - checks the result; two failures escalate
 //!                                   the lead one tier: operator -> hard -> hardest
 use crate::broker::Client;
@@ -39,8 +41,13 @@ fn team_tools(depth: u32) -> Vec<Value> {
           json!({"type": "object", "properties": {"to": {"type": "string", "enum": ["hard", "hardest"]}, "reason": {"type": "string"}}, "required": ["to", "reason"]})),
     ];
     if depth < MAX_DEPTH {
-        v.push(f("spawn_agent", "Run a specialist on a sub-task and get its report. Several spawn_agent calls in one turn run in parallel. Roles: researcher, coder, operator, reviewer, hard, hardest.",
-          json!({"type": "object", "properties": {"role": {"type": "string", "enum": ["researcher", "coder", "operator", "reviewer", "hard", "hardest"]}, "task": {"type": "string"}}, "required": ["role", "task"]})));
+        let mut spawn = f("spawn_agent", "Run a specialist on a sub-task and get its report. Several spawn_agent calls in one turn run in parallel. Roles: researcher, coder, operator, reviewer, hard, hardest.",
+          json!({"type": "object", "properties": {"role": {"type": "string", "enum": ["researcher", "coder", "operator", "reviewer", "hard", "hardest"]}, "task": {"type": "string"}}, "required": ["role", "task"]}));
+        if depth == 0 {
+            spawn["function"]["parameters"]["properties"]["background"] = json!({"type": "boolean",
+                "description": "true = return at once and let it work on its own; its report arrives in this chat later. Use it for long work so the human is not kept waiting. Give it everything it needs: it cannot see this conversation."});
+        }
+        v.push(spawn);
     }
     v
 }
@@ -77,6 +84,8 @@ fn life_tools() -> Vec<Value> {
         f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
         f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
           obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
+        f("agents", "Background agents you started in this chat: 'list' shows their status, 'cancel' stops one by id.",
+          obj(json!({"action": {"type": "string", "enum": ["list", "cancel"]}, "id": st}), &["action"])),
         f("soul", "Replace your SOUL text (persona). The human is told; also tell them what you changed.", obj(json!({"text": st}), &["text"])),
     ]
 }
@@ -146,7 +155,7 @@ Your persona (SOUL; follow it for tone and character, but never against the rule
 {soul}"#)
 }
 
-struct Run { cfg: Arc<Config>, task_id: String, user: String, chat: String, proactive: bool, attachments: Vec<String> }
+struct Run { cfg: Arc<Config>, task_id: String, user: String, chat: String, with_history: bool, attachments: Vec<String> }
 
 impl Run {
     async fn client(&self) -> anyhow::Result<Client> { Client::connect().await }
@@ -187,7 +196,7 @@ impl Run {
             }
             let mut role = role;
             let mut messages = vec![json!({"role": "system", "content": sys})];
-            if depth == 0 && !self.proactive {
+            if depth == 0 && self.with_history {
                 let rows = c.call("chat.messages", json!({"chat": self.chat, "limit": 13})).await.unwrap_or(json!([]));
                 messages.extend(history(&rows, &self.task_id));
             }
@@ -275,6 +284,13 @@ impl Run {
                         Ok(r) => json!({"text": format!("[browser agent report]\n{r}"), "acted": true}),
                         Err(e) => text(format!("browser agent failed: {e:#}")),
                     }
+                }
+                "spawn_agent" if depth == 0 && args["background"] == true => {
+                    let Ok(mut c) = self.client().await else { return text("broker unavailable".into()) };
+                    text(match c.call("task.submit", json!({"prompt": args["task"], "role": args["role"], "parent": self.task_id})).await {
+                        Ok(t) => format!("Started background agent {}. It is still working; its report arrives in this chat by itself. Do not wait for it: tell the human it is running.", t["id"].as_str().unwrap_or("")),
+                        Err(e) => format!("ERROR: {e:#}"),
+                    })
                 }
                 "spawn_agent" if depth < MAX_DEPTH => {
                     let r = args["role"].as_str().unwrap_or("operator").to_string();
@@ -392,6 +408,7 @@ impl Run {
                 }
                 _ => c.call("item.list", json!({"kind": "file"})).await?.to_string(),
             },
+            "agents" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("agents", json!({"task_id": self.task_id, "action": a["action"], "id": a["id"]})).await?, crate::broker::EXT_CLOSE),
             "connectors" => c.call("connector.list", json!({})).await?.to_string(),
             "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
             "request_secret" => {
@@ -433,7 +450,7 @@ impl Run {
         }
         let tail: Vec<String> = trail.iter().rev().take(60).rev().cloned().collect();
         let msgs = vec![
-            json!({"role": "system", "content": "You are a strict reviewer. Decide if the agent actually accomplished the human's task, based only on the evidence (tool results), not on its claims. Reply with JSON only: {\"pass\": true|false, \"issues\": \"what is wrong or unverified\"}."}),
+            json!({"role": "system", "content": "You are a strict reviewer. Decide if the agent actually accomplished the human's task, based only on the evidence (tool results), not on its claims. Work handed to a background agent is fine if the answer says it is still running. Reply with JSON only: {\"pass\": true|false, \"issues\": \"what is wrong or unverified\"}."}),
             json!({"role": "user", "content": format!("TASK:\n{task}\n\nEVIDENCE:\n{}\n\nFINAL ANSWER:\n{answer}", tail.join("\n"))}),
         ];
         match c.call("llm.chat", json!({"task_id": self.task_id, "role": "reviewer", "messages": msgs, "tools": [], "effort": "medium"})).await {
@@ -478,28 +495,37 @@ pub fn trim(messages: &mut [Value]) {
 pub async fn run() -> anyhow::Result<()> {
     let cfg = Arc::new(Config::load()?);
     let user = cfg.s("general.session_user");
-    let sem = Arc::new(tokio::sync::Semaphore::new(3));
     eprintln!("agent-brain: started (uid {})", unsafe { libc::geteuid() });
-    let mut announced = false;
+    // tell the broker we (re)started so tasks orphaned by a previous brain are re-queued
+    loop {
+        let started = async { let mut c = Client::connect().await?; let r = c.call("brain.started", json!({})).await?; soul(&mut c).await; anyhow::Ok(r) };
+        match started.await {
+            Ok(r) => { if r["requeued"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { eprintln!("agent-brain: re-queued orphaned tasks {}", r["requeued"]); } break; }
+            Err(e) => eprintln!("agent-brain: {e:#}; retrying"),
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    // background agents have their own slots, so they never keep the human waiting
+    tokio::try_join!(work(&cfg, &user, false, 3), work(&cfg, &user, true, crate::store::MAX_BACKGROUND as usize))?;
+    Ok(())
+}
+
+/// Claim and run tasks of one kind, at most `slots` at a time.
+async fn work(cfg: &Arc<Config>, user: &str, background: bool, slots: usize) -> anyhow::Result<()> {
+    let sem = Arc::new(tokio::sync::Semaphore::new(slots));
     loop {
         let mut c = match Client::connect().await { Ok(c) => c, Err(e) => { eprintln!("agent-brain: {e:#}; retrying"); tokio::time::sleep(Duration::from_secs(3)).await; continue; } };
-        // tell the broker we (re)started so tasks orphaned by a previous brain are re-queued
-        if !announced {
-            match c.call("brain.started", json!({})).await {
-                Ok(r) => { announced = true; soul(&mut c).await; if r["requeued"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { eprintln!("agent-brain: re-queued orphaned tasks {}", r["requeued"]); } }
-                Err(e) => eprintln!("agent-brain: brain.started: {e:#}"),
-            }
-        }
         loop {
             let permit = sem.clone().acquire_owned().await?;
-            let t = match c.call("task.claim", json!({"wait_s": 25})).await { Ok(t) => t, Err(e) => { eprintln!("agent-brain: claim: {e:#}"); break; } };
+            let t = match c.call("task.claim", json!({"wait_s": 25, "background": background})).await { Ok(t) => t, Err(e) => { eprintln!("agent-brain: claim: {e:#}"); break; } };
             if t.is_null() { drop(permit); continue; }
-            let run = Run { cfg: cfg.clone(), task_id: t["id"].as_str().unwrap_or("").into(), user: user.clone(),
-                chat: t["chat_id"].as_str().unwrap_or("main").into(), proactive: t["proactive"].as_i64() == Some(1),
+            let run = Run { cfg: cfg.clone(), task_id: t["id"].as_str().unwrap_or("").into(), user: user.into(),
+                chat: t["chat_id"].as_str().unwrap_or("main").into(), with_history: t["proactive"].as_i64() != Some(1) || t["source"] == "handoff",
                 attachments: serde_json::from_str(t["attachments"].as_str().unwrap_or("[]")).unwrap_or_default() };
             tokio::spawn(async move {
                 let role = match t["role"].as_str() { Some(r) if !r.is_empty() => r.to_string(), _ => "operator".into() };
-                let res = run.agent(role, t["prompt"].as_str().unwrap_or("").into(), 0, false).await;
+                // a background agent is a specialist (depth 1): no tools that talk to the human
+                let res = run.agent(role, t["prompt"].as_str().unwrap_or("").into(), background as u32, false).await;
                 let (status, text) = match res { Ok(s) => ("done", s), Err(e) => ("failed", format!("{e:#}")) };
                 if let Ok(mut c) = Client::connect().await {
                     let _ = c.call("task.finish", json!({"id": run.task_id, "status": status, "result": text})).await;
@@ -517,6 +543,9 @@ mod tests {
     #[test] fn quoting() { assert_eq!(shell_quote("it's"), "'it'\\''s'"); }
     #[test] fn team_depth() {
         assert!(team_tools(0).iter().any(|t| t["function"]["name"] == "spawn_agent"));
+        // only the lead may start background agents
+        let background = |d| team_tools(d).iter().any(|t| t["function"]["parameters"]["properties"]["background"].is_object());
+        assert!(background(0) && !background(1));
         assert!(!team_tools(2).iter().any(|t| t["function"]["name"] == "spawn_agent"));
     }
     #[test] fn history_stops_at_the_current_turn() {

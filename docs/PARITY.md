@@ -20,7 +20,7 @@ We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot
 |---|---|
 | `chat.list` | → `[{id,title,archived,created,updated}]`; `main` always exists and is first |
 | `chat.create` `{title}` / `chat.update` `{id,title?,archived?}` / `chat.delete` `{id}` | `main` cannot be archived or deleted |
-| `chat.messages` | `{chat,before?,limit?}` → newest-last `[{id,created,updated,source,prompt,status,result,reaction,attachments:[{id,name,mime,size}],options:[text]}]`; one row = one user turn plus its reply; `source` other than `human`/`cli`/`web` means the agent spoke first (hide `prompt`) |
+| `chat.messages` | `{chat,before?,limit?}` → newest-last `[{id,created,updated,source,prompt,status,result,reaction,attachments:[{id,name,mime,size}],options:[text]}]`; one row = one user turn plus its reply; `source` other than `human`/`cli`/`web` means the agent spoke first (hide `prompt`): `goal`, `trigger`, `hook`, `handoff` (a background agent's report) |
 | `task.submit` | adds `chat` (default `main`) and `attachments:[fileId]` |
 | `task.react` | `{id,reaction}` (`""` clears) |
 | `search` | `{query}` → `{messages:[{id,chat_id,created,prompt,result}],items:[item],memory:[{key,value}]}` |
@@ -58,5 +58,6 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 | People and group memory pages, goal briefings, dated daily logs | missing (journal only) |
 | Documents, PDFs, decks, spreadsheets builders | missing as dedicated tools (shell + library only) |
 | Generated avatar | emoji or image only |
-| Pre-approval tokens, deferred tool loading, async sub-agents | missing (sub-agents run in parallel but block the turn) |
+| Background sub-agents with a handoff turn | built (broker and brain; unit and e2e tests on a fake model, never run against a real model); no dedicated UI yet |
+| Pre-approval tokens, deferred tool loading | missing |
 | Chrome extension / phone app | missing (web UI works at phone width) |

@@ -76,7 +76,7 @@ Auth: `Authorization: Bearer <web.token>` (SSE also accepts `?token=`). The UI g
 
 `POST /api/rpc` body `{"method": "...", "params": {...}}` → `{"result": ...}` or `{"error": "..."}`. Methods for humans:
 
-- `status`, `task.submit {prompt}` → task, `task.list {limit}`, `task.get {id}` → `{task, log:[{ts,kind,data(JSON string)}]}`, `task.cancel {id}`
+- `status`, `task.submit {prompt}` → task, `task.list {limit}` → rows `{id, created, updated, source, role, status, chat_id, parent, handoff, prompt, result}`, `task.get {id}` → `{task, log:[{ts,kind,data(JSON string)}]}`, `task.cancel {id}` → `{ok, cancelled: [ids]}` (also cancels its unfinished background agents; a finished task keeps its result)
 - `approval.list` → rows `{id, created, task_id, tool, args(JSON string), reason, review, status, requirement}`; `approval.decide {id, choice: allow_once|allow_task|allow_always|deny, requirement, feedback}`
 - `goal.list`, `goal.add {text, every_s, at:"HH:MM", allow_actions}`, `goal.set {id, status: active|paused|done}`
 - `memory.all`, `memory.set {key, value}`, `memory.delete {key}`, `rules.list`, `rules.delete {id}`, `audit.tail {limit}`, `tools.list`
@@ -87,6 +87,16 @@ Auth: `Authorization: Bearer <web.token>` (SSE also accepts `?token=`). The UI g
 - `tool` `{task_id, tool, args, decision, risk}`; `tool_done` `{task_id, tool, ok, preview}`
 - `approval_requested` `{id, requirement, task_id, tool, args, reason, risk, review, choices:[{id,label}]}`; `approval_resolved` `{id, status}`
 - `os` `{kind, text}`; `goal` `{id}`
+
+## Background agents
+
+`spawn_agent {background: true}` (lead agent only) queues a child task and returns its id at once; without the flag it blocks as before.
+
+- A child is a task with a non-empty `parent`, `source` `agent`, in the parent's chat. It copies the parent's `proactive`, `allow_actions` and taint when created and never changes them. Agent-created tasks without a running parent have no `parent`, are read-only and get no handoff.
+- When the parent and all its children have ended, the broker queues one turn with `source` `handoff` in that chat: `proactive=1, allow_actions=0`, tainted if any child was, its prompt holding the reports between the EXTERNAL CONTENT markers. It tells the human, or finishes with text starting `nothing` (hidden). `handoff` on a child row: `""` not delivered, `none` never will be, else the id of the handoff turn. Delivery is one database transaction, so it happens exactly once, also across restarts.
+- Cancelling a parent cancels its unfinished children and no handoff follows. Cancelling one child leaves it out of the report of its siblings.
+- Limits: 6 unfinished children per chat; 2 agent-created tasks run at once, apart from the 3 slots for everything else. Background agents and handoff turns cannot start background agents; background agents may use blocking specialists.
+- Brain-only methods: `task.submit {prompt, role, parent}`, `task.claim {wait_s, background?}` (`true` agent-created tasks only, `false` all others, omitted either), `agents {task_id, action: list|cancel, id}` (children in the calling task's chat; a read-only turn may cancel only its own).
 
 ## AT-SPI helper `/usr/lib/piagent/a11y.py`
 

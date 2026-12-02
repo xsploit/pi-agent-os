@@ -164,10 +164,41 @@ screen() {
     test "$(curl "${ws[@]}" "$url?token=wrong")" = 401
     test "$(curl -sS -o /dev/null -w '%{http_code}' --path-as-is http://127.0.0.1:47800/screen/../../../etc/passwd.js)" = 404
 }
+child_is() {
+    child=$(rpc task.list '{}' | jq -er --arg p "$parent" --arg s "$1" '.[] | select(.parent == $p and .status == $s) | .id')
+}
+handoff_shown() {
+    rpc chat.messages '{}' | jq -e '[.[] | select(.source == "handoff")] | length == 1 and .[0].result == "handoff complete"'
+}
+background() {
+    local parent child prompt
+    submit background
+    parent=$id
+    finish background
+    wait_for child_is running
+    # the chat answers while the child is still working, and can see it
+    submit meanwhile
+    finish meanwhile
+    child_is running
+    tool_text meanwhile-0 | sed '1d;$d' | jq -e --arg c "$child" '.[0].id == $c and .[0].status == "running"'
+    # interrupt the child; it runs again and is still reported exactly once
+    broker=$(pgrep -x -f 'agentd broker')
+    kill -KILL "$broker"
+    wait_for test ! -e "/proc/$broker"
+    start_broker
+    wait_for child_is running
+    test -z "$(sqlite3 /var/lib/piagent/state.db "SELECT id FROM tasks WHERE source='handoff'")"
+    touch "$state/release"
+    wait_for handoff_shown
+    child_is done
+    test "$(sqlite3 /var/lib/piagent/state.db "SELECT count(*), min(proactive), max(allow_actions), min(chat_id) FROM tasks WHERE source='handoff'")" = '1|1|0|main'
+    prompt=$(jq -sr "$current"'[.[] | select(current | startswith("Background agents you started")) | current][0]' "$state/requests.jsonl")
+    [[ $prompt == *'[BEGIN EXTERNAL CONTENT'*'report: slow-child complete'*'[END EXTERNAL CONTENT]' ]]
+}
 run_scenarios() {
     local result failed=0 scenario
     local -a table=()
-    for scenario in happy block approvals identity sentinel browser desktop mcp dbus restart conversation screen model_privacy; do
+    for scenario in happy block approvals identity sentinel browser desktop mcp dbus restart conversation screen background model_privacy; do
         set +e
         (set -Eeuo pipefail; trap 'echo "Failure at line $LINENO: $BASH_COMMAND" >&2' ERR; "$scenario") > "$state/$scenario.log" 2>&1
         result=$?

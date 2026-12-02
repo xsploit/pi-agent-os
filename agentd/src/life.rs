@@ -22,7 +22,7 @@ const MAX_FILE: usize = 16 << 20;
 const MAX_BODY: usize = 512 << 10;
 const KINDS: &[&str] = &["feed", "idea", "space", "skill", "journal", "file", "secret_request"];
 /// Sources that are not the human talking.
-const AGENT_SOURCES: &str = "('goal','trigger','hook','triage','agent','job')";
+const AGENT_SOURCES: &str = "('goal','trigger','hook','triage','agent','job','handoff')";
 
 struct Job { id: &'static str, title: &'static str, schedule: &'static str, every_s: f64, prompt: &'static str }
 
@@ -118,7 +118,7 @@ impl Broker {
         let mut rows = self.store.q(&sql, params![chat, before, p["limit"].as_i64().unwrap_or(50).clamp(1, 200)]);
         rows.reverse();
         for r in rows.iter_mut() {
-            if !["goal", "trigger", "hook"].contains(&s(r, "source")) { r["source"] = json!("human"); }
+            if !["goal", "trigger", "hook", "handoff"].contains(&s(r, "source")) { r["source"] = json!("human"); }
             r["attachments"] = json!(self.attachments(s(r, "attachments")));
             let opts = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='options' ORDER BY ts DESC LIMIT 1", params![s(r, "id")]);
             r["options"] = opts.and_then(|o| serde_json::from_str::<Value>(s(&o, "data")).ok()).map(|d| d["choices"].clone()).unwrap_or(json!([]));
@@ -434,7 +434,6 @@ impl Broker {
         let stuck: Vec<String> = self.store.q("SELECT id FROM tasks WHERE status='running' AND updated<?", params![now() - 120.0])
             .iter().map(|r| s(r, "id").to_string()).filter(|id| !claimed.contains(id)).collect();
         for id in &stuck { self.requeue(id); }
-        if !stuck.is_empty() { self.task_added.notify_waiters(); }
         let waiting = self.store.q("SELECT id FROM approvals WHERE status='pending'", params![]).len();
         format!("{} stuck task(s) restarted, {waiting} approval(s) waiting", stuck.len())
     }

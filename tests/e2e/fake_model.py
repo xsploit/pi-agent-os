@@ -37,6 +37,9 @@ SCRIPTS = {
     "follow-up": [],
     "side-chat": [],
     "dbus": [],
+    "background": [("spawn_agent", {"role": "researcher", "task": "slow-child", "background": True})],
+    "slow-child": [],
+    "meanwhile": [("agents", {"action": "list"})],
     "restart": [],
 }
 
@@ -52,8 +55,14 @@ def reply(body):
     elif system.startswith("You review one risky action"):
         answer = "LOOKS-RIGHT harmless fixture action."
     else:
+        if prompt.startswith("Background agents you started"):
+            return {"role": "assistant", "content": "handoff complete"}
         index = sum(m["role"] == "tool" for m in messages)
         script = SCRIPTS[prompt]
+        if prompt == "slow-child":  # holds its model call open until the scenario releases it
+            deadline = time.time() + 60
+            while not (STATE / "release").exists() and time.time() < deadline:
+                time.sleep(0.1)
         if prompt == "restart":
             with LOCK:
                 first = not (STATE / "interrupted").exists()

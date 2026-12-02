@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS audit(ts REAL, task_id TEXT, caller TEXT, tool TEXT, 
   decision TEXT, ok INTEGER, summary TEXT);
 "#;
 
+/// Background agents: unfinished per chat, and running at once on the whole machine.
+pub const MAX_CHILDREN: i64 = 6;
+pub const MAX_BACKGROUND: i64 = 2;
+
 pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
 }
@@ -43,9 +47,12 @@ pub fn new_id(prefix: &str) -> String {
 fn migrate(db: &Connection) {
     for c in ["approvals ADD COLUMN risk TEXT DEFAULT ''", "tasks ADD COLUMN chat_id TEXT DEFAULT 'main'",
               "tasks ADD COLUMN attachments TEXT DEFAULT '[]'", "tasks ADD COLUMN reaction TEXT DEFAULT ''",
-              "goals ADD COLUMN parent TEXT DEFAULT ''", "goals ADD COLUMN note TEXT DEFAULT ''"] {
+              "goals ADD COLUMN parent TEXT DEFAULT ''", "goals ADD COLUMN note TEXT DEFAULT ''",
+              // handoff: '' = not delivered yet, 'none' = never will be, else the id of the handoff turn
+              "tasks ADD COLUMN tainted INTEGER DEFAULT 0", "tasks ADD COLUMN handoff TEXT DEFAULT ''"] {
         let _ = db.execute(&format!("ALTER TABLE {c}"), []);
     }
+    let _ = db.execute("CREATE INDEX IF NOT EXISTS tasks_children ON tasks(parent) WHERE parent<>''", []);
 }
 
 pub struct Store { db: Mutex<Connection> }
@@ -106,23 +113,66 @@ impl Store {
         self.task(&id).unwrap()
     }
     pub fn task(&self, id: &str) -> Option<Value> { self.one("SELECT * FROM tasks WHERE id=?", params![id]) }
-    pub fn set_task(&self, id: &str, status: &str, result: Option<&str>) {
-        match result {
-            Some(r) => self.exec("UPDATE tasks SET status=?, result=?, updated=? WHERE id=?", params![status, r, now(), id]),
-            None => self.exec("UPDATE tasks SET status=?, updated=? WHERE id=?", params![status, now(), id]),
-        };
-    }
     pub fn log(&self, task_id: &str, kind: &str, data: &Value) {
         self.exec("INSERT INTO task_log VALUES(?,?,?,?)", params![task_id, now(), kind, data.to_string()]);
     }
-    /// Atomically claim the oldest queued task.
-    pub fn claim(&self) -> Option<Value> {
+    /// Atomically claim the oldest queued task: agent-created ones (background = true),
+    /// all others (false) or either (None). At most MAX_BACKGROUND agent-created tasks run.
+    pub fn claim(&self, background: Option<bool>) -> Option<Value> {
         let db = self.db.lock().unwrap();
         let id: Option<String> = db.query_row(
-            "UPDATE tasks SET status='running', updated=?1 WHERE id=(SELECT id FROM tasks WHERE status='queued' ORDER BY created LIMIT 1) RETURNING id",
-            params![now()], |r| r.get(0)).optional().ok().flatten();
+            "UPDATE tasks SET status='running', updated=?1 WHERE id=(SELECT id FROM tasks WHERE status='queued'
+               AND (?2 IS NULL OR (source='agent')=?2)
+               AND (source<>'agent' OR (SELECT count(*) FROM tasks WHERE source='agent' AND status='running')<?3)
+             ORDER BY created LIMIT 1) RETURNING id",
+            params![now(), background, MAX_BACKGROUND], |r| r.get(0)).optional().ok().flatten();
         drop(db);
         id.and_then(|i| self.task(&i))
+    }
+
+    // ---- background children: tasks with a parent. Each step is one transaction, so
+    // a concurrent cancel or a crash can neither lose nor repeat anything.
+    /// Queue a child with exactly its parent's rights, chat and taint. None when the parent is
+    /// not running, may not have children, or the chat has MAX_CHILDREN unfinished ones.
+    pub fn add_child(&self, parent: &str, prompt: &str, role: &str) -> Option<Value> {
+        let id = new_id("task");
+        let n = self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,parent,chat_id,tainted)
+            SELECT ?1,?2,?2,'agent',?3,?4,'queued',p.proactive,p.allow_actions,p.id,p.chat_id,p.tainted FROM tasks p
+            WHERE p.id=?5 AND p.status='running' AND p.source NOT IN ('agent','handoff')
+              AND (SELECT count(*) FROM tasks c WHERE c.parent<>'' AND c.chat_id=p.chat_id AND c.status IN ('queued','running'))<?6",
+            params![id, now(), prompt, role, parent, MAX_CHILDREN]);
+        if n == 1 { self.task(&id) } else { None }
+    }
+    /// Cancel a task and its unfinished children; its children will not be reported.
+    /// Finished tasks keep their result. Returns the ids that were cancelled.
+    pub fn cancel(&self, id: &str) -> rusqlite::Result<Vec<String>> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let ids = tx.prepare("UPDATE tasks SET status='cancelled', updated=?2 WHERE (id=?1 OR (parent<>'' AND parent=?1)) AND status IN ('queued','running') RETURNING id")?
+            .query_map(params![id, now()], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        tx.execute("UPDATE tasks SET handoff='none' WHERE parent<>'' AND parent=?1 AND handoff=''", params![id])?;
+        tx.commit()?;
+        Ok(ids)
+    }
+    /// Parents that ended, whose children all ended, with reports still to deliver.
+    pub fn undelivered(&self) -> Vec<String> {
+        self.q("SELECT DISTINCT c.parent FROM tasks c WHERE c.parent<>'' AND c.handoff='' AND c.status IN ('done','failed')
+                AND NOT EXISTS (SELECT 1 FROM tasks p WHERE p.id=c.parent AND p.status IN ('queued','running'))
+                AND NOT EXISTS (SELECT 1 FROM tasks x WHERE x.parent<>'' AND x.parent=c.parent AND x.status IN ('queued','running'))", params![])
+            .iter().filter_map(|r| r["parent"].as_str().map(String::from)).collect()
+    }
+    /// Queue the read-only handoff turn and mark its `n` children delivered, or do neither
+    /// (None) when they were delivered or cancelled meanwhile.
+    pub fn add_handoff(&self, parent: &str, n: usize, prompt: &str) -> rusqlite::Result<Option<Value>> {
+        let id = new_id("task");
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        if tx.execute("UPDATE tasks SET handoff=?1 WHERE parent<>'' AND parent=?2 AND handoff='' AND status IN ('done','failed')", params![id, parent])? != n { return Ok(None); }
+        tx.execute("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,chat_id,tainted)
+            SELECT ?1,?2,?2,'handoff',?3,'','queued',1,0,chat_id,max(tainted) FROM tasks WHERE handoff=?1", params![id, now(), prompt])?;
+        tx.commit()?;
+        drop(db);
+        Ok(self.task(&id))
     }
     pub fn requeue_running(&self) -> usize {
         self.exec("UPDATE tasks SET status='queued' WHERE status='running'", params![])
