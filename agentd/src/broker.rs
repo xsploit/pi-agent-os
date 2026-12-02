@@ -101,7 +101,8 @@ impl Broker {
         let sentinel = Sentinel::load(&config::etc().join("secrets.toml"));
         let policy = Policy::new(cfg.clone(), store.clone(), sentinel, events.clone());
         let http = reqwest::Client::builder().user_agent("piagent/0.1").build()?;
-        let ctx = Ctx { cfg: cfg.clone(), store: store.clone(), http, browser: tools::browser::Browser::new(9222), jobs: Default::default() };
+        let http_no_redirect = reqwest::Client::builder().user_agent("piagent/0.1").redirect(reqwest::redirect::Policy::none()).build()?;
+        let ctx = Ctx { cfg: cfg.clone(), store: store.clone(), http, http_no_redirect, browser: tools::browser::Browser::new(9222), jobs: Default::default() };
         let agent_uid = config::lookup_user(&cfg.s("general.agent_user")).map(|u| u.0).unwrap_or(u32::MAX);
         let web_token = read_or_make_token(&st.join("web.token"));
         let mcp_token = read_or_make_token(&st.join("mcp.token"));
@@ -164,7 +165,13 @@ impl Broker {
             }
         }
         let t = self.task_ctx(task_id, caller);
-        let risk = tools::risk_for(&sp, &args);
+        let risk = if name == "connector" {
+            match crate::connectors::risk(&args, &|k| self.setting(k)) {
+                Ok(r) => r,
+                Err(e) => { self.store.audit(task_id, &caller.name(), name, &args, "block", false, &e.to_string());
+                            return Ok(json!({"text": format!("BLOCKED: {e:#}")})); }
+            }
+        } else { tools::risk_for(&sp, &args) };
         let v = self.policy.check(name, risk, &args, &t);
         let mut decision = format!("{:?}", v.decision).to_lowercase();
         match v.decision {
@@ -191,7 +198,10 @@ impl Broker {
             }
             Decision::Allow => {}
         }
-        let real = match self.policy.sentinel.inject(name, &args) {
+        let call = if name == "connector" {
+            match crate::connectors::build(&args) { Ok(c) => c, Err(e) => return Ok(json!({"text": format!("ERROR: {e:#}"), "ok": false})) }
+        } else { args.clone() };
+        let real = match self.policy.sentinel.inject(name, &call) {
             Ok(a) => a,
             Err(e) => { self.store.audit(task_id, &caller.name(), name, &args, "secret-denied", false, &e);
                         return Ok(json!({"text": format!("BLOCKED by Sentinel: {e}")})); }
@@ -379,7 +389,9 @@ impl Broker {
             "task.is_cancelled" => json!(self.store.task(p["id"].as_str().unwrap_or("")).map(|t| t["status"] == "cancelled").unwrap_or(false)),
             "llm.chat" => { need(brain)?; self.llm_chat(&p).await? }
             // ---- approvals / rules (humans only: the agent never approves itself)
-            "approval.list" => { need(human)?; json!(self.store.q("SELECT * FROM approvals WHERE status='pending' ORDER BY created", params![])) }
+            "approval.list" => { need(human)?; let choices = crate::policy::choices();
+                json!(self.store.q("SELECT * FROM approvals WHERE status='pending' ORDER BY created", params![]).into_iter()
+                    .map(|mut r| { r["choices"] = choices.clone(); r }).collect::<Vec<_>>()) }
             "approval.decide" => { need(human)?;
                 self.policy.decide(p["id"].as_str().context("id")?, p["choice"].as_str().unwrap_or("allow_once"),
                     p["requirement"].as_str().unwrap_or(""), p["feedback"].as_str().unwrap_or("")).map_err(|e| anyhow!(e))? }

@@ -1,0 +1,58 @@
+# Built-in connectors. Add your own as /etc/piagent/connectors.d/<id>.toml with one [id] table.
+# A connector exposes exactly these methods and nothing else. `{x}` in a path is filled from the
+# call's params (percent-encoded); remaining params become the query (GET) or the JSON body.
+# permission: allow | ask | deny (the human can override it in Settings).
+
+[slack]
+title = "Slack"
+help = "Create a Slack app at api.slack.com/apps, add bot scopes (channels:read, channels:history, chat:write), install it, and paste the Bot User OAuth Token."
+base = "https://slack.com/api"
+secret = "SLACK_TOKEN"
+header = "Authorization"
+prefix = "Bearer "
+[slack.methods]
+list_channels = { method = "GET", path = "/conversations.list", permission = "allow", params = "limit, cursor" }
+read_channel = { method = "GET", path = "/conversations.history", permission = "allow", params = "channel, limit, oldest" }
+send_message = { method = "POST", path = "/chat.postMessage", permission = "ask", params = "channel, text, thread_ts" }
+
+[github]
+title = "GitHub"
+help = "Create a fine-grained token at github.com/settings/personal-access-tokens with only the repositories and permissions you want to share."
+base = "https://api.github.com"
+secret = "GITHUB_TOKEN"
+header = "Authorization"
+prefix = "Bearer "
+[github.methods]
+me = { method = "GET", path = "/user", permission = "allow", params = "" }
+notifications = { method = "GET", path = "/notifications", permission = "allow", params = "all, per_page" }
+list_repos = { method = "GET", path = "/user/repos", permission = "allow", params = "sort, per_page, page" }
+list_issues = { method = "GET", path = "/repos/{owner}/{repo}/issues", permission = "allow", params = "owner, repo, state, per_page" }
+read_issue = { method = "GET", path = "/repos/{owner}/{repo}/issues/{number}", permission = "allow", params = "owner, repo, number" }
+create_issue = { method = "POST", path = "/repos/{owner}/{repo}/issues", permission = "ask", params = "owner, repo, title, body" }
+comment = { method = "POST", path = "/repos/{owner}/{repo}/issues/{number}/comments", permission = "ask", params = "owner, repo, number, body" }
+
+[notion]
+title = "Notion"
+help = "Create an internal integration at notion.so/my-integrations, share pages with it, and paste its secret."
+base = "https://api.notion.com/v1"
+secret = "NOTION_TOKEN"
+header = "Authorization"
+prefix = "Bearer "
+extra_headers = { Notion-Version = "2022-06-28" }
+[notion.methods]
+search = { method = "POST", path = "/search", permission = "allow", params = "query, page_size", reads = true }
+read_page = { method = "GET", path = "/pages/{id}", permission = "allow", params = "id" }
+read_blocks = { method = "GET", path = "/blocks/{id}/children", permission = "allow", params = "id, page_size" }
+append_blocks = { method = "PATCH", path = "/blocks/{id}/children", permission = "ask", params = "id, children" }
+
+[todoist]
+title = "Todoist"
+help = "Todoist > Settings > Integrations > Developer: copy your API token."
+base = "https://api.todoist.com/api/v1"
+secret = "TODOIST_TOKEN"
+header = "Authorization"
+prefix = "Bearer "
+[todoist.methods]
+list_tasks = { method = "GET", path = "/tasks", permission = "allow", params = "project_id, limit" }
+add_task = { method = "POST", path = "/tasks", permission = "ask", params = "content, due_string, priority" }
+complete_task = { method = "POST", path = "/tasks/{id}/close", permission = "ask", params = "id" }

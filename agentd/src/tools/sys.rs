@@ -260,14 +260,17 @@ pub async fn system_info(_ctx: &Ctx) -> anyhow::Result<ToolOut> {
 pub async fn http_request(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let url = a["url"].as_str().context("url")?;
     let method = reqwest::Method::from_bytes(a["method"].as_str().unwrap_or("GET").to_uppercase().as_bytes())?;
-    let mut rq = ctx.http.request(method, url).timeout(Duration::from_secs(60));
+    // headers may carry credentials, and a redirect would hand them to another host
+    let client = if a["headers"].as_object().map(|h| !h.is_empty()).unwrap_or(false) { &ctx.http_no_redirect } else { &ctx.http };
+    let mut rq = client.request(method, url).timeout(Duration::from_secs(60));
     if let Some(h) = a["headers"].as_object() { for (k, v) in h { rq = rq.header(k, v.as_str().unwrap_or("")); } }
     if let Some(b) = a["body"].as_str() { rq = rq.body(b.to_string()); }
     let r = rq.send().await?;
     let status = r.status();
     let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let to = r.headers().get("location").and_then(|v| v.to_str().ok()).map(|l| format!("\nredirects to {l}")).unwrap_or_default();
     let body = r.text().await.unwrap_or_default();
-    Ok(ToolOut::ext(format!("HTTP {status} ({ct})\n{}", clip(&body))))
+    Ok(ToolOut::ext(format!("HTTP {status} ({ct}){to}\n{}", clip(&body))))
 }
 
 // ------------------------------------------------------------- admin

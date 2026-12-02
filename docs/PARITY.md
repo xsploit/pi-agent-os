@@ -32,6 +32,7 @@ We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot
 | `job.list` / `job.set` `{id,enabled}` / `job.run` `{id}` | `[{id,title,schedule,enabled,last_run,last_status,summary}]` |
 | `approval.history` `{limit}` | decided approvals, newest first |
 | `secret.set` `{name,value,tools,hosts,request?}` / `secret.delete` `{name}` | humans only; `secrets.catalog` lists names. Values are never returned |
+| `connector.list` / `connector.set` `{id,method,permission}` | `[{id,title,help,secret,hosts,connected,methods:[{name,params,writes,permission}]}]`; permission `allow\|ask\|deny`. Connect = `secret.set {name:secret, value, tools:["connector"], hosts}`; disconnect = `secret.delete` |
 | `goal.add` adds `parent` | `goal.update` `{id,text}`, `goal.delete` `{id}` (also its subgoals). Rows gain `parent`, `note` |
 | `GET /screen/vnc.html#...` | live screen, see `updateScreen` in the current UI |
 

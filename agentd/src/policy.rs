@@ -171,6 +171,7 @@ impl Sentinel {
             "tools": s.tools, "hosts": s.hosts})).collect::<Vec<_>>())
     }
     pub fn set(&self, s: Secret) -> anyhow::Result<()> { self.change(|m| { m.insert(s.name.clone(), s); }) }
+    pub fn has(&self, name: &str) -> bool { self.secrets.read().unwrap().contains_key(name) }
     pub fn remove(&self, name: &str) -> anyhow::Result<()> { self.change(|m| { m.remove(name); }) }
 
     /// Save to disk first, then switch over; the file is 0600 from its first byte.
@@ -196,7 +197,7 @@ impl Sentinel {
 
     /// Fields in which a placeholder may be replaced, per tool.
     fn secret_fields(tool: &str) -> &'static [&'static str] {
-        match tool { "http_request" => &["headers"], "browser_type" => &["text"], "network" => &["password"], _ => &[] }
+        match tool { "http_request" | "connector" => &["headers"], "browser_type" => &["text"], "network" => &["password"], _ => &[] }
     }
 
     pub fn inject(&self, tool: &str, args: &Value) -> Result<Value, String> {
@@ -212,7 +213,7 @@ impl Sentinel {
                 }
             }
         }
-        let host = match tool { "http_request" => host_of(args["url"].as_str().unwrap_or("")), "browser_type" => args["_host"].as_str().unwrap_or("").to_string(), _ => String::new() };
+        let host = match tool { "http_request" | "connector" => host_of(args["url"].as_str().unwrap_or("")), "browser_type" => args["_host"].as_str().unwrap_or("").to_string(), _ => String::new() };
         for f in fields {
             if let Some(v) = args.get(*f) { out[*f] = self.inject_value(r, tool, v, &host)?; }
         }
@@ -261,6 +262,9 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("allow_once", "Allow once"), ("allow_task", "Allow for this task"),
     ("allow_always", "Always allow this"), ("deny", "Deny"),
 ];
+
+/// The decisions a human can take, for approval cards.
+pub fn choices() -> Value { json!(CHOICES.iter().map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>()) }
 
 impl Policy {
     pub fn new(cfg: crate::config::Config, store: Arc<Store>, sentinel: Sentinel, events: broadcast::Sender<Value>) -> Self {
@@ -364,7 +368,7 @@ impl Policy {
         on_created(&id, &req);
         let _ = self.events.send(json!({"event": "approval_requested", "id": id, "requirement": req,
             "task_id": t.id, "tool": tool, "args": args, "reason": v.reason, "risk": v.risk, "review": review,
-            "choices": CHOICES.iter().map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>()}));
+            "choices": choices()}));
         let secs = self.cfg.u("general.approval_timeout_s", 300);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(secs), n.notified()).await;
         self.waiters.lock().unwrap().remove(&id);

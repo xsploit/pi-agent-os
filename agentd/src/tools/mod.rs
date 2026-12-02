@@ -25,6 +25,7 @@ pub struct Ctx {
     pub cfg: crate::config::Config,
     pub store: Arc<crate::store::Store>,
     pub http: reqwest::Client,
+    pub http_no_redirect: reqwest::Client,
     pub browser: browser::Browser,
     pub jobs: sys::Jobs,
 }
@@ -60,6 +61,8 @@ pub fn specs() -> Vec<Spec> {
             schema: obj(json!({"title": s("title"), "body": s("body")}), &["title"]) },
         Spec { name: "http_request", ns: "core", risk: Act, taints: false, desc: "HTTP request (no browser). GET is read-only. Use {{secret:NAME}} for credentials.",
             schema: obj(json!({"url": s("URL"), "method": s("GET/POST/..."), "headers": {"type": "object"}, "body": s("request body")}), &["url"]) },
+        Spec { name: "connector", ns: "core", risk: Danger, taints: true, desc: "Call a connected service (Slack, GitHub, Notion, ...). Use the connectors tool first: only its documented methods and params exist. Sends usually need the human's OK.",
+            schema: obj(json!({"service": s("connector id"), "method": s("documented method name"), "params": {"type": "object"}}), &["service", "method"]) },
         // ---- desktop
         Spec { name: "screenshot", ns: "pixels", risk: Read, taints: true, desc: "Screenshot a desktop (optionally a region 'x,y wxh').",
             schema: obj(json!({"screen": screen, "region": s("x,y wxh")}), &[]) },
@@ -168,7 +171,8 @@ pub async fn execute(ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut
         "find_files" => sys::find_files(ctx, a).await,
         "system_info" => sys::system_info(ctx).await,
         "notify" => desktop::notify(ctx, a).await,
-        "http_request" => sys::http_request(ctx, a).await,
+        // connector calls arrive here already translated to an http_request by the broker
+        "http_request" | "connector" => sys::http_request(ctx, a).await,
         "processes" => sys::processes(a).await,
         "kill_process" => sys::kill_process(a).await,
         "service" => sys::service(ctx, a).await,

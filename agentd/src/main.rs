@@ -6,6 +6,7 @@
 mod brain;
 mod broker;
 mod config;
+mod connectors;
 mod ctl;
 mod dbus;
 mod events;

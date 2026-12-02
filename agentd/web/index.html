@@ -8,413 +8,154 @@
 <link rel="icon" href="data:,">
 <title>Pi Agent OS</title>
 <style>
-:root {
-  color-scheme: dark;
-  --bg: #15171c;
-  --rail: #111318;
-  --surface: #1c2027;
-  --raised: #262c35;
-  --line: #323945;
-  --ink: #f0f2f7;
-  --muted: #a9b2c1;
-  --accent: #a8ead0;
-  --accent-bg: #213a35;
-  --on-accent: #142e25;
-  --bubble: #263040;
-  --warn: #ffce8c;
-  --warn-bg: #2c241a;
-  --warn-line: #725635;
-  --danger: #ffaaa8;
-  --pad: clamp(14px, 3.5vw, 32px);
-  font: 14px/1.5 system-ui, sans-serif;
+:root{color-scheme:dark;font:16px/1.45 system-ui;background:#181819;color:#fff;--line:#2c2c2e;--raised:#262628;--muted:#98989d;--blue:#0a84ff}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,pre{margin:0}
+h1{font-size:28px;font-weight:600} h2{font-size:18px} h3{font-size:16px}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-width:0}
+button,summary{cursor:pointer} button:hover{background:#303032} button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid #79bfff;outline-offset:2px} [hidden]{display:none!important}
+.primary{background:#0074e8;border-color:var(--blue)} .danger,.notice{color:#ff8589}
+.muted,time,summary{color:var(--muted)} time,.small,.notice{font-size:.83rem}
+pre,.copy{white-space:pre-wrap;overflow-wrap:anywhere} pre{padding:10px;background:#181819;border-radius:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center} .spread{justify-content:space-between}
+.stack{display:grid;gap:12px} .card{padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:16px;overflow-wrap:anywhere}
+.card>*+*,details>*+*{margin-top:8px}
+#app{height:100dvh;display:grid;grid-template-columns:72px minmax(0,1fr) auto;overflow:hidden}
+nav{display:grid;grid-template-rows:auto minmax(0,1fr) auto;justify-items:center;padding:14px 0;border-right:1px solid var(--line)}
+#links{align-self:center;display:grid;gap:5px;overflow:auto;max-height:100%;padding:4px}
+.icon-button{background:transparent;border:0;border-radius:50%;display:grid;place-items:center;width:44px;height:44px;padding:0}
+.icon-button[aria-current],.icon-button:hover{background:#2e2e30}
+svg{width:23px;height:23px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round}
+hr{width:24px;border:0;border-top:1px solid var(--line)}
+main{min-width:0;min-height:0;display:flex;flex-direction:column}
+header{padding:14px clamp(14px,3vw,32px);border-bottom:1px solid var(--line)}
+#page{flex:1;min-height:0;overflow:auto;padding:24px clamp(14px,4vw,44px)}
+.content{max-width:760px;margin:auto;display:grid;gap:16px}
+.pill{border-radius:999px}
+#composer{border-top:1px solid var(--line);padding:12px clamp(14px,4vw,44px)}
+#composer .content{gap:7px}
+.compose{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px;background:#222224;padding:5px}
+.compose textarea{background:none;border:0;resize:vertical;max-height:25dvh;min-height:40px}
+.turn{display:grid;gap:9px} .turn time{text-align:center}
+.bubble{border-radius:20px;background:#222224;padding:12px 16px;width:fit-content;max-width:92%;overflow-wrap:anywhere}
+.user{justify-self:end;background:#0074e8} .bubble>*+*{margin-top:8px}
+.quick{display:block;width:100%;text-align:left;border-style:dashed}
+.approval{border-left:3px solid #e4b45c}
+#profile{width:360px;overflow:auto;border-left:1px solid var(--line);padding:16px}
+.profile-head{text-align:center;margin:12px 0 18px} .profile-head>*+*{margin-top:6px}
+.avatar{border-radius:50%;width:100%;height:100%;display:grid;place-items:center;object-fit:cover;background:#303032}
+.big{width:84px;height:84px;font-size:42px;margin:auto}
+.connected,.tracking{color:#67d85a}
+.tabs{display:flex;gap:3px;padding:4px;background:#222224;border-radius:12px;margin-bottom:16px}
+.tabs button{flex:1;font-size:.84rem;padding:7px 5px;background:transparent;border-color:transparent}
+.tabs button[aria-pressed=true]{background:#303032}
+.soul{background:linear-gradient(135deg,#632e37,#322226)} .memory{background:linear-gradient(135deg,#22446b,#202b40)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:12px}
+.preview{display:grid;place-items:center;background:#303032;min-height:90px;border-radius:10px;font-size:32px}
+.subgoal{margin-left:18px} .flat{background:none;border:0;text-align:left;padding:0}
+iframe{width:100%;min-height:180px;background:#222224;border:1px solid var(--line);border-radius:10px}
+dialog{width:min(550px,calc(100% - 24px));max-height:85dvh;background:#222224;color:inherit;border:1px solid #444;border-radius:16px;padding:18px}
+dialog.drawer{inset:0 auto 0 72px;margin:0;height:100dvh;max-height:100dvh;width:min(380px,calc(100vw - 72px));border-radius:0 16px 16px 0}
+dialog::backdrop{background:#0009} dialog textarea,dialog input:not([type=checkbox]){width:100%} label{display:grid;gap:4px}
+#auth{max-width:420px;margin:12vh auto}
+@media(max-width:720px){
+ #app{grid-template: minmax(0,1fr) auto / minmax(0,1fr)}
+ dialog.drawer{left:0;width:min(380px,100vw)}
+ nav{grid-row:2;display:flex;align-items:center;justify-content:space-around;border:0;border-top:1px solid var(--line);padding:4px 2px calc(4px + env(safe-area-inset-bottom))}
+ #links{display:flex;justify-content:space-around;flex:1;padding:3px;gap:2px} #links hr{display:none}
+ nav .icon-button{width:34px;height:40px} #profile{position:fixed;inset:0;width:auto;background:#181819;z-index:2}
+ #page{padding-block:12px}.bubble{max-width:96%;padding:9px 12px}.turn{gap:6px}.content{gap:10px}.approval{padding:12px}.approval button{padding:6px 9px}
 }
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --bg: #f8f9fb;
-    --rail: #eef1f5;
-    --surface: #ffffff;
-    --raised: #e9edf4;
-    --line: #cdd4df;
-    --ink: #202735;
-    --muted: #536074;
-    --accent: #14634b;
-    --accent-bg: #dcf1e8;
-    --on-accent: #fff;
-    --bubble: #e6edf8;
-    --warn: #7f4c16;
-    --warn-bg: #fff3df;
-    --warn-line: #b99060;
-    --danger: #a22b35;
-  }
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--ink); }
-h1, h2, h3, p, dl, dd { margin: 0; }
-h1 { font-size: 1.5rem; letter-spacing: -.025em; }
-h2 { font-size: 1.15rem; }
-h3 { font-size: 1rem; }
-a, .table-link { color: var(--accent); }
-button, input, textarea, select {
-  font: inherit; color: inherit; background: var(--surface);
-  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0;
-}
-button { cursor: pointer; min-height: 40px; font-weight: 600; transition: background-color .15s; }
-button:hover { background: var(--raised); }
-button:disabled { opacity: .6; cursor: default; }
-button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
-button.primary:hover { filter: brightness(1.08); }
-button.danger, .notice { color: var(--danger); }
-textarea { width: 100%; resize: vertical; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-summary { cursor: pointer; color: var(--muted); }
-code, pre { font: .85rem/1.55 ui-monospace, Consolas, monospace; }
-code { background: var(--raised); border-radius: 4px; padding: 1px 4px; }
-pre { margin: 0; padding: 8px 10px; background: var(--bg); border-radius: 7px; }
-pre code { background: none; padding: 0; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.wrap, .preserve, pre, .result, .steps li, td { overflow-wrap: anywhere; }
-.preserve, pre { white-space: pre-wrap; }
-.muted, .empty, dt { color: var(--muted); }
-.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.spread { justify-content: space-between; }
-.stack, .field { display: grid; gap: 12px; }
-.field { gap: 4px; }
-.small, dt, th { font-size: .85rem; }
-.icon { width: 17px; height: 17px; flex: none; vertical-align: middle; }
-.app { overflow: hidden; height: 100vh; height: 100dvh; display: grid; grid-template: 58px minmax(0, 1fr) / 190px minmax(0, 1fr); }
-.top {
-  grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center;
-  gap: 8px; padding: 0 20px; background: var(--rail); border-bottom: 1px solid var(--line);
-}
-.brand, .status, .connection { display: flex; align-items: center; gap: 9px; }
-.brand { font-weight: 700; white-space: nowrap; letter-spacing: -.02em; }
-.mark {
-  display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 10px;
-  color: var(--accent); background: var(--accent-bg); font: 700 21px/1 Georgia, serif;
-}
-.status { color: var(--muted); font-size: .8rem; gap: 14px; }
-.connection { gap: 6px; white-space: nowrap; }
-.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-.connection[data-state="connected"] .dot, .dot[data-state="ok"] { background: var(--accent); }
-.connection[data-state="disconnected"] .dot, .dot[data-state="failed"], .dot[data-state="blocked"] { background: var(--danger); }
-.dot[data-state="approval"] { background: var(--warn); }
-#background-count { min-height: 34px; padding: 4px 9px; font-size: .8rem; }
-.chip { width: fit-content; background: var(--raised); color: var(--muted); border-radius: 20px; padding: 2px 8px; font: 650 .77rem/1.65 system-ui, sans-serif; }
-.chip[data-state="done"], .chip[data-state="active"], nav button[aria-current] { color: var(--accent); background: var(--accent-bg); }
-.chip[data-state="running"], .chip[data-state="paused"], .chip.warning { color: var(--warn); background: var(--warn-bg); }
-.chip[data-state="failed"], .chip.warning[data-state="danger"] { color: var(--danger); }
-nav { display: grid; align-content: start; gap: 4px; padding: 20px 12px; background: var(--rail); border-right: 1px solid var(--line); }
-nav button { display: flex; align-items: center; gap: 9px; background: transparent; color: var(--muted); border-color: transparent; text-align: left; }
-main, #chat { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.approvals { background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); padding: 9px var(--pad) 11px; }
-.approval-title { color: var(--warn); display: flex; align-items: center; gap: 7px; font-size: .88rem; margin-bottom: 6px; }
-.approvals .approval-list { display: grid; gap: 8px; max-height: 35dvh; overflow: auto; padding: 2px; }
-.approval, .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
-.approval { border-color: var(--warn-line); border-left-width: 3px; display: grid; gap: 6px; }
-.approval[data-risk="danger"] { border-left-color: var(--danger); }
-.approval p + pre { margin-top: 3px; }
-.approval pre { max-height: 6.5rem; overflow: auto; }
-.approval input { display: block; width: min(100%, 370px); margin-top: 4px; }
-.approval-actions { gap: 6px; }
-.approval-actions button { font-size: .85rem; min-height: 36px; padding: 6px 9px; }
-.approval-actions .once { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-line); }
-.card > * + *, .result > * + * { margin-top: 9px; }
-.notice { padding: 8px var(--pad); }
-.panel, .conversation { flex: 1; min-height: 0; overflow: auto; padding: var(--pad); }
-.content { max-width: 880px; margin-inline: auto; }
-.panel h1 { margin-bottom: 16px; }
-#chat { padding: 0; overflow: hidden; }
-#chat .content, .approvals .content { max-width: 770px; }
-.conversation { padding-block: 20px 24px; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
-.conversation .content { display: grid; gap: 26px; }
-.conversation .content:has(.welcome:not([hidden])) { min-height: 100%; align-content: center; }
-.welcome { padding-block: 16px; }
-.welcome .mark { width: 46px; height: 46px; font-size: 28px; border-radius: 14px; }
-.welcome h2 { font-size: clamp(1.8rem, 5vw, 2.6rem); letter-spacing: -.05em; margin: 12px 0 3px; }
-.examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 21px; }
-.examples button { display: flex; align-items: center; gap: 10px; padding: 10px 12px; text-align: left; font-weight: 500; }
-.examples .icon { color: var(--accent); }
-.turn { display: grid; min-width: 0; gap: 15px; }
-.user-message { justify-self: end; max-width: min(90%, 575px); background: var(--bubble); border-radius: 16px 16px 4px 16px; padding: 10px 14px; }
-.agent-message { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; align-items: start; }
-.agent-body { display: grid; gap: 8px; min-width: 0; }
-.agent-title { min-height: 28px; gap: 6px; font-size: .9rem; }
-.work-strip { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); min-width: 0; }
-.work-disclosure > summary, .step > summary {
-  display: flex; align-items: center; gap: 8px; list-style: none; color: var(--ink); min-width: 0;
-}
-.work-disclosure > summary { padding: 8px 10px; min-height: 39px; }
-.work-disclosure > summary::-webkit-details-marker, .step > summary::-webkit-details-marker { display: none; }
-.work-disclosure > summary:hover, .step > summary:hover { background: var(--raised); border-radius: 10px; }
-.work-label { font-size: .9rem; font-weight: 650; }
-.chevron { margin-left: auto; color: var(--muted); transition: transform .15s; }
-details[open] > summary > .chevron { transform: rotate(90deg); }
-.work-strip .live-steps { padding: 0 10px 7px; }
-.work-disclosure[open] + .live-steps { display: none; }
-.spinner { width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.steps { list-style: none; padding: 0; margin: 0; }
-.timeline { border-top: 1px solid var(--line); padding: 5px; max-height: 48dvh; overflow: auto; overscroll-behavior: contain; }
-.step-row, .step > summary { display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 5px 7px; font-size: .85rem; }
-.step-row .icon, .step > summary .icon { color: var(--muted); width: 15px; height: 15px; }
-.step-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.live-steps .step-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.live-steps .step-row { min-height: 24px; padding: 2px 0; color: var(--muted); }
-.step-time, .step-duration { color: var(--muted); font-size: .76rem; white-space: nowrap; }
-.step-details { display: grid; gap: 5px; padding: 3px 8px 9px 23px; }
-.step-details pre { max-height: 16rem; overflow: auto; }
-.more { justify-self: start; color: var(--accent); min-height: 32px; font-size: .8rem; }
-.escalation { color: var(--warn); background: var(--warn-bg); }
-.result:empty { display: none; }
-.result { font-size: 1rem; line-height: 1.65; }
-.result > :is(h3, h4, h5) { font-size: 1.1rem; margin: 10px 0 0; line-height: 1.35; }
-.result pre { background: var(--surface); border: 1px solid var(--line); }
-.result > :first-child { margin-top: 0; }
-.result > :is(ol, ul) { padding-left: 21px; margin-bottom: 0; }
-.result li + li { margin-top: 4px; }
-.failure { color: var(--danger); font-weight: 550; }
-.failure-details { font-size: .85rem; }
-.failure-details pre { color: var(--ink); margin-top: 6px; }
-.cancel { justify-self: start; font-size: .82rem; min-height: 34px; padding: 4px 10px; }
-.composer { padding: 9px var(--pad) 13px; border-top: 1px solid var(--line); background: var(--bg); }
-.compose-box { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 5px; }
-.compose-box:focus-within { border-color: var(--accent); }
-.compose-box textarea { border: 0; background: none; min-height: 42px; max-height: 24dvh; resize: none; }
-.compose-box textarea:focus { outline: none; }
-.compose-box button { display: flex; align-items: center; gap: 6px; }
-.composer .small { text-align: center; margin-top: 4px; }
-.background-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
-.background-row:last-child { border: 0; padding-bottom: 0; }
-.background-row summary { color: var(--ink); }
-.background-row ul { padding-left: 20px; margin: 6px 0 0; }
-#os-feed li { padding: 5px 0; }
-#os-feed time { display: block; }
-.table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-table { width: 100%; border-collapse: collapse; background: var(--surface); text-align: left; }
-th, td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); background: var(--rail); }
-#task-detail { margin-top: 12px; }
-#audit-table { min-width: 530px; }
-.table-link { padding: 0; border: 0; min-height: 32px; text-align: left; }
-.check { display: flex; align-items: center; gap: 7px; min-height: 40px; }
-.check input { accent-color: var(--accent); }
-.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; align-items: end; }
-.fact-grid { display: grid; gap: 8px; }
-iframe { width: 100%; aspect-ratio: 16 / 10; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
-.auth { width: min(430px, calc(100% - 32px)); margin: 12vh auto; padding: 20px; }
-@media (max-width: 680px) {
-  .app { grid-template: 51px minmax(0, 1fr) auto / minmax(0, 1fr); }
-  .top { padding: 0 12px; }
-  .status { gap: 8px; }
-  #counts, .composer .small { display: none; }
-  nav {
-    grid-row: 3; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px;
-    padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line);
-  }
-  nav button { flex-direction: column; justify-content: center; gap: 3px; padding: 4px 0; font-size: .72rem; min-height: 46px; }
-  .agent-message { grid-template-columns: 26px minmax(0, 1fr); gap: 7px; }
-  .agent-message .mark { width: 26px; height: 26px; font-size: 17px; border-radius: 8px; }
-  .approval { padding: 8px; }
-  .approval-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .approval-actions button { min-height: 44px; }
-  .composer { padding-block: 6px; }
-  .compose-box textarea { font-size: 16px; }
-  .examples { grid-template-columns: minmax(0, 1fr); }
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
-}
+@media(min-width:721px) and (max-width:1099px){#profile{position:fixed;inset:0 0 0 auto;background:#181819;z-index:2}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* ---- look: flat rows, floating chat controls, round profile */
+button{border-color:transparent;border-radius:999px}
+input,select,textarea{border-radius:14px}
+header{border:0;padding:24px clamp(16px,4vw,44px) 8px}
+main.chat{position:relative} main.chat header{position:absolute;inset:0 0 auto;z-index:1;padding:12px 16px;pointer-events:none;background:linear-gradient(#181819 25%,#18181900)}
+main.chat header>*{pointer-events:auto} main.chat h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+main.chat #tools{flex:1;justify-content:space-between} main.chat #tools button{background:#2e2e30;min-height:40px}
+main.chat #page{padding-top:72px}
+main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-width:768px;margin:auto}
+#composer{border:0;padding-top:4px;padding-bottom:16px}
+.compose{background:#303032;border-radius:28px;padding:8px} .compose button{background:transparent;width:40px;height:40px;padding:0;display:grid;place-items:center}
+.compose button:hover{background:#3e3e41} .compose .ready{background:var(--blue)} .compose textarea{resize:none;field-sizing:content;padding:8px 4px}
+.bubble{max-width:min(92%,620px);padding:14px 16px} .bubble ul,.bubble ol{margin:8px 0;padding-left:26px} .bubble li+li{margin-top:6px}
+.turn time{padding:10px 0}
+.quick{background:transparent;border:1px dashed #5a5a5e;border-radius:10px;padding:10px 12px}
+.react{background:transparent;padding:2px 6px;color:var(--muted);min-height:28px} .react[aria-pressed=true]{color:#ff5a5f}
+.approval{border:1px solid #3a3a3d;border-radius:20px;background:#222224;max-width:620px} .approval .row button{background:#3a3a3d} .approval .row button:first-child{background:#0074e8}
+.item{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:2px 14px;align-items:start;padding:10px 0;position:relative;overflow-wrap:anywhere}
+.item>.lead{grid-row:span 3;width:40px;height:40px;display:grid;place-items:center;font-size:24px;border-radius:12px}
+.item>.lead svg{width:20px;height:20px} .item>.lead.chip{background:var(--raised)} .item>.lead.round{border-radius:50%}
+.item h3{font-weight:600} .item .sub{color:var(--muted);grid-column:2;font-size:.93rem} .item .acts{grid-column:2;margin-top:6px}
+.item .acts button{background:transparent;padding:4px 8px} .item .acts button:first-child{margin-left:-8px}
+.item .meta{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.item input[type=checkbox]{appearance:none;width:20px;height:20px;padding:0;border:1.75px solid #8e8e93;border-radius:5px;background:transparent;cursor:pointer}
+.item input[type=checkbox]:checked{background:#3cb52e;border-color:#3cb52e} .item.goal{grid-template-columns:24px minmax(0,1fr) auto} .item.goal>.lead{width:24px;height:24px}
+.item button.flat{border-radius:8px;background:none;padding:0;font-weight:600}
+.item button.flat:hover{text-decoration:underline}
+.tracking::before{content:'';display:inline-block;width:10px;height:10px;margin:0 12px 0 4px;border-radius:50%;background:#3cb52e;box-shadow:0 0 0 5px #3cb52e33}
+.menu{position:relative} .menu>summary{list-style:none;width:32px;height:28px;display:grid;place-items:center;border-radius:999px} .menu>summary::-webkit-details-marker{display:none} .menu>summary:hover{background:#2e2e30}
+.menu[open]>div{position:absolute;right:0;top:30px;z-index:3;display:grid;min-width:190px;background:#303032;border:1px solid #434346;border-radius:14px;padding:6px;box-shadow:0 10px 30px #0008} .menu>div>button{background:transparent;text-align:left;border-radius:10px} .menu>div>button:hover{background:#434346}
+#profile{padding:14px 18px;background:#181819} .big{width:132px;height:132px;font-size:68px;position:relative}
+.big button{position:absolute;right:-2px;bottom:2px;width:34px;height:34px;background:#303032;outline:4px solid #181819}
+.big button svg{width:16px;height:16px} .profile-head h2{font-size:22px;font-weight:600} .profile-head p{color:var(--muted)} .connected::before{content:'';display:inline-block;width:12px;height:12px;border-radius:50%;background:#3cb52e;margin-right:7px;vertical-align:-1px}
+.tabs{border-radius:999px;background:var(--raised)} .tabs button{display:grid;place-items:center;border-radius:999px;color:var(--muted);min-height:34px} .tabs button svg{width:20px;height:20px} .tabs button[aria-pressed=true]{background:#48484b;color:#fff}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.duo button{aspect-ratio:1.1;border-radius:20px;border:0;display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:14px;font-weight:700}
+.duo button span{font:600 .62rem/1.6 ui-monospace,monospace;letter-spacing:.08em;opacity:.85} .duo button b{margin-top:auto;font:500 .85rem ui-monospace,monospace}
+.soul,.soul:hover{background:radial-gradient(circle at 80% 70%,#e2566b,#b3202f 45%,#8c1626)} .memory,.memory:hover{background:radial-gradient(circle at 80% 60%,#5d72e8,#2b2fb4 45%,#23298a)}
+.grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))} .grid .card{padding:0;overflow:visible;border-radius:18px} .grid .preview{min-height:140px;border-radius:17px 17px 0 0;font-size:44px;margin:0} .grid .item{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;margin:0} .grid .sub{grid-column:1}
+.tabsrow button[aria-pressed=true]{background:#48484b}
+.perm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center} .perm select{padding:4px 8px}
+@media(max-width:720px){header{padding:16px 14px 4px} nav .icon-button svg{width:21px;height:21px} #composer{padding-bottom:8px} .big{width:112px;height:112px}}
 </style>
 </head>
 <body>
-<section id="auth" class="auth card" aria-labelledby="auth-title" hidden>
-  <h1 id="auth-title">Pi Agent OS</h1>
-  <p>Open this from the Pi's agent launcher (Super+Space) or run <code>agent</code> in a terminal.</p>
-</section>
-<div id="app" class="app" hidden>
-  <header class="top">
-    <div class="brand"><span class="mark" aria-hidden="true">π</span> Pi Agent OS</div>
-    <div class="status">
-      <button id="background-count" type="button" hidden></button>
-      <span id="counts" role="status"></span>
-      <div id="connection" class="connection" data-state="disconnected" role="status">
-        <span class="dot" aria-hidden="true"></span><span id="connection-label">Disconnected</span>
-      </div>
-    </div>
-  </header>
-  <nav aria-label="Agent panels">
-    <button type="button" data-panel="chat" aria-controls="chat" aria-current="page">Chat</button>
-    <button type="button" data-panel="tasks" aria-controls="tasks">Tasks</button>
-    <button type="button" data-panel="goals" aria-controls="goals">Goals</button>
-    <button type="button" data-panel="memory" aria-controls="memory">Memory</button>
-    <button type="button" data-panel="activity" aria-controls="activity">Activity</button>
-    <button type="button" data-panel="settings" aria-controls="settings">Settings</button>
-  </nav>
+<section id="auth" class="card" hidden><h1>Pi Agent</h1><p>Open the agent launcher to connect.</p></section>
+<div id="app" hidden>
+  <nav aria-label="Pages"><button id="avatar" class="icon-button" aria-label="Open profile"></button><div id="links"></div><button id="settings" class="icon-button" aria-label="Settings"></button></nav>
   <main>
-    <section id="approvals" class="approvals" aria-labelledby="approval-title" hidden>
-      <div class="content">
-        <h2 id="approval-title" class="approval-title"><span id="approval-label">Approval required</span></h2>
-        <div id="approval-list" class="approval-list" tabindex="0" aria-label="Pending approval requests"></div>
+    <header class="row spread"><h1 id="title">Chat</h1><div id="tools" class="row"></div></header>
+    <section id="page" aria-labelledby="title"><div id="content" class="content"></div></section>
+    <form id="composer"><div class="content">
+      <div id="attachments" class="row"></div><div id="compose-notice" role="status"></div>
+      <div class="compose pill">
+        <button id="attach" type="button" class="pill" aria-label="Attach files">+</button>
+        <input id="files" type="file" multiple hidden>
+        <textarea id="message" rows="1" placeholder="Message" aria-label="Message"></textarea>
+        <button id="send" type="button" class="pill" aria-label="Dictate">🎙</button>
       </div>
-    </section>
-    <p id="announcement" class="sr-only" role="status"></p>
-    <p id="notice" class="notice" role="alert" hidden></p>
-    <section id="chat" class="panel" aria-labelledby="chat-title">
-      <h1 id="chat-title" class="sr-only">Chat</h1>
-      <div id="conversation" class="conversation" tabindex="0" aria-label="Conversation">
-        <div class="content">
-          <p id="chat-loading" class="muted">Loading conversation…</p>
-          <div id="chat-empty" class="welcome" hidden>
-            <span class="mark" aria-hidden="true">π</span>
-            <h2>What can I do for your Pi?</h2>
-            <p class="muted">Ask about your system, get something done, or set up a recurring check.</p>
-            <div id="examples" class="examples"></div>
-          </div>
-        </div>
-      </div>
-      <form id="composer" class="composer">
-        <div class="content">
-          <div class="compose-box">
-            <label for="prompt" class="sr-only">Message to the agent</label>
-            <textarea id="prompt" placeholder="Message your agent…" rows="1" required></textarea>
-            <button id="send" class="primary" type="submit">Send</button>
-          </div>
-          <p class="small muted">Enter to send · Shift+Enter for a new line</p>
-        </div>
-      </form>
-    </section>
-    <section id="tasks" class="panel" aria-labelledby="tasks-title" hidden>
-      <div class="content">
-        <h1 id="tasks-title">Tasks</h1>
-        <div class="table-wrap" tabindex="0" aria-label="Recent tasks">
-          <table id="tasks-table">
-            <thead><tr><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
-            <tbody id="task-rows"></tbody>
-          </table>
-        </div>
-        <section id="task-detail" class="stack" aria-label="Task details" tabindex="-1" hidden></section>
-      </div>
-    </section>
-    <section id="goals" class="panel" aria-labelledby="goals-title" hidden>
-      <div class="content">
-        <h1 id="goals-title">Goals</h1>
-        <div class="stack">
-          <form id="goal-form" class="card">
-            <h2>Add goal</h2>
-            <label class="field">Goal<textarea id="goal-text" rows="2" required></textarea></label>
-            <div class="form-grid">
-              <label class="field">Schedule<select id="schedule"><option value="interval">Repeat every</option><option value="daily">Daily at</option></select></label>
-              <label id="interval-field" class="field">Interval<input id="interval" type="number" min="1" step="1" value="30" required></label>
-              <label id="unit-field" class="field">Unit<select id="unit"><option value="60">Minutes</option><option value="3600">Hours</option></select></label>
-              <label id="time-field" class="field" hidden>Time on the Pi<input id="daily-time" type="time" value="09:00" disabled></label>
-            </div>
-            <label class="check"><input id="allow-actions" type="checkbox"> Allow actions (otherwise read-only)</label>
-            <button id="add-goal" type="submit" class="primary">Add goal</button>
-          </form>
-          <div id="goal-list" class="stack"></div>
-        </div>
-      </div>
-    </section>
-    <section id="memory" class="panel" aria-labelledby="memory-title" hidden>
-      <div class="content">
-        <h1 id="memory-title">Memory</h1>
-        <div class="stack">
-          <form id="memory-form" class="card">
-            <h2>Save memory</h2>
-            <label class="field">Key<input id="memory-key" required></label>
-            <label class="field">Value<textarea id="memory-value" rows="2"></textarea></label>
-            <button id="save-memory" class="primary" type="submit">Save memory</button>
-          </form>
-          <div id="memory-list" class="stack"></div>
-        </div>
-      </div>
-    </section>
-    <section id="activity" class="panel" aria-labelledby="activity-title" hidden>
-      <div class="content">
-        <h1 id="activity-title">Activity</h1>
-        <div class="stack">
-          <section class="card" aria-labelledby="background-title">
-            <h2 id="background-title">Background</h2>
-            <p id="background-empty" class="empty">No recent background runs.</p>
-            <div id="background-list"></div>
-          </section>
-          <section class="card">
-            <h2>Live OS events</h2>
-            <p id="os-empty" class="empty">No OS events received.</p>
-            <ol id="os-feed" class="steps" aria-label="OS events"></ol>
-          </section>
-          <section class="stack">
-            <div class="row spread"><h2>Audit log</h2><button type="button" id="refresh-audit">Refresh</button></div>
-            <div class="table-wrap" tabindex="0" aria-label="Audit log">
-              <table id="audit-table">
-                <thead><tr><th scope="col">Time</th><th scope="col">Caller</th><th scope="col">Tool</th><th scope="col">Decision</th><th scope="col">OK</th><th scope="col">Summary</th></tr></thead>
-                <tbody id="audit-rows"></tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      </div>
-    </section>
-    <section id="settings" class="panel" aria-labelledby="settings-title" hidden>
-      <div class="content">
-        <h1 id="settings-title">Settings</h1>
-        <div class="stack">
-          <section class="card"><h2>Broker</h2><dl id="settings-status" class="fact-grid"></dl></section>
-          <section class="card"><h2>Saved approval rules</h2><div id="rule-list" class="stack"></div></section>
-          <section class="card">
-            <h2>Agent screen</h2>
-            <p class="muted">Live view of the agent's own desktop and browser.</p>
-            <label class="check"><input id="take-over" type="checkbox"> Take over (enable input)</label>
-            <iframe id="agent-screen" title="Agent screen" referrerpolicy="no-referrer"></iframe>
-          </section>
-        </div>
-      </div>
-    </section>
+    </div></form>
   </main>
+  <aside id="profile" aria-label="Agent profile" hidden>
+    <div class="row spread"><span></span><button id="close-profile" class="icon-button" aria-label="Close profile">×</button></div>
+    <div id="profile-head" class="profile-head"></div><div id="tabs" class="tabs" aria-label="Profile views"></div>
+    <div id="panel" class="stack"></div>
+  </aside>
 </div>
-<template id="task-card">
-  <article class="turn">
-    <p class="user-message prompt preserve" aria-label="Your message"></p>
-    <div class="agent-message">
-      <span class="mark" aria-hidden="true">π</span>
-      <div class="agent-body">
-        <div class="row agent-title"><strong>Agent</strong><span class="chip model"></span></div>
-        <div class="work-strip">
-          <details class="work-disclosure">
-            <summary><span class="work-icon" aria-hidden="true"></span><span class="spinner" aria-hidden="true" hidden></span><span class="work-label"></span></summary>
-            <ol class="steps timeline" aria-label="Task timeline"></ol>
-          </details>
-          <ol class="steps live-steps" aria-label="Latest steps"></ol>
-        </div>
-        <div class="result" aria-live="polite"></div>
-        <button class="cancel" type="button">Cancel task</button>
-      </div>
-    </div>
-  </article>
-</template>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script>
-'use strict';
-
 const $ = id => document.getElementById(id);
 const tokenKey = 'piagent.web.token';
-let token = readToken();
-let stream;
-let retryTimer;
-let statusTimer;
-let reconnectDelay = 1000;
-let seenConnection = false;
-let panel = 'chat';
-let revision = 0;
-let selectedTask;
-let tableIds = [];
-const tasks = new Map();
-const approvals = new Map();
-const approvalUpdates = new Map();
-const refreshGeneration = new Map();
-const terminal = new Set(['done', 'failed', 'cancelled']);
-
+const state = {
+  token: readToken(), stream: null, retry: 1000, connected: false,
+  page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
+  profile: {}, library: 'Spaces', attachments: [], drafts: new Map(), approvals: new Map(),
+  steps: new Map(), events: [], tasks: new Map(), options: new Map(), chatVersion: 0,
+  busy: false, uploads: 0, recognition: null, call: null, voice: '', previousFocus: null
+};
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const asText = value => value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+function el(tag, className, value) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (value != null) node.textContent = asText(value);
+  return node;
+}
 function readToken() {
   const params = new URLSearchParams(location.hash.slice(1));
   const incoming = params.get('token');
@@ -427,141 +168,6 @@ function readToken() {
   return incoming || saved || '';
 }
 
-function showAuth() {
-  token = '';
-  try { sessionStorage.removeItem(tokenKey); } catch { /* Storage may be disabled. */ }
-  stream?.close();
-  clearTimeout(retryTimer);
-  clearInterval(statusTimer);
-  $('app').hidden = true;
-  $('agent-screen').removeAttribute('src');
-  $('auth').hidden = false;
-}
-
-async function rpc(method, params = {}) {
-  const credential = token;
-  if (!credential) throw new Error('Open the agent launcher to reconnect.');
-  const response = await fetch('/api/rpc', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
-    body: JSON.stringify({ method, params }),
-    cache: 'no-store'
-  });
-  if (response.status === 401) {
-    showAuth();
-    throw new Error('Agent launcher required.');
-  }
-  if (!response.ok) throw new Error('Broker request failed (HTTP ' + response.status + ').');
-  const payload = await response.json();
-  if ('error' in payload) throw new Error(asText(payload.error));
-  return payload.result;
-}
-
-function el(tag, className, value) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (value != null) node.textContent = value;
-  return node;
-}
-
-function asText(value) {
-  return typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value);
-}
-
-function parseJSON(value) {
-  if (typeof value !== 'string') return value;
-  try { return JSON.parse(value); } catch { return value; }
-}
-
-function displayTime(value) {
-  if (value == null || value === '') return '—';
-  const date = new Date(typeof value === 'number' ? value * 1000 : value);
-  return Number.isNaN(date.getTime()) ? asText(value) :
-    date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
-function chip(value, className = '') {
-  const node = el('span', ('chip ' + className).trim(), value || 'unknown');
-  node.dataset.state = value || '';
-  return node;
-}
-
-function button(label, action, className = '') {
-  const node = el('button', className, label);
-  node.type = 'button';
-  node.addEventListener('click', action);
-  return node;
-}
-
-function report(error) {
-  if (!token) return;
-  $('notice').textContent = error.message;
-  $('notice').hidden = false;
-}
-
-async function perform(controls, action) {
-  for (const control of controls) control.disabled = true;
-  $('notice').hidden = true;
-  try { await action(); } catch (error) { report(error); }
-  finally { for (const control of controls) control.disabled = false; }
-}
-
-const announce = message => { $('announcement').textContent = message; };
-
-// Each refresh gets the latest response for its view, even if requests overlap.
-async function refresh(method, params, render, key = method) {
-  const generation = (refreshGeneration.get(key) || 0) + 1;
-  refreshGeneration.set(key, generation);
-  const result = await rpc(method, params);
-  if (token && generation === refreshGeneration.get(key)) render(result);
-}
-
-function refreshStatus() {
-  return refresh('status', {}, status => {
-    const counts = [status.queued && status.queued + ' queued', status.running && status.running + ' running'].filter(Boolean).join(' · ');
-    if ($('counts').textContent !== counts) $('counts').textContent = counts;
-    if (panel === 'settings') renderSettings(status);
-  });
-}
-
-function setConnection(connected) {
-  const label = connected ? 'Connected' : 'Disconnected';
-  if ($('connection-label').textContent === label) return;
-  $('connection').dataset.state = label.toLowerCase();
-  $('connection-label').textContent = label;
-}
-
-function connect() {
-  if (!token) return;
-  const source = new EventSource('/api/events?token=' + encodeURIComponent(token));
-  stream = source;
-  source.onmessage = message => {
-    if (stream !== source || !token) return;
-    const event = parseJSON(message.data);
-    if (event && typeof event === 'object') handleEvent(event);
-  };
-  source.onopen = () => {
-    if (stream !== source || !token) return;
-    reconnectDelay = 1000;
-    setConnection(true);
-    // REST restores snapshots after any gap. The broker has no SSE replay.
-    syncBroker();
-    if (seenConnection) refreshPanel();
-    seenConnection = true;
-  };
-  source.onerror = () => {
-    if (stream !== source || !token) return;
-    source.close();
-    setConnection(false);
-    // EventSource does not expose HTTP status. RPC can distinguish 401.
-    refreshStatus().catch(() => {});
-    retryTimer = setTimeout(connect, reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
-  };
-}
-
-// Markdown supports a small, explicit set of constructs. All text stays in
-// text nodes, and links may only navigate to absolute HTTP(S) URLs.
 function renderInline(target, text) {
   const pattern = /(\x60[^\x60\n]+\x60)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(([^)\s]+)\))/g;
   let offset = 0;
@@ -586,49 +192,8 @@ function renderInline(target, text) {
 }
 
 
-const iconPaths = {
-  chat: 'M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.4-3A7.5 7.5 0 1 1 20 11.5Z',
-  tasks: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
-  goals: 'M12 3v3m0 12v3M3 12h3m12 0h3M12 5a7 7 0 1 1 0 14 7 7 0 0 1 0-14Zm0 4a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z',
-  memory: 'M5 5h14v14H5zM8 9h8m-8 4h8m-8 3h4',
-  activity: 'M3 12h4l3-7 4 14 3-7h4',
-  settings: 'M5 6h14M5 12h14M5 18h14M9 4v4m6 2v4m-5 2v4',
-  browser: 'M3 5h18v14H3zm0 4h18m-14-2h.01m3 0h.01',
-  shell: 'm5 7 5 5-5 5m8 0h6',
-  file: 'M6 3h8l4 4v14H6zm8 0v5h4m-9 5h6m-6 4h6',
-  desktop: 'M3 4h18v12H3zm9 12v4m-4 0h8',
-  system: 'M6 6h12v12H6zm3 3h6v6H9zM9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3',
-  team: 'M8 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-5 7v-1a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v1m2-13a3 3 0 0 1 0 6m1 2a4 4 0 0 1 5 4v1',
-  review: 'M5 4h14v16H5zm3 8 3 3 5-6',
-  escalation: 'm5 12 7-7 7 7m-14 7 7-7 7 7',
-  shield: 'M12 22s7-3 7-9V6l-7-3-7 3v7c0 6 7 9 7 9Zm0-14v5m0 3h.01',
-  chevron: 'm9 6 6 6-6 6',
-  send: 'M12 19V5m-6 6 6-6 6 6'
-};
-
-function icon(name, className = '') {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', ('icon ' + className).trim());
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', iconPaths[name]);
-  path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '1.65');
-  path.setAttribute('stroke-linecap', 'round');
-  path.setAttribute('stroke-linejoin', 'round');
-  svg.append(path);
-  return svg;
-}
-
 function stripExternal(value) {
   return asText(value).replace(/\[(?:BEGIN|END) EXTERNAL CONTENT[^\]\r\n]*(?:\]|$)/g, '').trim();
-}
-
-function visibleArgs(value) {
-  return JSON.stringify(parseJSON(value), (key, nested) => key.startsWith('_') ? undefined : nested, 2);
 }
 
 function renderResult(target, result) {
@@ -687,949 +252,1205 @@ function renderResult(target, result) {
   }
 }
 
-function failureMessage(value) {
-  const text = asText(value);
-  const key = text.match(/\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN)) missing in \/etc\/piagent\/keys\.env/i);
-  if (key || (/AI_GATEWAY_API_KEY/i.test(text) && /missing|no key|not set/i.test(text))) {
-    return 'No model key yet. Add ' + (key?.[1] || 'AI_GATEWAY_API_KEY') + ' to /etc/piagent/keys.env';
+
+
+async function rpc(method, params = {}) {
+  const response = await fetch('/api/rpc', {
+    method: 'POST', cache: 'no-store',
+    headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + state.token},
+    body: JSON.stringify({method, params})
+  });
+  if (response.status === 401) {
+    state.token = '';
+    try { sessionStorage.removeItem(tokenKey); } catch {}
+    state.stream?.close();
+    $('app').hidden = true;
+    $('auth').hidden = false;
   }
-  if (/\b11434\b/.test(text) && /refused|error sending request|failed to connect/i.test(text)) {
-    return 'Local model (Ollama) isn’t running.';
+  if (!response.ok) throw new Error('Request failed (HTTP ' + response.status + ').');
+  const payload = await response.json();
+  if ('error' in payload) throw new Error(asText(payload.error));
+  return payload.result;
+}
+function notice(target, error) {
+  let line = target.querySelector(':scope > .notice');
+  if (!line) {
+    line = el('p', 'notice');
+    line.setAttribute('role', 'status');
+    target.prepend(line);
   }
-  if (/timed out|timeout/i.test(text)) return 'The task timed out.';
-  if (/model|provider/i.test(text)) return 'The agent couldn’t reach its model.';
-  return 'The agent couldn’t finish this task.';
+  line.textContent = /unknown method/i.test(error.message) ? 'This section is unavailable on this server.' : error.message;
 }
-
-function expandableText(value, className = '') {
-  const pre = el('pre', className, value);
-  const limit = 240;
-  if (value.length <= limit) return [pre];
-  let full = false;
-  pre.textContent = value.slice(0, limit) + '…';
-  const more = button('Show more', () => {
-    full = !full;
-    pre.textContent = full ? value : value.slice(0, limit) + '…';
-    more.textContent = full ? 'Show less' : 'Show more';
-    more.setAttribute('aria-expanded', full);
-  }, 'more');
-  more.setAttribute('aria-expanded', 'false');
-  return [pre, more];
-}
-
-function renderFailure(target, result) {
-  target.replaceChildren(el('p', 'failure', failureMessage(result)));
-  const raw = stripExternal(result);
-  if (!raw) return;
-  const details = el('details', 'failure-details');
-  details.append(el('summary', '', 'Details'), ...expandableText(raw));
-  target.append(details);
-}
-
-const modelNames = {
-  operator: 'Sol', researcher: 'Astra', reviewer: 'Astra', coder: 'Astra',
-  hard: 'Opus 5.5', hardest: 'Fable 5.2', watcher: 'local'
-};
-const modelName = role => Object.hasOwn(modelNames, role) ? modelNames[role] : role;
-const backgroundSources = new Set(['triage', 'goal', 'trigger', 'hook', 'agent']);
-const isBackground = task => backgroundSources.has(task.source) || task.role === 'watcher' || Boolean(task.parent);
-
-function duration(seconds) {
-  if (!Number.isFinite(seconds) || seconds < 0) return '';
-  if (seconds < 1) return '<1s';
-  if (seconds < 60) return Math.floor(seconds) + 's';
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? minutes + 'm ' + Math.floor(seconds % 60) + 's' :
-    Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
-}
-
-function toolLabel(step) {
-  const args = parseJSON(step.args) || {};
-  const tool = step.tool || '';
-  const path = typeof args.path === 'string' && args.path ? ' ' + args.path : '';
-  const host = value => {
-    try { return new URL(value).hostname; } catch { return ''; }
+function button(label, action, className = '') {
+  const control = el('button', className, label);
+  control.type = 'button';
+  control.onclick = async () => {
+    const target = control.closest('.card,.item,.bubble,dialog,#panel,#composer,#content') || $('content');
+    control.disabled = true;
+    try { await action(control); } catch (error) {
+      notice(target.isConnected ? target : $('content'), error);
+    } finally { control.disabled = control.dataset.unavailable === 'true'; }
   };
-  const where = host(args.url) || 'a web page';
-  const past = ['ok', 'recorded'].includes(step.state);
-  const verb = (before, after, noun) => (past ? after : before) + ' ' + noun;
-  if (tool === 'browser_open') return ['browser', verb('Open', 'Opened', where)];
-  if (tool === 'shell') return ['shell', verb('Run', 'Ran', 'a shell command')];
-  if (tool === 'write_file') return ['file', verb('Write', 'Wrote', path.trim() || 'a file')];
-  if (tool === 'read_file') return ['file', 'Read' + (path || ' a file')];
-  if (tool === 'list_dir') return ['file', verb('List', 'Listed', path.trim() || 'a folder')];
-  if (tool === 'browse' || tool === 'spawn_agent') {
-    const specialist = tool === 'browse' ? 'browser' : args.role || 'specialist';
-    return ['team', verb('Ask', 'Asked', 'the ' + specialist + ' agent')];
-  }
-  const labels = {
-    browser_snapshot: 'Read the page', browser_click: 'Click a page element',
-    browser_type: 'Enter text in the browser', browser_press: 'Press a browser key',
-    browser_screenshot: 'Capture the page', browser_tabs: 'Check browser tabs',
-    browser_back: 'Go back in the browser', http_request: 'Request a web resource',
-    job: 'Check a shell job', run_coding_engine: 'Run the coding agent',
-    find_files: 'Find files', system_info: 'Check system health', processes: 'Check running processes',
-    packages: 'Manage packages', pi_hardware: 'Check Pi hardware', launch_app: 'Open an app',
-    ui_tree: 'Inspect the desktop', screenshot: 'Capture the desktop'
-  };
-  const desktop = /^(list_apps|list_windows|window|ui_tree|ui_act|launch_app|type_text|press_keys|mouse|clipboard|screenshot)$/;
-  const family = tool.startsWith('browser_') || tool === 'http_request' ? 'browser' :
-    desktop.test(tool) ? 'desktop' : ({ job: 'shell', run_coding_engine: 'team', find_files: 'file' }[tool] || 'system');
-  const label = Object.hasOwn(labels, tool) ? labels[tool] : 'Use ' + (tool.replaceAll('_', ' ') || 'tool');
-  const pastTense = { Check: 'Checked', Click: 'Clicked', Enter: 'Entered', Press: 'Pressed',
-    Capture: 'Captured', Go: 'Went', Request: 'Requested', Run: 'Ran', Find: 'Searched for',
-    Manage: 'Managed', Open: 'Opened', Inspect: 'Inspected', Use: 'Used' };
-  return [family, past ? label.replace(/^\w+/, word => pastTense[word] || word) : label];
-}
-
-function matchingArgs(a, b) {
-  const left = parseJSON(a);
-  const right = parseJSON(b);
-  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return left === right;
-  const stable = value => JSON.stringify(value, (key, item) => {
-    if (key.startsWith('_')) return undefined;
-    if (item && typeof item === 'object' && !Array.isArray(item)) {
-      return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
-    }
-    return item;
-  });
-  return stable(left) === stable(right);
-}
-
-const brokerTools = { run_coding_engine: 'shell' };
-const dispatchedAs = step => Object.hasOwn(brokerTools, step.tool) ? brokerTools[step.tool] : step.tool;
-
-function collectSteps(record) {
-  const steps = [];
-  for (const { kind, data, ts } of taskSteps(record)) {
-    if (kind === 'thought') continue;
-    if (kind === 'review') {
-      const verdict = data?.verdict ?? data;
-      steps.push({ kind, ts, verdict, state: verdict?.pass === false ? 'failed' : verdict?.pass === true ? 'ok' : 'recorded' });
-      continue;
-    }
-    if (kind === 'escalated') {
-      const previous = steps.findLastIndex(step => step.tool === 'escalate' && step.args?.to === data.to);
-      if (previous >= 0) steps.splice(previous, 1);
-      steps.push({ kind, ts, to: data.to, reason: data.why, state: 'ok' });
-      continue;
-    }
-    if (kind === 'tool_call') {
-      steps.push({ kind: 'tool', ts, tool: data.tool, args: data.args });
-      continue;
-    }
-    if (!['tool', 'tool_done', 'approval_requested', 'approval_resolved'].includes(kind)) continue;
-
-    let step;
-    if (kind === 'approval_resolved') {
-      step = steps.find(item => item.approval === data.id) || steps.findLast(item =>
-        !item.finished && dispatchedAs(item) === data.tool && matchingArgs(item.args, data.args));
-      if (step) {
-        step.state = data.status === 'approved' ? 'running' : 'blocked';
-        step.reason = data.status === 'approved' ? 'Approved' : 'Approval ' + data.status;
-      }
-      continue;
-    }
-    if (kind === 'tool_done') {
-      const candidates = steps.filter(item => dispatchedAs(item) === data.tool && !item.finished);
-      step = candidates.find(item => item.dispatched) || candidates.find(item => item.state !== 'approval');
-    } else {
-      const candidates = steps.filter(item => dispatchedAs(item) === data.tool && !item.dispatched && !item.finished);
-      step = candidates.find(item => matchingArgs(item.args, data.args)) ||
-        candidates.find(item => item.tool === 'run_coding_engine');
-    }
-    if (!step) {
-      step = { kind: 'tool', ts, tool: data.tool, args: data.args };
-      steps.push(step);
-    }
-    if (kind === 'approval_requested') {
-      Object.assign(step, { approval: data.id, state: 'approval', reason: data.reason });
-    } else if (kind === 'tool') {
-      const blocked = /^(block|secret-denied)/.test(data.decision);
-      Object.assign(step, { dispatched: ts, finished: blocked, state: blocked ? 'blocked' : 'running',
-        reason: data.reason || step.reason, elapsed: blocked ? ts - step.ts : undefined });
-    } else {
-      Object.assign(step, { finished: true, state: data.ok ? 'ok' : 'failed', output: data.preview,
-        elapsed: data.duration_ms == null ? ts - (step.dispatched || step.ts) : data.duration_ms / 1000 });
-    }
-  }
-
-  // The broker audit can recover status and an output preview for runs completed off this tab.
-  const audit = taskAudit.get(record.task.id) || [];
-  const matched = new Set();
-  for (const receipt of audit) {
-    const step = steps.find(item => !matched.has(item) && dispatchedAs(item) === receipt.tool &&
-      item.ts <= receipt.ts + .5 && matchingArgs(item.args, receipt.args)) ||
-      steps.find(item => !matched.has(item) && item.tool === 'run_coding_engine' &&
-        receipt.tool === 'shell' && item.ts <= receipt.ts + .5);
-    if (!step) continue;
-    matched.add(step);
-    if (step.finished) continue;
-    const blocked = /^(block|secret-denied|ask:(denied|expired))/.test(receipt.decision);
-    Object.assign(step, { finished: true, state: blocked ? 'blocked' : receipt.ok ? 'ok' : 'failed',
-      output: receipt.summary, elapsed: receipt.ts - step.ts });
-  }
-
-  for (const { row } of approvals.values()) {
-    if (row.task_id !== record.task.id) continue;
-    const step = steps.find(item => item.approval === row.id) || steps.findLast(item =>
-      !item.finished && !item.approval && dispatchedAs(item) === row.tool && matchingArgs(item.args, row.args));
-    if (step) Object.assign(step, { state: 'approval', reason: row.reason, approval: row.id });
-    else steps.push({ kind: 'tool', tool: row.tool, args: row.args, state: 'approval', reason: row.reason });
-  }
-  for (const step of steps) {
-    if (terminal.has(record.task.status) && (!step.state || step.state === 'running')) step.state = 'recorded';
-    step.state ||= 'running';
-  }
-  return steps;
-}
-
-const stepStates = { ok: 'OK', failed: 'Failed', blocked: 'Blocked', approval: 'Needs approval', running: 'In progress', recorded: 'Recorded' };
-
-function stepHeading(step, target, timestamps = false) {
-  let [glyph, label] = toolLabel(step);
-  if (step.kind === 'review') {
-    glyph = 'review';
-    label = step.state === 'failed' ? 'Reviewer: needs fixes' :
-      step.state === 'ok' ? 'Reviewer: passed' : 'Reviewer checked the work';
-  } else if (step.kind === 'escalated') {
-    glyph = 'escalation';
-    label = 'Escalated to ' + (['hard', 'hardest'].includes(step.to) ? 'Claude ' + modelName(step.to) : modelName(step.to) || 'a stronger model');
-  }
-  const dot = el('span', 'dot');
-  dot.dataset.state = step.state;
-  dot.title = stepStates[step.state];
-  dot.setAttribute('role', 'img');
-  dot.setAttribute('aria-label', dot.title);
-  const text = el('span', 'step-label');
-  text.append(step.kind === 'escalated' ? chip(label, 'escalation') : label);
-  target.append(icon(glyph), text, dot);
-  const time = duration(step.elapsed);
-  if (time) target.append(el('span', 'step-duration', time));
-  if (timestamps && step.ts) target.append(el('time', 'step-time', displayTime(step.ts)));
-}
-
-function renderStep(step, timestamps) {
-  const item = el('li');
-  const fields = [
-    ['Arguments', visibleArgs(step.args)],
-    ['Output preview', stripExternal(step.output)],
-    ['Review', stripExternal(step.verdict)],
-    ['Reason', stripExternal(step.reason)]
-  ].filter(([, value]) => value);
-  if (!fields.length) {
-    const row = el('div', 'step-row');
-    stepHeading(step, row, timestamps);
-    item.append(row);
-    return item;
-  }
-  const details = el('details', 'step');
-  const summary = el('summary');
-  stepHeading(step, summary, timestamps);
-  summary.append(icon('chevron', 'chevron'));
-  summary.setAttribute('aria-description', 'Step details');
-  const body = el('div', 'step-details');
-  for (const [label, value] of fields) {
-    body.append(el('span', 'small muted', label), ...expandableText(value));
-  }
-  details.append(summary, body);
-  item.append(details);
-  return item;
-}
-
-function drawTimeline(list, steps, timestamps) {
-  for (const [index, step] of steps.entries()) {
-    const key = JSON.stringify(step);
-    const current = list.children[index];
-    if (current?.dataset.key === key) continue;
-    const item = renderStep(step, timestamps);
-    item.dataset.key = key;
-    if (current?.firstChild?.open && item.firstChild.matches('details')) item.firstChild.open = true;
-    const hadFocus = current?.contains(document.activeElement);
-    if (current) current.replaceWith(item);
-    else list.append(item);
-    if (hadFocus) item.querySelector('summary')?.focus({ preventScroll: true });
-  }
-  while (list.children.length > steps.length) list.lastChild.remove();
-}
-
-
-function taskRecord(id) {
-  if (!tasks.has(id)) tasks.set(id, { task: { id }, version: 0, live: [], log: [] });
-  return tasks.get(id);
-}
-
-function storeTask(task, version, summary = false) {
-  const record = taskRecord(task.id);
-  if (record.version > version) return record;
-  if (summary && record.task.prompt != null) {
-    // task.list caps prompt and result length. Keep full values where known.
-    task = { ...task, prompt: record.task.prompt.length > (task.prompt?.length ?? 0) ? record.task.prompt : task.prompt };
-    if (task.status === record.task.status && typeof record.task.result === 'string' &&
-        record.task.result.length > (task.result?.length ?? 0)) task.result = record.task.result;
-  }
-  Object.assign(record.task, task);
-  record.version = version;
-  return record;
-}
-
-function taskSteps(record) {
-  const log = record.log.filter(entry => entry.kind !== 'llm');
-  const merged = [];
-  let cursor = 0;
-  for (const live of record.live) {
-    const index = live.persisted ? log.findIndex((entry, i) =>
-      i >= cursor && entry.kind === live.kind && asText(entry.data) === asText(live.data) &&
-      Math.abs(entry.ts - live.ts) < 15) : -1;
-    if (index >= 0) {
-      merged.push(...log.slice(cursor, index + 1));
-      cursor = index + 1;
-    } else merged.push(live);
-  }
-  return merged.concat(log.slice(cursor)).sort((a, b) => a.ts - b.ts);
-}
-
-function fillTask(card, record, timestamps = false) {
-  const { task } = record;
-  const steps = collectSteps(record);
-  const pending = steps.some(step => step.state === 'approval');
-  const running = task.status === 'running';
-  const role = task.role || 'operator';
-  const escalation = steps.findLast(step => step.kind === 'escalated');
-  const model = card.querySelector('.model');
-  model.textContent = modelName(escalation?.to || role);
-  model.title = escalation?.to || role;
-  card.querySelector('.prompt').textContent = task.prompt || task.id;
-  card.querySelector('.spinner').hidden = !running || pending;
-  card.querySelector('.work-icon').hidden = running && !pending;
-  const elapsed = duration(task.updated - (record.started ?? task.created));
-  const count = steps.length + (steps.length === 1 ? ' step' : ' steps');
-  const workState = card.querySelector('.work-label');
-  workState.textContent = pending ? 'Waiting for approval' :
-    running ? 'Working…' : task.status === 'queued' ? 'Queued' :
-    task.status === 'cancelled' ? 'Cancelled · ' + count :
-    (elapsed ? 'Worked for ' + elapsed + ' · ' : '') + count;
-  const strip = card.querySelector('.work-disclosure');
-  const timeline = card.querySelector('.timeline');
-  timeline.hidden = !steps.length;
-  if (strip.open) drawTimeline(timeline, steps, timestamps);
-  const latest = card.querySelector('.live-steps');
-  latest.hidden = !running || !steps.length;
-  if (!latest.hidden) {
-    latest.replaceChildren(...steps.slice(-2).map(step => {
-      const row = el('li', 'step-row');
-      stepHeading(step, row);
-      return row;
-    }));
-  }
-  const result = card.querySelector('.result');
-  if (card.result !== task.result || card.status !== task.status) {
-    if (task.status === 'failed') renderFailure(result, task.result);
-    else renderResult(result, task.result);
-    card.result = task.result;
-    card.status = task.status;
-  }
-  card.querySelector('.cancel').hidden = !['queued', 'running'].includes(task.status);
-}
-
-function taskCard(record, detail = false) {
-  const card = $('task-card').content.firstElementChild.cloneNode(true);
-  const strip = card.querySelector('.work-disclosure');
-  strip.querySelector('.work-icon').append(icon('activity'));
-  strip.querySelector('summary').append(icon('chevron', 'chevron'));
-  strip.addEventListener('toggle', () => {
-    if (!strip.open) return;
-    fillTask(card, record, detail);
-    if (!record.hydrated) loadTask(record).catch(report);
-  });
-  const cancel = card.querySelector('.cancel');
-  cancel.addEventListener('click', () => perform([cancel], async () => {
-    const id = record.task.id;
-    await rpc('task.cancel', { id });
-    if (!terminal.has(record.task.status)) updateTaskStatus({ id, status: 'cancelled' });
-  }));
-  return card;
-}
-
-function nearBottom(scroller) {
-  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
-}
-
-function drawChat(scroll = false, changed) {
-  const conversation = $('conversation');
-  const pinned = nearBottom(conversation);
-  const rows = [...tasks.values()].filter(record => record.task.created != null && !isBackground(record.task))
-    .sort((a, b) => a.task.created - b.task.created).slice(-20);
-  const shown = new Set(rows);
-  for (const record of tasks.values()) {
-    if (!record.card || shown.has(record)) continue;
-    record.card.remove();
-    delete record.card;
-  }
-  $('chat-loading').hidden = true;
-  const empty = $('chat-empty');
-  empty.hidden = rows.length > 0;
-  let anchor = empty;
-  for (const record of rows) {
-    if (!record.card) {
-      record.card = taskCard(record);
-      fillTask(record.card, record);
-    } else if (!changed || changed === record.task.id) fillTask(record.card, record);
-    if (anchor.nextElementSibling !== record.card) anchor.after(record.card);
-    anchor = record.card;
-  }
-  if (panel === 'chat' && (scroll || pinned)) conversation.scrollTop = conversation.scrollHeight;
-}
-
-function drawBackground() {
-  const rows = [...tasks.values()].filter(record => record.task.created != null && isBackground(record.task))
-    .sort((a, b) => b.task.created - a.task.created);
-  const badge = $('background-count');
-  badge.hidden = rows.length === 0;
-  badge.textContent = 'Background ' + rows.length;
-  if (panel !== 'activity') return;
-  const groups = new Map();
-  for (const { task } of rows) {
-    const reason = task.status === 'failed' ? failureMessage(task.result) : '';
-    const key = reason ? task.source + '\n' + reason +
-      (reason.startsWith('The agent') ? asText(task.result).slice(0, 200) : '') : task.id;
-    if (!groups.has(key)) groups.set(key, { reason, entries: [] });
-    groups.get(key).entries.push(task);
-  }
-
-  const list = $('background-list');
-  const openKeys = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.key));
-  const fingerprint = JSON.stringify([...groups]);
-  if (list.dataset.fingerprint === fingerprint) return;
-  list.dataset.fingerprint = fingerprint;
-  list.replaceChildren(...[...groups].map(([key, { reason, entries }]) => {
-    const task = entries[0];
-    const heading = (task.source === 'agent' ? 'Delegated' : task.source || 'Watcher') + ' · ';
-    const item = el('details', 'background-row');
-    item.dataset.key = key;
-    item.open = openKeys.has(key);
-    const summary = el('summary', 'wrap', heading + (reason || task.status));
-    if (entries.length > 1) summary.append(' ', chip(entries.length + ' runs'));
-    const runs = el('ul');
-    for (const run of entries) {
-      const li = el('li');
-      const title = reason ? displayTime(run.created) + ' · View run' : run.prompt || 'View run';
-      li.append(button(title, () => { selectPanel('tasks'); openTask(run.id); }, 'table-link wrap'));
-      runs.append(li);
-    }
-    item.append(summary, runs);
-    return item;
-  }));
-  $('background-empty').hidden = rows.length > 0;
-}
-
-function refreshTaskList(chat) {
-  const start = revision;
-  return refresh('task.list', { limit: chat ? 100 : 50 }, rows => {
-    for (const task of rows) storeTask(task, start, true);
-    drawChat();
-    drawBackground();
-    if (!chat) {
-      const ids = rows.map(task => task.id);
-      const added = tableIds.filter(id => taskRecord(id).version > start && !ids.includes(id));
-      tableIds = added.concat(ids).slice(0, 50);
-      drawTaskRows();
-      if (selectedTask) loadTask(taskRecord(selectedTask)).catch(report);
-      return;
-    }
-    for (const record of tasks.values()) if (record.card) loadTask(record).catch(report);
-  }, chat ? 'chat' : 'tasks');
-}
-
-const refreshChat = () => refreshTaskList(true);
-const refreshTasks = () => refreshTaskList(false);
-
-function loadTask(record) {
-  if (record.loading) return record.loading;
-  const start = revision;
-  record.loading = rpc('task.get', { id: record.task.id }).then(detail => {
-    if (!detail.task) throw new Error('Task no longer exists.');
-    if (record.version <= start) storeTask(detail.task, start);
-    else if (typeof detail.task.prompt === 'string') record.task.prompt = detail.task.prompt;
-    record.log = detail.log.map(entry => ({ ...entry, data: parseJSON(entry.data) }));
-    record.hydrated = true;
-    updateTaskViews(record);
-  }).finally(() => { record.loading = null; });
-  return record.loading;
-}
-
-function addChatTask(task, scroll = false) {
-  const record = taskRecord(task.id);
-  // The submit response may arrive after an SSE status or result.
-  const status = record.task.status;
-  storeTask(status && status !== 'queued' ? { ...task, status, result: record.task.result,
-    updated: record.task.updated } : task, ++revision);
-  if (panel === 'tasks') {
-    tableIds = [task.id, ...tableIds.filter(id => id !== task.id)].slice(0, 50);
-    drawTaskRows();
-  }
-  if (!isBackground(task)) drawChat(scroll);
-  else drawBackground();
-}
-
-function updateTaskStatus(event) {
-  const updated = Date.now() / 1000;
-  const record = storeTask({ id: event.id, status: event.status, updated,
-    ...(Object.hasOwn(event, 'result') && { result: event.result }) }, ++revision);
-  if (event.status === 'running') record.started = updated;
-  updateTaskViews(record);
-  const row = [...$('task-rows').rows].find(item => item.dataset.id === event.id);
-  if (row) row.cells[1].replaceChildren(chip(event.status));
-  if (terminal.has(event.status) && !isBackground(record.task)) {
-    if (event.status === 'cancelled') announce('Task cancelled.');
-    // A status event can race an already in-flight snapshot.
-    Promise.resolve(record.loading).catch(() => {}).then(() => loadTask(record)).catch(report);
-    setTimeout(() => refreshReceipts().catch(report), 200);
-  }
-  refreshStatus().catch(report);
-}
-
-function appendTaskStep(id, kind, data, persisted = false) {
-  if (!id) return;
-  const record = taskRecord(id);
-  record.live.push({ kind, data, persisted, ts: Date.now() / 1000 });
-  updateTaskViews(record);
-}
-
-function updateTaskViews(record) {
-  const id = record.task.id;
-  if (record.card) drawChat(false, id);
-  if (isBackground(record.task)) drawBackground();
-  if (selectedTask === id) drawTaskDetail(record);
-}
-
-const taskAudit = new Map();
-
-function refreshReceipts() {
-  return refresh('audit.tail', { limit: 300 }, receipts => {
-    taskAudit.clear();
-    for (const receipt of [...receipts].reverse()) {
-      if (receipt.caller !== 'brain' || !receipt.task_id) continue;
-      if (!taskAudit.has(receipt.task_id)) taskAudit.set(receipt.task_id, []);
-      taskAudit.get(receipt.task_id).push(receipt);
-    }
-    drawChat();
-    if (selectedTask) drawTaskDetail(taskRecord(selectedTask));
-  }, 'receipts');
-}
-
-
-function emptyRow(body, columns, text) {
-  const row = body.insertRow();
-  const cell = row.insertCell();
-  cell.colSpan = columns;
-  cell.className = 'muted';
-  cell.textContent = text;
-}
-
-function drawTaskRows() {
-  const body = $('task-rows');
-  body.replaceChildren();
-  if (!tableIds.length) emptyRow(body, 3, 'No tasks yet.');
-  for (const id of tableIds) {
-    const task = taskRecord(id).task;
-    const row = body.insertRow();
-    row.dataset.id = id;
-    row.insertCell().append(button(task.prompt || id, () => openTask(id), 'table-link wrap'));
-    row.insertCell().append(chip(task.status));
-    row.insertCell().textContent = displayTime(task.created);
-  }
-}
-
-function openTask(id) {
-  selectedTask = id;
-  const detail = $('task-detail');
-  detail.hidden = false;
-  const record = taskRecord(id);
-  drawTaskDetail(record);
-  detail.focus();
-  detail.scrollIntoView({ block: 'nearest' });
-  loadTask(record).catch(report);
-}
-
-function drawTaskDetail(record) {
-  const detail = $('task-detail');
-  if (detail.dataset.id !== record.task.id) {
-    detail.dataset.id = record.task.id;
-    detail.replaceChildren(el('h2', '', 'Task details'), taskCard(record, true));
-  }
-  fillTask(detail.lastChild, record, true);
-}
-
-const approvalChoices = [
-  ['allow_once', 'Allow once'],
-  ['allow_task', 'Allow for this task'],
-  ['allow_always', 'Always allow'],
-  ['deny', 'Deny']
-];
-
-function showApproval(row) {
-  const previous = approvals.get(row.id);
-  if (previous?.row.requirement === row.requirement) {
-    const risk = row.risk || previous.row.risk;
-    if (risk === previous.row.risk) return;
-    previous.risk.textContent = 'Risk · ' + risk;
-    previous.risk.dataset.state = previous.card.dataset.risk = asText(risk).toLowerCase();
-    previous.row.risk = risk;
-    return;
-  }
-
-  const card = el('article', 'approval');
-  const heading = el('div', 'row spread');
-  const risk = chip('Risk · ' + (row.risk || 'Unavailable'), 'warning');
-  risk.dataset.state = card.dataset.risk = asText(row.risk).toLowerCase();
-  heading.append(el('h3', 'wrap', row.tool), risk);
-  const args = el('div');
-  const frozen = parseJSON(row.args);
-  const compact = typeof frozen === 'string' ? frozen : JSON.stringify(frozen);
-  const exact = compact == null ? 'Unavailable' : compact.length < 105 ? compact :
-    typeof frozen === 'string' ? frozen : JSON.stringify(frozen, null, 2);
-  args.append(el('p', 'small muted', 'Frozen arguments'),
-    el('pre', '', exact));
-  card.append(heading);
-  card.append(el('p', 'small preserve', row.reason), args);
-  if (row.review) card.append(el('p', 'preserve muted', 'Reviewer note: ' + row.review));
-
-  const note = el('details');
-  const feedback = el('input');
-  feedback.setAttribute('aria-label', 'Optional note for denial');
-  note.append(el('summary', '', 'Optional note for denial'), feedback);
-
-  const actions = el('div', 'row approval-actions');
-  const safe = typeof row.requirement === 'string' && row.requirement.length > 0 && row.args != null;
-  const controls = approvalChoices.map(([choice, label]) => {
-    const control = button(label, () => perform(controls, async () => {
-      if (!safe) return;
-      const decision = await rpc('approval.decide', {
-        id: row.id, choice, requirement: row.requirement, feedback: choice === 'deny' ? feedback.value : ''
-      });
-      removeApproval(row.id, decision?.status || (choice === 'deny' ? 'denied' : 'approved'));
-      refreshStatus().catch(report);
-      if (panel === 'settings') refreshRules().catch(report);
-    }), choice === 'deny' ? 'danger' : choice === 'allow_once' ? 'once' : '');
-    control.disabled = !safe;
-    return control;
-  });
-  actions.append(...controls);
-  card.append(actions, note);
-  if (!safe) card.append(el('p', 'small', 'The broker did not supply the frozen request.'));
-
-  if (previous) previous.card.replaceWith(card);
-  else $('approval-list').append(card);
-  approvals.set(row.id, { row, card, risk });
-  updateApprovalBanner();
-  if (row.task_id) updateTaskViews(taskRecord(row.task_id));
-  announce('Approval requested for ' + row.tool + '.');
-}
-
-function updateApprovalBanner() {
-  const conversation = $('conversation');
-  const pinned = nearBottom(conversation);
-  $('approvals').hidden = !approvals.size;
-  if (panel === 'chat' && pinned) conversation.scrollTop = conversation.scrollHeight;
-  $('approval-label').textContent = approvals.size > 1 ? approvals.size + ' approvals required' : 'Approval required';
-}
-
-function removeApproval(id, status) {
-  approvalUpdates.set(id, ++revision);
-  const entry = approvals.get(id);
-  if (!entry) return;
-  const focused = entry.card.contains(document.activeElement);
-  entry.card.remove();
-  approvals.delete(id);
-  updateApprovalBanner();
-  if (status) appendTaskStep(entry.row.task_id, 'approval_resolved', { id, status, tool: entry.row.tool, args: entry.row.args });
-  else if (entry.row.task_id) updateTaskViews(taskRecord(entry.row.task_id));
-  if (focused) (approvals.size ? $('approval-list') : document.querySelector('nav [aria-current]')).focus();
-  announce('Approval ' + (status || 'resolved') + '.');
-}
-
-function refreshApprovals() {
-  const start = revision;
-  return refresh('approval.list', {}, rows => {
-    const pending = new Set(rows.map(row => row.id));
-    for (const row of rows) if ((approvalUpdates.get(row.id) || 0) <= start) showApproval(row);
-    for (const id of approvals.keys()) {
-      if (!pending.has(id) && (approvalUpdates.get(id) || 0) <= start) removeApproval(id);
-    }
-    for (const [id, changed] of approvalUpdates) if (changed <= start) approvalUpdates.delete(id);
-  });
-}
-
-function renderList(id, rows, empty, render) {
-  $(id).replaceChildren(...(rows.length ? rows.map(render) : [el('p', 'empty', empty)]));
-}
-
-function scheduleLabel(goal) {
-  if (goal.at_hhmm) return 'Daily at ' + goal.at_hhmm + ' (Pi time)';
-  const seconds = goal.every_s;
-  if (!seconds) return 'No schedule';
-  if (seconds % 3600 === 0) return 'Every ' + (seconds / 3600) + ' h';
-  if (seconds % 60 === 0) return 'Every ' + (seconds / 60) + ' min';
-  return 'Every ' + seconds + ' s';
-}
-
-function refreshGoals() {
-  return refresh('goal.list', {}, rows => renderList('goal-list', rows, 'No goals yet.', goal => {
-    const card = el('article', 'card');
-    const heading = el('div', 'row spread');
-    heading.append(el('h3', 'preserve', goal.text), chip(goal.status));
-    card.append(heading, el('p', 'muted', scheduleLabel(goal) + ' · ' + (goal.allow_actions ? 'Actions allowed' : 'Read-only')));
-    if (goal.status !== 'done') {
-      const actions = el('div', 'row');
-      const next = goal.status === 'paused' ? ['Resume', 'active'] : ['Pause', 'paused'];
-      const controls = [next, ['Done', 'done']].map(([label, status]) =>
-        button(label, () => perform(controls, async () => {
-          await rpc('goal.set', { id: goal.id, status });
-          await refreshGoals();
-        })));
-      actions.append(...controls);
-      card.append(actions);
-    }
-    return card;
-  }));
-}
-
-function setScheduleFields() {
-  const daily = $('schedule').value === 'daily';
-  $('interval-field').hidden = $('unit-field').hidden = daily;
-  $('interval').disabled = $('unit').disabled = daily;
-  $('time-field').hidden = !daily;
-  $('daily-time').disabled = !daily;
-  $('daily-time').required = daily;
-}
-
-function deleteButton(label, method, params, reload) {
-  const control = button(label, () => perform([control], async () => {
-    await rpc(method, params);
-    await reload();
-  }), 'danger');
   return control;
 }
-
-function entryCard(title, description, control) {
-  const card = el('article', 'card');
-  const header = el('div', 'row spread');
-  header.append(el('h3', 'wrap', title), control);
-  card.append(header, el('p', 'preserve muted', description));
-  return card;
+const paths = {
+  Chat:'M4 4h16v12H9l-5 4z', Search:'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
+  Feed:'M4 5h16v14H4zM8 9h8M8 14h8', Ideas:'M9 18h6m-5 3h4M8 15a6 6 0 1 1 8 0l-1 2H9z',
+  Goals:'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 12l3 3 5-6',
+  Library:'M7 3l4 4-4 4-4-4zM17 3l4 7h-8zM11 17a4 4 0 1 1-8 0 4 4 0 0 1 8 0M14 14h6v6h-6z', Settings:'M4 8h16M4 16h16',
+  Call:'M8 3l3 5-3 3a12 12 0 0 0 5 5l3-3 5 3c0 3-2 5-5 5A17 17 0 0 1 3 8c0-3 2-5 5-5z',
+  'Create a space':'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8v8m-4-4h8',
+  Activity:'M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01', Approvals:'M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6zM9 12l2 2 4-4',
+  Identity:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0', Screen:'M3 5h18v12H3zM8 21h8m-4-4v4',
+  Edit:'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', Done:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6', Clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+  Heart:'M12 20S4 15 4 9a4 4 0 0 1 8-1 4 4 0 0 1 8 1c0 6-8 11-8 11z', Problem:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v6m0 3.500v.01',
+  Attach:'M12 5v14M5 12h14', Mic:'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', Send:'M12 19V5m-6 6 6-6 6 6'
+};
+function glyph(label) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', paths[label]);
+  svg.append(path);
+  return svg;
 }
-
-function refreshMemory() {
-  return refresh('memory.all', {}, entries => renderList('memory-list', Object.entries(entries), 'No saved memory.',
-    ([key, value]) => entryCard(key, value, deleteButton('Delete', 'memory.delete', { key }, refreshMemory))));
+function iconButton(label, action, icon = glyph(label)) {
+  const control = button('', action, 'icon-button');
+  control.append(icon);
+  control.setAttribute('aria-label', label);
+  control.title = label;
+  return control;
 }
-
-function refreshAudit() {
-  return refresh('audit.tail', { limit: 100 }, entries => {
-    const body = $('audit-rows');
-    body.replaceChildren();
-    if (!entries.length) emptyRow(body, 6, 'No audit entries.');
-    for (const entry of entries) {
-      const row = body.insertRow();
-      for (const value of [displayTime(entry.ts), entry.caller, entry.tool, entry.decision, entry.ok ? 'Yes' : 'No', entry.summary]) {
-        row.insertCell().textContent = value ?? '—';
-      }
-    }
+function card(...children) {
+  const node = el('article', 'card');
+  node.append(...children);
+  return node;
+}
+function row(...children) {
+  const node = el('div', 'row');
+  node.append(...children);
+  return node;
+}
+function disclosure(label, ...children) {
+  const node = el('details');
+  node.append(el('summary', '', label), ...children);
+  return node;
+}
+function menu(...actions) {
+  const node = el('details', 'menu');
+  const summary = el('summary', '', '⋯');
+  summary.setAttribute('aria-label', 'More options');
+  const box = el('div');
+  box.append(...actions);
+  node.append(summary, box);
+  return node;
+}
+/** One flat list row: icon, title, secondary text, actions, and a ⋯ menu on the right. */
+function entryRow({icon, chip = '', title, sub, acts = [], meta = []}) {
+  const node = el('article', 'item');
+  const lead = el('div', 'lead ' + chip);
+  lead.append(icon);
+  const right = el('div', 'meta');
+  right.append(...meta.filter(Boolean));
+  node.append(lead, title instanceof Node ? title : el('h3', '', title), right);
+  if (sub) node.append(sub instanceof Node ? sub : el('p', 'sub copy', sub));
+  if (acts.length) {
+    const line = row(...acts);
+    line.classList.add('acts');
+    node.append(line);
+  }
+  return node;
+}
+function group(target, title) {
+  const node = el('section', 'stack');
+  node.append(el('h2', '', title));
+  target.append(node);
+  return node;
+}
+function list(target, rows, empty, render) {
+  target.append(...(rows?.length ? rows.map(render) : [el('p', 'muted', empty)]));
+}
+async function section(target, method, params, render) {
+  try {
+    const data = await rpc(method, params);
+    if (target.isConnected) render(data);
+  } catch (error) { if (target.isConnected) notice(target, error); }
+}
+function date(value) {
+  return new Date(typeof value === 'number' ? value * (value < 1e12 ? 1000 : 1) : value);
+}
+function time(value, options = {hour:'numeric', minute:'2-digit', hour12:true}) {
+  const when = date(value);
+  return isNaN(when) ? '' : when.toLocaleString(undefined, options);
+}
+function age(value) {
+  const minutes = Math.max(0, Math.floor((Date.now() - date(value)) / 60000));
+  if (!Number.isFinite(minutes)) return '';
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return minutes + 'm ago';
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago';
+  return Math.floor(minutes / 1440) + 'd ago';
+}
+function field(label, value = '', type = 'text') {
+  const input = el(type === 'textarea' ? 'textarea' : 'input');
+  if (type === 'textarea') input.rows = 6;
+  else input.type = type;
+  input.value = value;
+  const wrapper = el('label', '', label);
+  wrapper.append(input);
+  return {input, wrapper};
+}
+function dialog(title, ...children) {
+  const box = $('dialog');
+  box.classList.toggle('drawer', title === 'Chats');
+  box.replaceChildren();
+  if (!box.open) state.previousFocus = document.activeElement;
+  const heading = el('h2', '', title);
+  heading.id = 'dialog-title';
+  const header = row(heading, button('Close', () => box.close()));
+  header.classList.add('spread');
+  const body = el('div', 'stack');
+  body.append(header, ...children);
+  box.append(body);
+  if (!box.open) box.showModal();
+  return body;
+}
+function editor(title, fields, save) {
+  const inputs = Object.fromEntries(Object.entries(fields).map(([key, [label, value, type]]) => [key, field(label, value, type)]));
+  dialog(title, ...Object.values(inputs).map(entry => entry.wrapper), button('Save', async () => {
+    await save(Object.fromEntries(Object.entries(inputs).map(([key, {input}]) => [key, input.value])));
+    $('dialog').close();
+  }, 'primary'));
+}
+async function change(method, params, refresh = refreshPage) {
+  await rpc(method, params);
+  await refresh();
+}
+function remove(label, method, params, refresh) {
+  return button(label, async () => {
+    if (confirm(label + '?')) await change(method, params, refresh);
+  }, 'danger');
+}
+function avatar() {
+  const value = state.profile.avatar;
+  if (typeof value === 'string' && /^data:image\/(png|jpeg|gif|webp|avif);base64,[a-z0-9+/=]+$/i.test(value)) {
+    const img = el('img', 'avatar');
+    img.src = value;
+    img.alt = '';
+    return img;
+  }
+  return el('span', 'avatar', value && !String(value).startsWith('data:') ? String(value).slice(0, 16) : '◈');
+}
+function profileName() { return state.profile.name || 'Pi Agent'; }
+function drawProfileHead() {
+  $('avatar').replaceChildren(avatar());
+  const big = el('div', 'big');
+  big.append(avatar());
+  big.append(iconButton('Edit', () => editProfile('Avatar', {avatar: ['Emoji or image data URL', state.profile.avatar]})));
+  const status = el('p', state.connected ? 'connected' : '', state.connected ? 'Connected' : 'Disconnected');
+  status.setAttribute('role', 'status');
+  $('profile-head').replaceChildren(big, el('h2', '', profileName()), status);
+}
+async function loadProfile() {
+  await section($('profile-head'), 'profile.get', {}, profile => {
+    state.profile = profile || {};
+    drawProfileHead();
   });
 }
-
-
-
-function addOsEvent(event) {
-  $('os-empty').hidden = true;
-  const feed = $('os-feed');
-  const item = el('li');
-  item.append(el('time', 'step-time', displayTime(Date.now() / 1000)),
-    el('span', 'preserve', [event.kind, event.text].filter(Boolean).join(' · ')));
-  feed.prepend(item);
-  if (feed.children.length > 100) feed.lastElementChild.remove();
-}
-
-function renderSettings(status) {
-  const roles = Object.entries(status.roles || {}).map(([role, config]) =>
-    role + ' · ' + ([config?.provider, config?.model].filter(Boolean).join(' · ') || config || '—'));
-  const facts = [
-    ['Version', status.version],
-    ['Autonomy mode', status.autonomy],
-    ['Providers', status.providers?.join(', ')],
-    ['Keys present', status.keys_present?.join(', ')],
-    ['Roles / models', ...roles]
-  ];
-  $('settings-status').replaceChildren(...facts.map(([label, ...values]) => {
-    const group = el('div');
-    group.append(el('dt', '', label), ...(values.length ? values : ['']).map(value => el('dd', 'wrap', value || '—')));
-    return group;
+function editProfile(title, fields) {
+  editor(title, fields, values => change('profile.set', values, async () => {
+    await loadProfile();
+    await refreshPanel();
   }));
 }
-
-function refreshRules() {
-  return refresh('rules.list', {}, rows => renderList('rule-list', rows, 'No saved rules.', rule =>
-    entryCard(rule.tool, [rule.decision, rule.key].filter(Boolean).join(' · '),
-      deleteButton('Delete rule', 'rules.delete', { id: rule.id }, refreshRules))));
-}
-
-function updateScreen() {
-  const frame = $('agent-screen');
-  if (panel !== 'settings') {
-    $('take-over').checked = false;
-    frame.removeAttribute('src');
-    return;
-  }
-  // noVNC reads its settings from the fragment, which keeps the token out of request lines for the page itself.
-  const settings = new URLSearchParams({
-    autoconnect: '1', resize: 'scale', view_only: $('take-over').checked ? '0' : '1',
-    path: 'screen/ws?token=' + encodeURIComponent(token)
-  });
-  // A fragment-only change would not reload the frame, so vary the query too.
-  frame.src = '/screen/vnc.html?input=' + ($('take-over').checked ? '1' : '0') + '#' + settings;
-}
-
-function refreshPanel() {
-  const refreshers = {
-    tasks: [refreshTasks], goals: [refreshGoals], memory: [refreshMemory],
-    activity: [refreshAudit], settings: [refreshStatus, refreshRules]
-  };
-  for (const load of refreshers[panel] || []) load().catch(report);
-}
-
-function selectPanel(next) {
-  panel = next;
-  for (const tab of document.querySelectorAll('nav [data-panel]')) {
-    const active = tab.dataset.panel === next;
-    $(tab.dataset.panel).hidden = !active;
-    if (active) tab.setAttribute('aria-current', 'page');
-    else tab.removeAttribute('aria-current');
-  }
-  if (panel === 'chat') drawChat();
-  if (panel === 'activity') drawBackground();
-  updateScreen();
+function setProfile(open) {
+  state.profileOpen = open;
+  $('profile').hidden = !open;
+  $('avatar').style.visibility = open && state.page === 'Chat' ? 'hidden' : '';
   refreshPanel();
 }
-
-function handleEvent(event) {
-  switch (event.event) {
-    case 'task': addChatTask(event.task); break;
-    case 'task_status': updateTaskStatus(event); break;
-    case 'task_event': appendTaskStep(event.id, event.kind, event.data, true); break;
-    case 'tool':
-    case 'tool_done':
-      appendTaskStep(event.task_id, event.event, event);
-      break;
-    case 'approval_requested':
-      approvalUpdates.set(event.id, ++revision);
-      appendTaskStep(event.task_id, 'approval_requested', event);
-      showApproval(event);
-      break;
-    case 'approval_resolved': removeApproval(event.id, event.status); break;
-    case 'os': addOsEvent(event); break;
-    case 'goal': if (panel === 'goals') refreshGoals().catch(report); break;
+function selectPage(name) {
+  if (state.page === 'Chat' && name !== 'Chat') {
+    ++state.chatVersion;
+    $('content').replaceChildren();
+  }
+  state.page = name;
+  for (const control of document.querySelectorAll('nav button[data-page]')) {
+    if (control.dataset.page === name) control.setAttribute('aria-current', 'page');
+    else control.removeAttribute('aria-current');
+  }
+  $('avatar').style.visibility = state.profileOpen && name === 'Chat' ? 'hidden' : '';
+  $('title').textContent = name;
+  $('composer').hidden = name !== 'Chat';
+  document.querySelector('main').classList.toggle('chat', name === 'Chat');
+  const tools = $('tools');
+  tools.replaceChildren();
+  if (name === 'Chat') {
+    tools.append(button('☰ Chats', openChats, 'pill'));
+    const call = iconButton('Call', openCall);
+    if (!voiceSupported()) {
+      call.dataset.unavailable = 'true';
+      call.disabled = true;
+      call.title = 'Call requires browser speech recognition and playback.';
+      tools.append(el('span', 'muted small', 'Call unavailable'));
+    }
+    tools.append(call);
+  }
+  if (name === 'Feed') tools.append(button('Tune', tuneFeed, 'pill'));
+  $('page').scrollTop = 0;
+  return refreshPage();
+}
+function refreshPage() {
+  if (state.page === 'Chat') return loadChat();
+  const content = el('div', 'content');
+  content.id = 'content';
+  $('content').replaceWith(content);
+  return ({Search: drawSearch, Feed: drawFeed, Ideas: drawIdeas, Goals: drawGoals,
+    Library: drawLibrary, Settings: drawSettings})[state.page](content);
+}
+async function loadChat() {
+  const version = ++state.chatVersion;
+  const chat = state.chat;
+  const settle = await Promise.allSettled([
+    rpc('chat.messages', {chat, limit: 60}), rpc('approval.list'), rpc('item.list', {kind:'secret_request'})
+  ]);
+  if (version !== state.chatVersion || state.page !== 'Chat' || chat !== state.chat) return;
+  const [messages, approvals, requests] = settle;
+  const target = $('content');
+  const page = $('page');
+  const nearEnd = page.scrollHeight - page.scrollTop - page.clientHeight < 100;
+  const secureCards = new Map([...target.querySelectorAll('[data-secret-request]')].map(node => [node.dataset.secretRequest, node]));
+  const open = new Set([...target.querySelectorAll('details[open][data-key]')].map(node => node.dataset.key));
+  target.replaceChildren();
+  if (approvals.status === 'fulfilled') {
+    state.approvals = new Map(approvals.value.map(entry => [entry.id, {...state.approvals.get(entry.id), ...entry}]));
+  } else notice(target, approvals.reason);
+  if (messages.status === 'fulfilled') {
+    const turns = messages.value.map(task => taskTurn(task, open));
+    target.append(...turns);
+    if (!turns.length) target.append(el('p', 'muted', chat === 'main' ? 'Send a message to begin.' : 'Start a side chat'));
+  } else notice(target, messages.reason);
+  const turnIds = new Set(messages.value?.map(task => task.id));
+  for (const approval of state.approvals.values()) {
+    if (!turnIds.has(approval.task_id) && chat === 'main') target.append(approvalCard(approval));
+  }
+  if (requests.status === 'fulfilled') {
+    for (const item of requests.value) {
+      if (item.status === 'new' && (item.data?.chat || 'main') === chat) target.append(secureCards.get(String(item.id)) || secureEntry(item));
+    }
+  } else notice(target, requests.reason);
+  if (nearEnd) page.scrollTop = page.scrollHeight;
+}
+function taskTurn(task, open) {
+  state.tasks.set(task.id, {...state.tasks.get(task.id), ...task, chat_id:state.chat});
+  const turn = el('article', 'turn');
+  turn.id = 'turn-' + task.id;
+  turn.append(el('time', '', time(task.created)));
+  if (['human','web','cli'].includes(task.source)) {
+    const user = el('div', 'bubble user');
+    if (task.prompt) user.append(el('p', 'copy', task.prompt));
+    for (const file of task.attachments || []) user.append(fileButton(file));
+    turn.append(user);
+  }
+  if (task.result) {
+    const bubble = el('div', 'bubble');
+    const result = el('div');
+    renderResult(result, task.result);
+    bubble.append(result);
+    for (const choice of task.options?.length ? task.options : state.options.get(task.id) || []) {
+      bubble.append(button(choice, () => submit(choice, []), 'quick'));
+    }
+    const react = button(task.reaction ? '♥' : '♡', () => change('task.react', {id:task.id, reaction:task.reaction ? '' : 'heart'}), 'react');
+    react.setAttribute('aria-label', task.reaction ? 'Clear reaction' : 'React with heart');
+    react.setAttribute('aria-pressed', String(Boolean(task.reaction)));
+    bubble.append(react);
+    turn.append(bubble);
+  }
+  if (!['done','failed','cancelled','blocked'].includes(task.status)) turn.append(workStatus(task, open));
+  else if (task.status !== 'done') turn.append(el('p', 'small muted', task.status));
+  for (const approval of state.approvals.values()) {
+    if (approval.task_id === task.id) turn.append(approvalCard(approval, open));
+  }
+  return turn;
+}
+function stepLabel(kind, data) {
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch { data = {}; }
+  }
+  if (kind === 'review' || kind === 'approval_requested') return 'Reviewing an action…';
+  const name = data?.tool || data?.name || '';
+  if (/browser|navigate/i.test(name)) return 'Opening a page…';
+  if (/file|read/i.test(name)) return 'Working with files…';
+  if (/screen|desktop/i.test(name)) return 'Checking the screen…';
+  if (kind === 'tool_done') return data?.ok ? 'Action finished' : 'Action needs attention';
+  return 'Working on your request…';
+}
+function workStatus(task, open) {
+  const steps = state.steps.get(task.id) || [];
+  const items = el('ul');
+  const body = el('div');
+  body.append(items, button('Cancel task', () => change('task.cancel', {id:task.id})));
+  const detail = disclosure(steps.at(-1) || (task.status === 'approval' ? 'Waiting for approval…' : 'Working on your request…'), body);
+  detail.dataset.key = 'steps-' + task.id;
+  detail.open = open.has(detail.dataset.key);
+  detail.ontoggle = async () => {
+    if (!detail.open || items.childElementCount) return;
+    await section(items, 'task.get', {id:task.id}, receipt => {
+      const history = receipt?.log?.filter(entry => entry.kind !== 'options').map(entry => stepLabel(entry.kind, entry.data));
+      list(items, history?.length ? history : steps, 'No steps recorded yet.', label => el('li', '', label));
+    });
+  };
+  return detail;
+}
+function approvalCard(entry, open = new Set()) {
+  const payload = disclosure('Exact frozen payload', el('pre', '', entry.args));
+  payload.dataset.key = 'approval-' + entry.id;
+  payload.open = open.has(payload.dataset.key);
+  const actions = row();
+  const node = card(el('h3', '', (entry.status && entry.status !== 'pending' ? '' : profileName() + ' wants to use ') + asText(entry.tool).replaceAll('_', ' ')), el('p', '', entry.reason || entry.tool), payload);
+  node.classList.add('approval');
+  if (entry.review) node.append(el('p', 'muted copy', 'Reviewer note · ' + asText(entry.review)));
+  const labels = {allow_once:'Allow once', allow_task:'Allow for this task', allow_always:'Always allow', deny:"Don't allow"};
+  if (entry.status && entry.status !== 'pending') node.append(el('p', 'muted', entry.status));
+  else {
+    for (const choice of entry.choices || []) {
+      const id = typeof choice === 'string' ? choice : choice.id;
+      if (!labels[id]) continue;
+      actions.append(button(labels[id], async () => {
+        for (const control of actions.children) control.disabled = true;
+        try {
+          await rpc('approval.decide', {id:entry.id, requirement:entry.requirement, choice:id, feedback:''});
+          state.approvals.delete(entry.id);
+          await refreshLive();
+        } finally {
+          for (const control of actions.children) control.disabled = !entry.requirement || entry.args == null;
+        }
+      }, id === 'deny' ? 'danger' : ''));
+      if (!entry.requirement || entry.args == null) {
+        actions.lastChild.disabled = true;
+        actions.lastChild.dataset.unavailable = 'true';
+      }
+    }
+    node.append(actions);
+    if (!actions.children.length) node.append(el('p', 'muted small', 'Approval choices are unavailable.'));
+  }
+  return node;
+}
+function secureEntry(item) {
+  const {name, reason, tools, hosts} = item.data || {};
+  const {input, wrapper} = field(name || 'Secret value', '', 'password');
+  input.autocomplete = 'new-password';
+  const node = card(el('h3', '', item.title || 'Secure entry'), el('p', 'muted', reason || item.body), wrapper,
+    button('Save secret', async () => {
+      if (!name || !input.value) throw new Error('Enter a value to save the secret.');
+      await rpc('secret.set', {name, value:input.value, tools:tools || [], hosts:hosts || [], request:item.id});
+      input.value = '';
+      await refreshPage();
+    }, 'primary'));
+  node.dataset.secretRequest = item.id;
+  return node;
+}
+function fileButton(file) {
+  return button('↧ ' + file.name, async () => {
+    const value = await rpc('file.get', {id:file.id});
+    const bytes = Uint8Array.from(atob(value.data), character => character.charCodeAt(0));
+    const link = el('a');
+    link.href = URL.createObjectURL(new Blob([bytes], {type:'application/octet-stream'}));
+    link.download = value.name || 'attachment';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }, 'pill');
+}
+function drawComposer() {
+  $('attachments').replaceChildren(...state.attachments.map(file => {
+    const chip = row(fileButton(file), button('Remove ' + file.name, () => {
+      state.attachments = state.attachments.filter(entry => entry !== file);
+      drawComposer();
+    }, 'pill'));
+    return chip;
+  }));
+  const sending = Boolean($('message').value.trim() || state.attachments.length);
+  $('send').replaceChildren(glyph(sending ? 'Send' : 'Mic'));
+  $('send').classList.toggle('ready', sending);
+  $('attach').replaceChildren(glyph('Attach'));
+  $('send').setAttribute('aria-label', sending ? 'Send' : 'Dictate');
+  $('send').disabled = state.busy || state.uploads > 0 || (!sending && !Recognition);
+  $('send').title = !sending && !Recognition ? 'Dictation is unavailable in this browser.' : '';
+}
+async function upload(files, attach = true) {
+  const chat = state.chat;
+  state.uploads++;
+  drawComposer();
+  try {
+    for (const file of files) {
+      if (file.size > 16 * 1024 * 1024) {
+        notice($('composer'), new Error(file.name + ' exceeds 16 MB.'));
+        continue;
+      }
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(new Error('Unable to read ' + file.name));
+        reader.readAsDataURL(file);
+      });
+      const mime = file.type || 'application/octet-stream';
+      const stored = await rpc('file.put', {name:file.name, mime, data});
+      const entry = {id:stored.id || stored, name:file.name, mime, size:file.size};
+      if (!attach) continue;
+      if (state.chat === chat) state.attachments.push(entry);
+      else state.drafts.get(chat)?.attachments.push(entry);
+    }
+  } finally {
+    state.uploads--;
+    drawComposer();
   }
 }
-
-function bindControls() {
-  for (const tab of document.querySelectorAll('nav [data-panel]')) {
-    tab.prepend(icon(tab.dataset.panel));
-    tab.addEventListener('click', () => selectPanel(tab.dataset.panel));
+async function submit(prompt, attachments, draft) {
+  if (state.busy || state.uploads || (!prompt && !attachments.length)) return;
+  const chat = state.chat;
+  state.busy = true;
+  drawComposer();
+  try {
+    const task = await rpc('task.submit', {prompt, chat, attachments:attachments.map(file => file.id)});
+    if (draft && chat === state.chat) {
+      if ($('message').value === draft.text) $('message').value = '';
+      state.attachments = state.attachments.filter(file => !attachments.includes(file));
+    }
+    if (state.page === 'Chat' && state.chat === chat) {
+      await loadChat();
+      $('page').scrollTop = $('page').scrollHeight;
+    }
+    return task;
+  } finally {
+    state.busy = false;
+    drawComposer();
   }
-  $('approval-title').prepend(icon('shield'));
-  $('send').append(icon('send'));
-  $('background-count').addEventListener('click', () => {
-    selectPanel('activity');
-    document.querySelector('nav [aria-current]').focus();
-  });
-  const prompt = $('prompt');
-  const examples = [
-    ['system', "What's using my CPU?"],
-    ['browser', "Open the browser and summarize today's top Hacker News stories"],
-    ['goals', 'Every morning at 8, check the Pi’s temperature and disk'],
-    ['shell', 'Install htop and show me the top processes']
-  ];
-  for (const [glyph, label] of examples) {
-    const example = button(label, () => {
-      prompt.value = label;
-      resizePrompt();
-      prompt.focus();
+}
+function submitDraft() {
+  const text = $('message').value;
+  return submit(text.trim(), [...state.attachments], {text});
+}
+function switchChat(id, draft) {
+  if (id !== state.chat) {
+    $('content').replaceChildren();
+    state.drafts.set(state.chat, {text:$('message').value, attachments:state.attachments});
+    state.chat = id;
+    const saved = state.drafts.get(id);
+    $('message').value = saved?.text || '';
+    state.attachments = saved?.attachments || [];
+  }
+  if (draft != null) $('message').value = draft;
+  drawComposer();
+  return selectPage('Chat');
+}
+async function openChats() {
+  const search = field('Search chats', '', 'search');
+  const results = el('div', 'stack');
+  const body = dialog('Chats', search.wrapper, button('New side chat', () => {
+    editor('New side chat', {title:['Title', 'Side chat']}, async values => {
+      const chat = await rpc('chat.create', values);
+      await switchChat(chat.id);
     });
-    example.prepend(icon(glyph));
-    $('examples').append(example);
+  }, 'primary'), results);
+  state.chatDrawer = body;
+  state.refreshChatDrawer = () => section(body, 'chat.list', {}, chats => {
+    const draw = () => {
+      const visible = chats.filter(chat => (chat.title || 'Untitled chat').toLowerCase().includes(search.input.value.toLowerCase()));
+      results.replaceChildren();
+      if (!search.input.value && !chats.some(chat => chat.id !== 'main')) results.append(el('p', 'muted', 'Start a side chat'));
+      list(results, visible, 'No matching chats.', chat => {
+        const open = button(chat.title + (chat.archived ? ' · Archived' : ''), async () => {
+          $('dialog').close();
+          await switchChat(chat.id);
+        });
+        if (chat.id === 'main') return open;
+        return card(row(open, menu(
+          button('Rename', () => editor('Rename chat', {title:['Title', chat.title]},
+            values => rpc('chat.update', {id:chat.id, ...values}))),
+          button(chat.archived ? 'Restore' : 'Archive', () => change('chat.update', {id:chat.id, archived:!chat.archived}, openChats)),
+          remove('Delete chat', 'chat.delete', {id:chat.id}, async () => {
+            if (state.chat === chat.id) await switchChat('main');
+            await openChats();
+          }))));
+      });
+    };
+    search.input.oninput = draw;
+    draw();
+  });
+  await state.refreshChatDrawer();
+}
+function drawSearch(target) {
+  const query = field('Search messages, items and memory', '', 'search');
+  const results = el('div', 'stack');
+  const form = el('form', 'row');
+  form.append(query.wrapper, button('Search', search, 'primary'));
+  form.onsubmit = event => {
+    event.preventDefault();
+    search();
+  };
+  target.append(form, results);
+  function search() {
+    results.replaceChildren();
+    const scope = el('div', 'stack');
+    results.append(scope);
+    return section(scope, 'search', {query:query.input.value.trim()}, data => {
+      list(group(scope, 'Messages'), data.messages, 'No matching messages.', message =>
+        button(message.prompt || message.result || 'Open message', async () => {
+          await switchChat(message.chat_id || 'main');
+          $('turn-' + message.id)?.scrollIntoView({block:'center'});
+        }));
+      list(group(scope, 'Items'), data.items, 'No matching items.', item =>
+        button(item.title, async () => {
+          const value = await rpc('item.get', {id:item.id});
+          if (value.kind === 'space') showSpace(value);
+          else dialog(value.title, el('p', 'copy', value.body || value.data?.description));
+        }));
+      list(group(scope, 'Memory'), data.memory, 'No matching memory.', entry =>
+        card(el('h3', '', entry.key), el('p', 'copy', entry.value)));
+    });
   }
-  function resizePrompt() {
-    prompt.style.height = 'auto';
-    prompt.style.height = prompt.scrollHeight + 'px';
+}
+function drawFeed(target) {
+  return section(target, 'item.list', {kind:'feed'}, items => list(target, items, 'No posts yet. Use Tune to say what you want to read, then Generate now.', item => {
+    const liked = item.status === 'liked';
+    const like = button(liked ? '♥' : '♡', () => change('item.set', {id:item.id, status:liked ? 'new' : 'liked'}), liked ? 'danger' : '');
+    like.setAttribute('aria-label', liked ? 'Unlike post' : 'Like post');
+    like.setAttribute('aria-pressed', String(liked));
+    const body = el('div', 'copy');
+    body.style.gridColumn = '2';
+    renderResult(body, item.body);
+    return entryRow({
+      icon: item.data?.icon || '◈', title: item.title, sub: body, meta: [el('time', '', age(item.created)), menu(
+        button('Why I created this', () => dialog('Why I created this', el('p', 'copy', item.data?.why || 'No reason provided.'))),
+        remove('Delete post', 'item.delete', {id:item.id}))],
+      acts: [like, button('Discuss', () =>
+        switchChat('main', '> ' + [item.title, ...asText(item.body).split(/\r?\n/)].join('\n> ') + '\n\n')), ...sourceLink(item.data?.url)]
+    });
+  }));
+}
+function sourceLink(value) {
+  let url;
+  try { url = new URL(value); } catch { return []; }
+  if (!['http:', 'https:'].includes(url.protocol)) return [];
+  const link = el('a', 'small muted', url.hostname);
+  link.href = url.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return [link];
+}
+async function tuneFeed() {
+  const profile = await rpc('profile.get');
+  const brief = field('Feed brief', profile.feed_brief, 'textarea');
+  dialog('Tune feed', brief.wrapper, row(button('Save brief', async () => {
+    await rpc('profile.set', {feed_brief:brief.input.value});
+    $('dialog').close();
+  }, 'primary'), button('Generate now', async () => {
+    const jobs = await rpc('job.list');
+    const feed = jobs.find(job => job.id === 'feed') || jobs.find(job => /\bfeed\b/i.test(job.title));
+    if (!feed) throw new Error('The server has no feed job.');
+    await rpc('profile.set', {feed_brief:brief.input.value});
+    await rpc('job.run', {id:feed.id});
+    $('dialog').close();
+    await refreshPage();
+  })));
+}
+function drawIdeas(target) {
+  target.append(el('p', '', 'Things I could do for you. Tap one and I will start on it.'));
+  return section(target, 'item.list', {kind:'idea'}, rows => list(target, rows.filter(item => item.status === 'new'), 'No new ideas.', item => {
+    const run = button('', async () => {
+      await switchChat('main');
+      if (await submit(item.data?.prompt || item.title, [])) await rpc('item.set', {id:item.id, status:'done'});
+    }, 'flat');
+    run.textContent = item.title;
+    return entryRow({icon:item.data?.icon || '✧', title:run, sub:item.body,
+      meta:[menu(button('Dismiss', () => change('item.set', {id:item.id, status:'dismissed'})))]});
+  }));
+}
+function addGoal(parent) {
+  editor(parent ? 'Add subgoal' : 'Add goal', {text:['Goal', ''], at:['Daily at (optional)', '', 'time'],
+    interval:['Interval in minutes', '60', 'number']}, values => {
+    if (!values.text.trim()) throw new Error('Enter a goal.');
+    const every_s = values.at ? 0 : Number(values.interval) * 60;
+    if (!values.at && (!Number.isSafeInteger(every_s) || every_s < 60)) throw new Error('Choose a valid interval.');
+    return change('goal.add', {text:values.text, every_s, at:values.at, allow_actions:false, ...(parent ? {parent} : {})});
+  });
+}
+function goalSchedule(goal) {
+  if (goal.at_hhmm) {
+    const [hour, minute] = goal.at_hhmm.split(':').map(Number);
+    return 'Every day at ' + new Date(2000, 0, 1, hour, minute).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true});
   }
-  prompt.addEventListener('input', resizePrompt);
-  prompt.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
-      event.preventDefault();
-      if (!$('send').disabled && prompt.value.trim()) $('composer').requestSubmit();
+  const minutes = Math.round((goal.every_s || 0) / 60);
+  return !minutes ? 'Tracking' : minutes % 60 ? 'Every ' + minutes + ' minutes' : minutes === 60 ? 'Every hour' : 'Every ' + minutes / 60 + ' hours';
+}
+function goalRow(goal, nested = false) {
+  const done = goal.status === 'done';
+  const toggle = el('input');
+  toggle.type = 'checkbox';
+  toggle.checked = done;
+  toggle.setAttribute('aria-label', 'Complete ' + goal.text);
+  toggle.onchange = async () => {
+    toggle.disabled = true;
+    try { await change('goal.set', {id:goal.id, status:toggle.checked ? 'done' : 'active'}); }
+    catch (error) { toggle.checked = done; notice(node, error); }
+    finally { toggle.disabled = false; }
+  };
+  const paused = goal.status === 'paused';
+  const options = [
+    button('Rename', () => editor('Rename goal', {text:['Goal', goal.text]}, values => change('goal.update', {id:goal.id, ...values}))),
+    remove('Delete goal', 'goal.delete', {id:goal.id})];
+  if (!done) options.push(button(paused ? 'Resume' : 'Pause', () => {
+    if (confirm(paused ? 'Resume this goal?' : 'Pause this goal?')) return change('goal.set', {id:goal.id, status:paused ? 'active' : 'paused'});
+  }));
+  if (!nested && !done) options.push(button('Add subgoal', () => addGoal(goal.id)));
+  const node = entryRow({icon:toggle, title:goal.text, sub:goal.note || (paused ? 'Paused' : done ? 'Completed' : goalSchedule(goal)), meta:[menu(...options)]});
+  node.classList.add('goal');
+  if (nested) node.classList.add('subgoal');
+  return node;
+}
+function drawGoals(target) {
+  target.append(row(button('Add goal', () => addGoal(), 'primary')));
+  return section(target, 'goal.list', {}, goals => {
+    const tracking = group(target, 'Tracking');
+    tracking.firstElementChild.classList.add('tracking');
+    const completed = group(target, 'Completed');
+    for (const [section, done] of [[tracking, false], [completed, true]]) {
+      list(section, goals.filter(goal => (goal.status === 'done') === done &&
+        !goals.some(parent => parent.id === goal.parent && (parent.status === 'done') === done)), done ? 'No completed goals.' : 'No goals being tracked.', goal => {
+        const branch = el('div', 'stack');
+        branch.append(goalRow(goal, Boolean(goal.parent)));
+        for (const child of goals.filter(child => child.parent === goal.id && (child.status === 'done') === done)) branch.append(goalRow(child, true));
+        return branch;
+      });
     }
   });
-  $('composer').addEventListener('submit', event => {
-    event.preventDefault();
-    const draft = prompt.value;
-    if (!draft.trim() || $('send').disabled) return;
-    perform([$('send')], async () => {
-      const task = await rpc('task.submit', { prompt: draft.trim() });
-      if (prompt.value === draft) { prompt.value = ''; resizePrompt(); }
-      addChatTask(task, true);
-      refreshStatus().catch(report);
-    });
+}
+const kinds = {Spaces:'space', Files:'file', Skills:'skill'};
+function showSpace(item) {
+  const frame = el('iframe');
+  frame.title = item.title || 'Space';
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; script-src &apos;unsafe-inline&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:; form-action &apos;none&apos;; base-uri &apos;none&apos;">' + asText(item.body);
+  dialog(item.title || 'Space', frame);
+}
+async function openSpace(id) { showSpace(await rpc('item.get', {id})); }
+function addLibrary(kind) {
+  if (kind === 'file') return $('files').click();
+  editor('Create ' + kind, {title:['Name', ''], body:[kind === 'space' ? 'HTML' : 'Instructions', '', 'textarea']}, values => {
+    if (!values.title.trim()) throw new Error('Enter a name.');
+    return change('item.add', {kind, ...values, data: kind === 'space' ? {icon:'◈'} : {}}, refreshLive);
   });
-  $('schedule').addEventListener('change', setScheduleFields);
-  $('goal-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const text = $('goal-text').value.trim();
-    if (!text || $('add-goal').disabled) return;
-    const daily = $('schedule').value === 'daily';
-    const every_s = daily ? 0 : Number($('interval').value) * Number($('unit').value);
-    if (!Number.isSafeInteger(every_s)) return report(new Error('The goal interval is too large.'));
-    const at = daily ? $('daily-time').value : '';
-    const allow_actions = $('allow-actions').checked;
-    perform([$('add-goal')], async () => {
-      await rpc('goal.add', { text, every_s, at, allow_actions });
-      if ($('goal-text').value.trim() === text) $('goal-text').value = '';
-      await refreshGoals();
-      announce('Goal added.');
-    });
+}
+function drawLibrary(target) {
+  const kind = kinds[state.library];
+  const tabs = row(...Object.keys(kinds).map(name => {
+    const tab = button(name, () => {
+      state.library = name;
+      return refreshPage();
+    }, 'pill');
+    tab.setAttribute('aria-pressed', String(state.library === name));
+    return tab;
+  }), button('+ Add ' + kind, () => addLibrary(kind), 'primary pill'));
+  tabs.classList.add('tabsrow');
+  const grid = el('div', 'grid');
+  target.append(tabs, grid);
+  return section(grid, 'item.list', {kind}, items => list(grid, items, 'No ' + state.library.toLowerCase() + ' yet.', item => {
+    const preview = el('div', 'preview', item.data?.icon || (kind === 'skill' ? '◇' : kind === 'file' ? '▤' : '◈'));
+    const open = kind === 'file' ? fileButton({...item, name:item.title}) : button(item.title, async () => {
+      if (kind === 'space') return openSpace(item.id);
+      const skill = await rpc('item.get', {id:item.id});
+      dialog(skill.title, el('p', 'copy', skill.body || skill.data?.description));
+    }, 'flat');
+    const options = [remove('Delete ' + kind, 'item.delete', {id:item.id}, refreshLive)];
+    if (kind === 'space') options.unshift(button(item.status === 'pinned' ? 'Unpin' : 'Pin', () =>
+      change('item.set', {id:item.id, status:item.status === 'pinned' ? 'active' : 'pinned'}, refreshLive)));
+    if (kind === 'skill') options.unshift(button(item.status === 'enabled' ? 'Disable' : 'Enable', () =>
+      change('item.set', {id:item.id, status:item.status === 'enabled' ? 'disabled' : 'enabled'})));
+    const label = el('div', 'item');
+    label.append(open, menu(...options), el('p', 'sub', [kind[0].toUpperCase() + kind.slice(1),
+      time(item.created, {month:'short', day:'numeric'}), kind === 'skill' ? item.status : ''].filter(Boolean).join(' · ')));
+    return card(preview, label);
+  }));
+}
+function jobCard(job, controls = false) {
+  const ran = job.last_run ? age(job.last_run) : '';
+  const node = entryRow({icon:glyph(job.id === 'heartbeat' ? 'Heart' : 'Clock'), chip:'chip round', title:job.title,
+    sub:[job.schedule, controls && ran && 'last run ' + ran, controls && job.last_status, controls && job.summary].filter(Boolean).join(' · '),
+    acts:controls ? [button(job.enabled ? 'Turn off' : 'Turn on', () => change('job.set', {id:job.id, enabled:!job.enabled}, refreshLive)),
+      button('Run now', () => change('job.run', {id:job.id}, refreshLive))] : []});
+  return node;
+}
+function connectorCard(connector) {
+  const permissions = connector.methods.map(method => {
+    const line = el('label', 'perm', method.name.replaceAll('_', ' ') + (method.writes ? ' · can change things' : ''));
+    const select = el('select');
+    for (const [value, label] of [['allow', 'Allow'], ['ask', 'Ask me'], ['deny', 'Never']]) select.append(new Option(label, value));
+    select.value = method.permission;
+    select.onchange = async () => {
+      try { await rpc('connector.set', {id:connector.id, method:method.name, permission:select.value}); method.permission = select.value; }
+      catch (error) { select.value = method.permission; notice(node, error); }
+    };
+    line.append(select);
+    return line;
   });
-  $('memory-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const key = $('memory-key').value.trim();
-    const value = $('memory-value').value;
-    if (!key || $('save-memory').disabled) return;
-    perform([$('save-memory')], async () => {
-      await rpc('memory.set', { key, value });
-      if ($('memory-key').value.trim() === key && $('memory-value').value === value) event.target.reset();
-      await refreshMemory();
-      announce('Memory saved.');
-    });
+  const connect = button(connector.connected ? 'Replace token' : 'Connect', () => {
+    const token = field('Token', '', 'password');
+    token.input.autocomplete = 'new-password';
+    dialog('Connect ' + connector.title, el('p', 'muted copy', connector.help), el('p', 'small muted', 'Stored on this device. ' + profileName() + ' never sees it, and it is only sent to ' + connector.hosts.join(', ') + '.'),
+      token.wrapper, button('Save', async () => {
+        await rpc('secret.set', {name:connector.secret, value:token.input.value.trim(), tools:['connector'], hosts:connector.hosts});
+        token.input.value = '';
+        $('dialog').close();
+        await refreshPage();
+      }, 'primary'));
+  }, connector.connected ? '' : 'primary');
+  const actions = row(connect);
+  if (connector.connected) actions.append(remove('Disconnect ' + connector.title, 'secret.delete', {name:connector.secret}));
+  const node = card(el('h3', connector.connected ? 'connected' : '', connector.title), actions, disclosure('Permissions', ...permissions));
+  return node;
+}
+function drawSettings(target) {
+  const permissions = group(target, 'Permissions');
+  const secrets = group(target, 'Secrets');
+  const jobs = group(target, 'Background jobs');
+  const connectors = group(target, 'Connectors');
+  const models = group(target, 'Models and status');
+  const audit = group(target, 'Audit log');
+  const events = group(target, 'OS events');
+  events.id = 'os-events';
+  drawOsEvents();
+  return Promise.all([
+    section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
+      card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
+        remove('Remove rule', 'rules.delete', {id:rule.id})))),
+    section(secrets, 'secrets.catalog', {}, catalog => {
+      const entries = Array.isArray(catalog) ? catalog : Object.keys(catalog || {});
+      list(secrets, entries, 'No saved secrets.', entry => {
+        const name = typeof entry === 'string' ? entry : entry.name || /^{{secret:([^}]+)}}$/.exec(entry.placeholder || '')?.[1];
+        if (!name) return el('p', 'muted', 'Secret name unavailable.');
+        return card(el('h3', '', name), remove('Delete secret', 'secret.delete', {name}));
+      });
+    }),
+    section(jobs, 'job.list', {}, entries => list(jobs, entries, 'No background jobs.', job => jobCard(job, true))),
+    section(connectors, 'connector.list', {}, rows => list(connectors, rows, 'No connectors installed.', connectorCard)),
+    section(models, 'status', {}, status => {
+      const facts = [status.version, status.autonomy, status.providers?.length ? 'Providers · ' + status.providers.join(', ') : '', ...Object.entries(status.roles || {}).map(([role, model]) =>
+        role + ' · ' + (typeof model === 'object' && model ? [model.provider, model.model].filter(Boolean).join(' / ') : asText(model)))];
+      models.append(card(...facts.filter(Boolean).map(fact => el('p', 'copy', fact))));
+    }),
+    section(audit, 'audit.tail', {limit:50}, entries => list(audit, entries, 'No audit entries.', entry =>
+      card(el('h3', '', [entry.tool, entry.decision].filter(Boolean).join(' · ')),
+        el('p', 'muted small', [entry.caller, time(entry.ts)].filter(Boolean).join(' · ')), el('p', 'copy', entry.summary))))
+  ]);
+}
+function drawOsEvents() {
+  const target = $('os-events');
+  if (!target) return;
+  while (target.children.length > 1) target.lastElementChild.remove();
+  list(target, state.events, 'No events received in this session.', entry =>
+    card(el('p', 'copy', entry.text || entry.kind), el('time', '', time(entry.ts))));
+}
+const panels = ['Activity','Approvals','Identity','Screen'];
+function refreshPanel() {
+  if (!state.profileOpen) {
+    $('panel').replaceChildren();
+    return;
+  }
+  $('tabs').replaceChildren(...panels.map(name => {
+    const tab = button('', () => { state.panel = name; return refreshPanel(); });
+    tab.append(glyph(name));
+    tab.setAttribute('aria-label', name);
+    tab.title = name;
+    tab.setAttribute('aria-pressed', String(name === state.panel));
+    return tab;
+  }));
+  const target = el('div', 'stack');
+  target.id = 'panel';
+  $('panel').replaceWith(target);
+  return ({Activity:drawActivity, Approvals:drawApprovals, Identity:drawIdentity, Screen:drawScreen})[state.panel](target);
+}
+function firstLine(value, limit) {
+  const line = asText(value).trim().split(/\r?\n/)[0].replace(/[*#`]/g, '');
+  return line.length > limit ? line.slice(0, limit - 1) + '…' : line;
+}
+function drawActivity(target) {
+  const jobs = group(target, 'Scheduled tasks');
+  const tasks = group(target, 'Recent tasks');
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  function day(value) {
+    const stamp = date(value).toDateString();
+    return stamp === today.toDateString() ? 'Today' : stamp === yesterday.toDateString() ? 'Yesterday' : 'Earlier';
+  }
+  return Promise.all([
+    section(jobs, 'job.list', {}, entries => {
+      const scheduled = entries.filter(job => job.enabled);
+      jobs.firstElementChild.textContent = scheduled.length + ' scheduled tasks';
+      list(jobs, scheduled, 'No scheduled tasks.', job => jobCard(job));
+    }),
+    section(tasks, 'task.list', {limit:60}, entries => {
+      for (const label of ['Today','Yesterday','Earlier']) {
+        const current = entries.filter(task => day(task.created) === label);
+        if (!current.length) continue;
+        list(group(tasks, label), current, '', task => entryRow({
+          icon:glyph(task.status === 'done' ? 'Done' : task.status === 'failed' ? 'Problem' : 'Clock'), chip:'chip',
+          title:firstLine(task.title || task.prompt || 'Scheduled task', 70),
+          sub:[firstLine(stripExternal(task.result), 110) || task.status, time(task.created)].filter(Boolean).join('\n')}));
+      }
+      if (!entries.length) tasks.append(el('p', 'muted', 'No recent tasks.'));
+    })
+  ]);
+}
+function drawApprovals(target) {
+  const pending = group(target, 'Pending approvals');
+  const history = group(target, 'Approvals history');
+  return Promise.all([
+    section(pending, 'approval.list', {}, entries => list(pending, entries, 'No approvals pending.', entry =>
+      approvalCard({...state.approvals.get(entry.id), ...entry}))),
+    section(history, 'approval.history', {limit:50}, entries => list(history, entries, 'No decided approvals.', entry =>
+      approvalCard({...entry, status:entry.status || 'Decided'})))
+  ]);
+}
+function drawIdentity(target) {
+  const soul = button('SOUL', () => editProfile('SOUL', {soul:['Agent instructions', state.profile.soul, 'textarea']}), 'soul');
+  const memory = button('MEMORY', openMemory, 'memory');
+  soul.replaceChildren(el('strong', '', 'SOUL'), el('span', '', 'WHO I AM'), el('b', '', '♥'));
+  soul.setAttribute('aria-label', 'SOUL');
+  memory.replaceChildren(el('strong', '', 'MEMORY'), el('span', '', 'WHAT I KNOW'), el('b', '', '♥'));
+  memory.setAttribute('aria-label', 'MEMORY');
+  const duo = el('div', 'duo');
+  duo.append(soul, memory);
+  target.append(card(row(el('h2', '', profileName()), button('Edit', () => editProfile('Name', {name:['Name', profileName()]})))), duo);
+}
+async function openMemory() {
+  const target = el('div', 'stack');
+  dialog('MEMORY', button('Add memory', () => editMemory()), target);
+  await section(target, 'memory.all', {}, entries => list(target, Object.entries(entries), 'No saved memory.', ([key, value]) =>
+    card(el('h3', '', key), el('p', 'copy', value), row(
+      button('Edit', () => editMemory(key, value)),
+      remove('Delete memory', 'memory.delete', {key}, openMemory)))));
+}
+function editMemory(key, value = '') {
+  editor(key ? 'Edit memory' : 'Add memory', key ? {value:['Value', value, 'textarea']} :
+    {key:['Key', ''], value:['Value', value, 'textarea']}, values => {
+    const name = key || values.key.trim();
+    if (!name) throw new Error('Enter a key.');
+    return rpc('memory.set', {key:name, value:values.value});
   });
-  $('refresh-audit').addEventListener('click', event => perform([event.currentTarget], refreshAudit));
-  $('take-over').addEventListener('change', updateScreen);
+}
+function drawScreen(target) {
+  const frame = el('iframe');
+  frame.id = 'agent-screen';
+  frame.title = 'Live agent screen';
+  const wrapper = el('label', 'row', 'Take over');
+  const toggle = el('input');
+  toggle.type = 'checkbox';
+  toggle.id = 'take-over';
+  toggle.onchange = updateScreen;
+  wrapper.prepend(toggle);
+  target.append(el('h2', '', 'Live agent screen'), frame, wrapper);
+  updateScreen();
+}
+function updateScreen() {
+  const frame = $('agent-screen');
+  if (!frame) return;
+  const input = $('take-over').checked;
+  const settings = new URLSearchParams({
+    autoconnect:'1', resize:'scale', view_only:input ? '0' : '1',
+    path:'screen/ws?token=' + encodeURIComponent(state.token)
+  });
+  frame.src = '/screen/vnc.html?input=' + Number(input) + '#' + settings;
 }
 
-function syncBroker() {
-  for (const load of [refreshChat, refreshApprovals, refreshStatus, refreshReceipts]) load().catch(report);
-}
 
+function voiceSupported() { return Recognition && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window; }
+function recognize(result, ended, failed) {
+  if (state.recognition) return;
+  const recognition = new Recognition();
+  state.recognition = recognition;
+  recognition.lang = navigator.language;
+  recognition.onresult = event => result(event.results[0][0].transcript);
+  recognition.onerror = event => failed(event.error);
+  recognition.onend = () => {
+    if (state.recognition === recognition) state.recognition = null;
+    ended();
+  };
+  try { recognition.start(); }
+  catch (error) { state.recognition = null; failed(error.message); }
+}
+function dictate() {
+  recognize(text => {
+    const message = $('message');
+    message.value = [message.value, text].filter(Boolean).join(' ');
+    drawComposer();
+    message.focus();
+  }, () => {}, error => notice($('composer'), new Error('Dictation: ' + error)));
+}
+function openCall() {
+  const status = el('p', 'muted', 'Ready to listen.');
+  status.setAttribute('role', 'status');
+  const voice = el('select');
+  const label = el('label', '', 'Voice');
+  label.append(voice);
+  const call = {status, muted:false, pending:false, id:null};
+  state.call = call;
+  const loadVoices = () => {
+    voice.replaceChildren(el('option', '', 'Browser default'));
+    voice.firstChild.value = '';
+    for (const entry of speechSynthesis.getVoices()) {
+      const option = el('option', '', entry.name + ' · ' + entry.lang);
+      option.value = entry.voiceURI;
+      voice.append(option);
+    }
+    voice.value = state.voice;
+  };
+  loadVoices();
+  speechSynthesis.onvoiceschanged = loadVoices;
+  voice.onchange = () => { state.voice = voice.value; };
+  dialog('Call with ' + profileName(), status, label, row(button('Listen', () => listen(call)),
+    button('Mute', control => {
+      call.muted = !call.muted;
+      control.textContent = call.muted ? 'Unmute' : 'Mute';
+      control.setAttribute('aria-pressed', String(call.muted));
+      if (call.muted) {
+        state.recognition?.abort();
+        status.textContent = 'Microphone muted.';
+      } else if (!call.pending) listen(call);
+    }), button('End call', () => $('dialog').close(), 'danger')));
+  listen(call);
+}
+function listen(call) {
+  if (state.call !== call || call.muted || call.pending || state.recognition) return;
+  call.status.textContent = 'Listening…';
+  recognize(async transcript => {
+    if (state.call !== call || call.muted) return;
+    call.pending = true;
+    call.status.textContent = 'Waiting for the reply…';
+    try {
+      const task = await submit(transcript, []);
+      if (state.call !== call) return;
+      if (!task?.id) throw new Error('Finish the current send before speaking again.');
+      call.id = task.id;
+      const receipt = await rpc('task.get', {id:task.id});
+      finishCallTurn(receipt.task);
+    } catch (error) {
+      call.pending = false;
+      call.status.textContent = error.message;
+    }
+  }, () => {
+    if (call.status.textContent === 'Listening…') call.status.textContent = 'Select Listen to try again.';
+  }, error => {
+    if (!call.muted && state.call === call) call.status.textContent = 'Microphone: ' + error;
+  });
+}
+function finishCallTurn(task) {
+  const call = state.call;
+  if (!call || !task || task.id !== call.id || !['done','failed','blocked','cancelled'].includes(task.status)) return;
+  call.id = null;
+  if (task.status !== 'done' || !task.result) {
+    call.pending = false;
+    call.status.textContent = 'Task ' + task.status + '. Select Listen to continue.';
+    return;
+  }
+  const utterance = new SpeechSynthesisUtterance(asText(task.result));
+  utterance.voice = speechSynthesis.getVoices().find(entry => entry.voiceURI === state.voice) || null;
+  call.status.textContent = 'Speaking…';
+  utterance.onend = () => {
+    call.pending = false;
+    call.status.textContent = call.muted ? 'Microphone muted.' : 'Ready to listen.';
+    listen(call);
+  };
+  utterance.onerror = () => {
+    call.pending = false;
+    if (state.call === call) call.status.textContent = 'Playback ended. Select Listen to continue.';
+  };
+  speechSynthesis.speak(utterance);
+}
+function endCall() {
+  if (!state.call) return;
+  state.call = null;
+  state.recognition?.abort();
+  speechSynthesis.cancel();
+  speechSynthesis.onvoiceschanged = null;
+}
+async function loadPins() {
+  const links = $('links');
+  for (const pin of links.querySelectorAll('[data-pin]')) pin.remove();
+  try {
+    const items = await rpc('item.list', {kind:'space'});
+    for (const pin of links.querySelectorAll('[data-pin]')) pin.remove();
+    for (const item of items.filter(item => item.status === 'pinned')) {
+      const control = iconButton(item.title, () => openSpace(item.id), el('span', '', item.data?.icon || '◈'));
+      control.dataset.pin = '';
+      links.insertBefore(control, $('create-space'));
+    }
+  } catch (error) { if (state.page === 'Library') notice($('content'), error); }
+}
+function refreshLive() {
+  return Promise.all([refreshPage(), refreshPanel(), loadPins()]);
+}
+function handleEvent(entry) {
+  const id = entry.id || entry.task_id;
+  switch (entry.event) {
+    case 'task':
+      state.tasks.set(entry.task.id, entry.task);
+      break;
+    case 'task_status': {
+      const task = {...state.tasks.get(id), ...entry};
+      state.tasks.set(id, task);
+      finishCallTurn(task);
+      break;
+    }
+    case 'task_event':
+      if (entry.kind === 'options') {
+        let data = entry.data;
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch { data = {}; }
+        }
+        if (Array.isArray(data?.choices)) state.options.set(id, data.choices);
+        break;
+      }
+      // Fall through for progress steps.
+    case 'tool':
+    case 'tool_done': {
+      const steps = state.steps.get(id) || [];
+      state.steps.set(id, [...steps.slice(-49), stepLabel(entry.kind || entry.event, entry.data || entry)]);
+      break;
+    }
+    case 'approval_requested': state.approvals.set(id, entry); break;
+    case 'approval_resolved': state.approvals.delete(id); break;
+    case 'os':
+      state.events.unshift({...entry, ts:Date.now()});
+      state.events.length = Math.min(state.events.length, 100);
+      return drawOsEvents();
+    case 'goal': return state.page === 'Goals' && refreshPage();
+    case 'profile': return loadProfile().then(() => {
+      if (state.panel === 'Identity') refreshPanel();
+    });
+    case 'job':
+      if (state.page === 'Settings' || state.page === 'Feed') refreshPage();
+      if (state.panel === 'Activity') refreshPanel();
+      return;
+    case 'item':
+      if (entry.kind === 'space') loadPins();
+      if (({Feed:'feed', Ideas:'idea', Library:kinds[state.library], Chat:'secret_request'})[state.page] === entry.kind) refreshPage();
+      return;
+    case 'chats':
+      if (state.chatDrawer?.isConnected && $('dialog').open) state.refreshChatDrawer();
+      return;
+    default: return;
+  }
+  if (state.page === 'Chat') loadChat();
+  if (['approval_requested','approval_resolved'].includes(entry.event) && state.panel === 'Approvals' ||
+      ['task','task_status'].includes(entry.event) && state.panel === 'Activity') refreshPanel();
+}
+function connect() {
+  if (!state.token) return;
+  const stream = new EventSource('/api/events?token=' + encodeURIComponent(state.token));
+  state.stream = stream;
+  stream.onopen = () => {
+    if (stream !== state.stream) return;
+    state.connected = true;
+    state.retry = 1000;
+    drawProfileHead();
+    refreshLive();
+    if (state.call?.id) {
+      const id = state.call.id;
+      rpc('task.get', {id}).then(receipt => finishCallTurn(receipt.task)).catch(error => {
+        if (state.call?.id === id) state.call.status.textContent = error.message;
+      });
+    }
+  };
+  stream.onmessage = message => {
+    try { handleEvent(JSON.parse(message.data)); }
+    catch (error) { notice($('content'), error); }
+  };
+  stream.onerror = () => {
+    if (stream !== state.stream || !state.token) return;
+    stream.close();
+    state.connected = false;
+    drawProfileHead();
+    rpc('status').catch(() => {});
+    setTimeout(connect, state.retry);
+    state.retry = Math.min(state.retry * 2, 30000);
+  };
+}
+function bind() {
+  for (const name of ['Chat','Search','Feed','Ideas','Goals','Library','Settings']) {
+    const control = iconButton(name, () => selectPage(name));
+    control.dataset.page = name;
+    if (name === 'Settings') {
+      control.id = 'settings';
+      $('settings').replaceWith(control);
+    } else $('links').append(control);
+  }
+  const create = iconButton('Create a space', () => addLibrary('space'));
+  create.id = 'create-space';
+  $('links').append(el('hr'), create);
+  $('avatar').onclick = () => setProfile(true);
+  $('close-profile').onclick = () => {
+    setProfile(false);
+    $('avatar').focus();
+  };
+  $('dialog').addEventListener('close', () => {
+    endCall();
+    if (state.previousFocus?.isConnected) state.previousFocus.focus();
+    state.previousFocus = null;
+  });
+  $('attach').onclick = () => $('files').click();
+  $('files').onchange = async () => {
+    const files = [...$('files').files];
+    $('files').value = '';
+    try {
+      if (state.page === 'Library') {
+        await upload(files, false);
+        await refreshPage();
+      } else await upload(files);
+    } catch (error) { notice(state.page === 'Library' ? $('content') : $('composer'), error); }
+  };
+  const message = $('message');
+  message.oninput = drawComposer;
+  message.onkeydown = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      $('composer').requestSubmit();
+    }
+  };
+  $('composer').onsubmit = event => {
+    event.preventDefault();
+    submitDraft().catch(error => notice($('composer'), error));
+  };
+  $('send').onclick = () => {
+    if (message.value.trim() || state.attachments.length) $('composer').requestSubmit();
+    else dictate();
+  };
+  function accept(event, files) {
+    if (!files?.length || state.page !== 'Chat') return;
+    event.preventDefault();
+    upload([...files]).catch(error => notice($('composer'), error));
+  }
+  $('composer').onpaste = event => accept(event, event.clipboardData?.files);
+  document.querySelector('main').ondragover = event => {
+    if (state.page === 'Chat' && event.dataTransfer.types.includes('Files')) event.preventDefault();
+  };
+  document.querySelector('main').ondrop = event => accept(event, event.dataTransfer?.files);
+}
 window.addEventListener('hashchange', () => {
-  // Reopening the launcher URL in this tab may only change its fragment.
   if (new URLSearchParams(location.hash.slice(1)).has('token')) location.reload();
 });
-
-if (token) {
+if (state.token) {
   $('app').hidden = false;
-  bindControls();
-  syncBroker();
-  statusTimer = setInterval(() => refreshStatus().catch(report), 15000);
+  bind();
+  drawComposer();
+  drawProfileHead();
+  loadProfile();
+  selectPage('Chat');
+  setProfile(state.profileOpen);
   connect();
-} else showAuth();
+} else $('auth').hidden = false;
 </script>
 </body>
 </html>

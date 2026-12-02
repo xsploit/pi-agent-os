@@ -1,0 +1,275 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+
+const port = Number(process.env.PORT || 47801);
+const token = 'ui-mock';
+const now = () => Math.floor(Date.now() / 1000);
+const id = () => randomUUID();
+const clients = new Set();
+const files = new Map();
+const secrets = new Set(['weather_demo']);
+const memory = {'Preferred units': 'Celsius', 'Workspace': 'Orchard workshop'};
+const profile = {name:'Orchard', avatar:'🍐', soul:'Keep updates short and ask before making changes.', feed_brief:'Suggest small improvements for the workshop.'};
+const chats = [{id:'main', title:'Main chat', archived:false, created:now(), updated:now()}];
+const goals = [
+  {id:'g1', text:'Keep the workshop station healthy', status:'active', note:'Checks every morning'},
+  {id:'g2', parent:'g1', text:'Check available disk space', status:'active', note:'Next check tomorrow'},
+  {id:'g3', text:'Inventory spare cables', status:'done', note:'Inventory saved'}
+];
+const jobs = [
+  {id:'feed', title:'Feed digest', schedule:'Daily at 9:00 AM', enabled:true, last_run:now()-3600, last_status:'done', summary:'Published two workshop notes.'},
+  {id:'health', title:'Station health check', schedule:'Every 2 hours', enabled:true, last_status:'ready'}
+];
+const rules = [{id:'rule1', tool:'system.status', decision:'allow', key:'read-only checks'}];
+const audit = [{ts:now(), caller:'mock', tool:'system.status', decision:'allow', ok:true, summary:'Station checks completed.'}];
+const items = [];
+function addItem(kind, title, body, data = {}, status = 'new', itemId = id()) {
+  const item = {id:itemId, created:now()-3600, updated:now(), kind, title, body, data, status};
+  items.push(item);
+  return item;
+}
+function putFile(name, mime, data, fileId = id()) {
+  const size = Buffer.from(data, 'base64').length;
+  if (size > 16 * 1024 * 1024) throw new Error('File exceeds 16 MB');
+  files.set(fileId, {name, mime, data});
+  addItem('file', name, '', {mime, size}, 'active', fileId);
+  return {id:fileId, name, mime, size};
+}
+const attachment = putFile('workshop-notes.txt', 'text/plain', Buffer.from('Check inventory on Friday.').toString('base64'), 'notes');
+addItem('feed', 'Workshop station is ready', 'The daily checks passed. There is plenty of disk space for the next inventory export.', {icon:'🌿', why:'The health check completed this morning.'});
+addItem('feed', 'A quieter weekly digest', 'Move low-priority reminders into one weekly note.', {icon:'🗂️', why:'Three reminders share the same schedule.'});
+addItem('idea', 'Organize the spare bins', 'Make a short checklist for labeling the storage shelves.', {icon:'📦', prompt:'Draft a shelf-label checklist.'});
+addItem('idea', 'Review the daily checklist', 'Look for redundant steps in the workshop routine.', {icon:'📝', prompt:'Find redundancies in the daily checklist.'});
+addItem('space', 'Workshop board', '<style>body{background:#222;color:white;font:16px system-ui;padding:16px}</style><h1>Workshop board</h1><button onclick="this.textContent=&quot;Checked&quot;">Mark inventory checked</button>', {icon:'🧰'}, 'pinned');
+addItem('skill', 'Summarize a checklist', 'Summarize the list by due date and flag missing owners.', {description:'Create a short checklist summary.', learned:true}, 'draft');
+addItem('journal', 'Workshop log', 'Inventory practice session completed.');
+addItem('secret_request', 'Weather connector setup', '', {name:'forecast_demo', reason:'A demo key is needed to show the forecast.', tools:['weather.read'], hosts:['example.invalid']}, 'new');
+const task = {
+  id:'welcome', chat_id:'main', source:'web', created:now()-240, updated:now()-220,
+  prompt:'Summarize my workshop notes.', status:'done', result:'The next inventory check is **Friday**. I can draft the checklist or help plan the reminder.',
+  reaction:'', attachments:[attachment], options:['Draft the checklist', 'Plan the reminder']
+};
+const waiting = {id:'waiting', chat_id:'main', source:'web', created:now()-60, updated:now()-50,
+  prompt:'Save a reminder for Friday.', status:'approval', attachments:[], options:[]};
+const tasks = [task, waiting,
+  {id:'previous', chat_id:'archive-demo', source:'job', created:now()-86400, status:'done', prompt:'Station health check', result:'All checks passed.'},
+  {id:'older', chat_id:'archive-demo', source:'job', created:now()-259200, status:'done', prompt:'Check disk space', result:'Disk space is available.'}];
+const logs = new Map([['waiting',[{ts:now()-50, kind:'tool_call', data:JSON.stringify({tool:'file.write'})}]]]);
+const approval = {id:'a1', task_id:waiting.id, created:now()-50, status:'pending', tool:'reminder.save',
+  risk:'write', reason:'Save a Friday inventory reminder to the workshop calendar.',
+  args:JSON.stringify({calendar:'Workshop', title:'Check inventory', day:'Friday'}, null, 2),
+  review:'The reminder matches the date in the attached notes.', requirement:'mock-frozen-payload',
+  choices:[{id:'allow_once',label:'Allow once'}, {id:'allow_task',label:'Allow for this task'}, {id:'deny',label:"Don't allow"}]};
+const approvals = [approval, {...approval,id:'a0', task_id:task.id, status:'approved', created:now()-3600}];
+function emit(event, fields = {}, only) {
+  const message = 'data: ' + JSON.stringify({event, ...fields}) + '\n\n';
+  for (const client of only ? [only] : clients) client.write(message);
+}
+function find(rows, key) {
+  const item = rows.find(row => row.id === key);
+  if (!item) throw new Error('Entry not found');
+  return item;
+}
+function update(target, payload, keys) {
+  for (const key of keys) if (Object.hasOwn(payload, key)) target[key] = payload[key];
+  return target;
+}
+function changedItem(item) {
+  item.updated = now();
+  emit('item', {id:item.id, kind:item.kind});
+  return item;
+}
+function taskStatus(task, status, result) {
+  Object.assign(task, {status, result, updated:now()});
+  emit('task_status', {id:task.id, status, result});
+}
+function submit(params) {
+  find(chats, params.chat || 'main').updated = now();
+  const task = {id:id(), chat_id:params.chat || 'main', prompt:params.prompt, created:now(), updated:now(),
+    source:'web', status:'running', attachments:(params.attachments || []).map(fileId => {
+      const file = find(items, fileId);
+      return {id:file.id, name:file.title, ...file.data};
+    }), options:[], reaction:''};
+  tasks.push(task);
+  emit('task', {task});
+  const step = {tool:'file.read'};
+  logs.set(task.id,[{ts:now(), kind:'tool_call', data:JSON.stringify(step)}]);
+  emit('task_event', {id:task.id, kind:'tool_call', data:step});
+  emit('tool', {task_id:task.id, tool:step.tool, args:{}, decision:'allow', risk:'read'});
+  setTimeout(() => {
+    if (task.status !== 'running') return;
+    emit('tool_done', {task_id:task.id, tool:step.tool, ok:true, preview:'Done'});
+    task.options = ['Save this as an idea', 'Show a shorter version'];
+    emit('task_event', {id:task.id, kind:'options', data:{choices:task.options}});
+    taskStatus(task, 'done', 'Here is a mock reply to your request. The workshop notes are ready to review.');
+  }, 250);
+  return task;
+}
+function rpc(method, p) {
+  switch (method) {
+    case 'connector.list': return [{id:'demo', title:'Demo service', help:'Create a token in the demo console.', secret:'DEMO_TOKEN', hosts:['example.invalid'], connected:true,
+      methods:[{name:'read_notes', params:'limit', writes:false, permission:'allow'}, {name:'send_note', params:'text', writes:true, permission:'ask'}]}];
+    case 'connector.set': return {ok:true};
+    case 'status': return {version:'Mock 1.0', autonomy:'Ask before changes', connectors:['Workshop calendar'],
+      providers:['Demo provider'], roles:{operator:{provider:'Demo provider',model:'Orchard Small'}}};
+    case 'chat.list': return chats;
+    case 'chat.create': {
+      const chat = {id:id(), title:p.title, archived:false, created:now(), updated:now()};
+      chats.push(chat);
+      emit('chats');
+      return chat;
+    }
+    case 'chat.update': {
+      if (p.id === 'main' && p.archived) throw new Error('Main chat cannot be archived');
+      const chat = update(find(chats,p.id), p, ['title','archived']);
+      chat.updated = now();
+      emit('chats');
+      return chat;
+    }
+    case 'chat.delete':
+      if (p.id === 'main') throw new Error('Main chat cannot be deleted');
+      chats.splice(chats.indexOf(find(chats,p.id)),1);
+      emit('chats');
+      return true;
+    case 'chat.messages':
+      return tasks.filter(task => task.chat_id === p.chat && (!p.before || task.created < p.before)).slice(-(p.limit || 60));
+    case 'task.submit': return submit(p);
+    case 'task.list': return [...tasks].sort((a,b) => b.created-a.created).slice(0,p.limit || 60);
+    case 'task.get': return {task:find(tasks,p.id), log:logs.get(p.id) || []};
+    case 'task.cancel': taskStatus(find(tasks,p.id),'cancelled'); return true;
+    case 'task.react': return update(find(tasks,p.id),p,['reaction']);
+    case 'search': {
+      const q = String(p.query || '').toLowerCase();
+      const matches = value => String(value || '').toLowerCase().includes(q);
+      return {messages:tasks.filter(row => chats.some(chat => chat.id === row.chat_id) &&
+          [row.prompt,row.result].some(matches)),
+        items:items.filter(item => [item.title, ...(['space','skill'].includes(item.kind) ? [] : [item.body])].some(matches))
+          .map(item => ['space','skill'].includes(item.kind) ? {...item,body:undefined} : item),
+        memory:Object.entries(memory).filter(([key,value]) => matches(key) || matches(value)).map(([key,value]) => ({key,value}))};
+    }
+    case 'item.list':
+      return items.filter(item => item.kind === p.kind).reverse().slice(0,p.limit || items.length)
+        .map(item => ['space','skill'].includes(item.kind) ? {...item,body:undefined} : item);
+    case 'item.get': return find(items,p.id);
+    case 'item.add': return changedItem(addItem(p.kind,p.title,p.body,p.data,
+      p.kind === 'skill' ? 'draft' : p.kind === 'space' ? 'active' : 'new'));
+    case 'item.set': return changedItem(update(find(items,p.id),p,['title','body','data','status']));
+    case 'item.delete': {
+      const item = find(items,p.id);
+      items.splice(items.indexOf(item),1);
+      files.delete(p.id);
+      emit('item',{id:p.id,kind:item.kind});
+      return true;
+    }
+    case 'file.put': {
+      const file = putFile(p.name,p.mime,p.data);
+      emit('item',{id:file.id,kind:'file'});
+      return file;
+    }
+    case 'file.get':
+      if (!files.has(p.id)) throw new Error('File not found');
+      return files.get(p.id);
+    case 'profile.get': return profile;
+    case 'profile.set': update(profile,p,['name','avatar','soul','feed_brief']); emit('profile'); return profile;
+    case 'job.list': return jobs;
+    case 'job.set': update(find(jobs,p.id),p,['enabled']); emit('job',{id:p.id}); return jobs;
+    case 'job.run': {
+      const job = find(jobs,p.id);
+      Object.assign(job,{last_run:now(),last_status:'done',summary:'Mock job finished.'});
+      if (job.id === 'feed') changedItem(addItem('feed','Fresh workshop digest',
+        profile.feed_brief,{icon:'🌱',why:'You generated a feed update.'}));
+      emit('job',{id:p.id});
+      return jobs;
+    }
+    case 'approval.list': return approvals.filter(entry => entry.status === 'pending');
+    case 'approval.history': return approvals.filter(entry => entry.status !== 'pending').sort((a,b) => b.created-a.created).slice(0,p.limit || 50);
+    case 'approval.decide': {
+      const entry = find(approvals,p.id);
+      if (entry.status !== 'pending' || p.requirement !== entry.requirement || !entry.choices.some(choice => choice.id === p.choice)) {
+        throw new Error('Approval no longer matches the frozen request');
+      }
+      entry.status = p.choice === 'deny' ? 'denied' : 'approved';
+      emit('approval_resolved',{id:entry.id,status:entry.status});
+      taskStatus(find(tasks,entry.task_id), p.choice === 'deny' ? 'blocked' : 'done',
+        p.choice === 'deny' ? 'The reminder was not saved.' : 'The reminder is saved.');
+      return entry;
+    }
+    case 'secret.set':
+      if (!p.name || !p.value) throw new Error('Name and value required');
+      secrets.add(p.name);
+      if (p.request) changedItem(update(find(items,p.request),{status:'done'},['status']));
+      return true;
+    case 'secret.delete': return secrets.delete(p.name);
+    case 'secrets.catalog': return [...secrets].map(name => ({placeholder:'{{secret:' + name + '}}', tools:['weather.read'], hosts:['example.invalid']}));
+    case 'goal.list': return goals;
+    case 'goal.add': {
+      const goal = {...p,id:id(),status:'active'};
+      goals.push(goal);
+      emit('goal',{id:goal.id});
+      return goal;
+    }
+    case 'goal.set':
+    case 'goal.update': {
+      const goal = update(find(goals,p.id),p,method === 'goal.set' ? ['status'] : ['text']);
+      emit('goal',{id:p.id});
+      return goal;
+    }
+    case 'goal.delete':
+      find(goals,p.id);
+      for (let index = goals.length - 1; index >= 0; index--) {
+        if (goals[index].id === p.id || goals[index].parent === p.id) goals.splice(index,1);
+      }
+      emit('goal',{id:p.id});
+      return true;
+    case 'memory.all': return memory;
+    case 'memory.set': Object.defineProperty(memory,p.key,{value:p.value,writable:true,enumerable:true,configurable:true}); return true;
+    case 'memory.delete': return delete memory[p.key];
+    case 'rules.list': return rules;
+    case 'rules.delete': rules.splice(rules.indexOf(find(rules,p.id)),1); return true;
+    case 'audit.tail': return audit.slice(0,p.limit || 50);
+    case 'tools.list': return [];
+    default: throw new Error('unknown method: ' + method);
+  }
+}
+function send(response, status, type, body) {
+  response.writeHead(status, {'Content-Type':type,'Cache-Control':'no-store'});
+  response.end(body);
+}
+const server = createServer(async (request,response) => {
+  const url = new URL(request.url, 'http://localhost');
+  const json = (status,payload) => send(response,status,'application/json',JSON.stringify(payload));
+  try {
+    if (url.pathname === '/') {
+      return send(response,200,'text/html; charset=utf-8',await readFile(new URL('../../agentd/web/index.html',import.meta.url)));
+    }
+    if (url.pathname === '/screen/vnc.html') {
+      return send(response,200,'text/html; charset=utf-8',
+        '<style>body{display:grid;place-items:center;height:90vh;margin:0;background:#262628;color:#eee;font:16px system-ui}</style><p>Workshop station · ' +
+        (url.searchParams.get('input') === '1' ? 'Input enabled' : 'View only') + '</p>');
+    }
+    if (url.pathname === '/api/events') {
+      if (url.searchParams.get('token') !== token) return json(401,{error:'Unauthorized'});
+      response.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive'});
+      response.write(': connected\n\n');
+      clients.add(response);
+      emit('os',{kind:'mock',text:'Workshop station connected.'},response);
+      if (approval.status === 'pending') emit('approval_requested',approval,response);
+      const heartbeat = setInterval(() => response.write(': heartbeat\n\n'),15000);
+      response.on('close',() => { clearInterval(heartbeat); clients.delete(response); });
+      return;
+    }
+    if (url.pathname !== '/api/rpc' || request.method !== 'POST') return json(404,{error:'Not found'});
+    if (request.headers.authorization !== 'Bearer ' + token) return json(401,{error:'Unauthorized'});
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 24 * 1024 * 1024) return json(413,{error:'Request too large'});
+      chunks.push(chunk);
+    }
+    const {method,params = {}} = JSON.parse(Buffer.concat(chunks));
+    json(200,{result:rpc(method,params)});
+  } catch (error) { json(200,{error:error.message}); }
+});
+server.listen(port,'127.0.0.1',() => console.log('Mock UI at http://127.0.0.1:' + port + '/#token=' + token));

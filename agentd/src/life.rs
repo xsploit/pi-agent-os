@@ -81,7 +81,7 @@ fn job(id: &str) -> anyhow::Result<&'static Job> { JOBS.iter().find(|j| j.id == 
 impl Broker {
     fn files_dir(&self) -> std::path::PathBuf { self.state_dir.join("files") }
 
-    fn setting(&self, key: &str) -> String {
+    pub fn setting(&self, key: &str) -> String {
         self.store.one("SELECT value FROM settings WHERE key=?", params![key]).map(|r| s(&r, "value").to_string()).unwrap_or_default()
     }
     fn set_setting(&self, key: &str, value: &str) {
@@ -301,6 +301,15 @@ impl Broker {
                 ok
             }
             "secret.delete" => { need_human()?; self.policy.sentinel.remove(s(p, "name"))?; ok }
+
+            // ---- connectors (a token is saved with secret.set, tool "connector")
+            "connector.list" => crate::connectors::list(&|k| self.setting(k), &|n| self.policy.sentinel.has(n)),
+            "connector.set" => {
+                need_human()?;
+                let key = crate::connectors::override_key(id, s(p, "method"), s(p, "permission"))?;
+                self.set_setting(&key, s(p, "permission"));
+                ok
+            }
 
             // ---- history, goals
             "approval.history" => {

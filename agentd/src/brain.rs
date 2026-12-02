@@ -73,6 +73,7 @@ fn life_tools() -> Vec<Value> {
           obj(json!({"action": {"type": "string", "enum": ["list", "read", "save"]}, "id": st, "name": st, "description": st, "body": st}), &["action"])),
         f("library", "The human's files. 'fetch' copies a file to ~/library and returns the path; 'save' adds a file from your home so the human can download it.",
           obj(json!({"action": {"type": "string", "enum": ["list", "fetch", "save"]}, "id": st, "path": st}), &["action"])),
+        f("connectors", "List connected services with their methods, params and permissions. Connect one by asking the human to open Settings > Connectors.", obj(json!({}), &[])),
         f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
         f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
           obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
@@ -391,6 +392,7 @@ impl Run {
                 }
                 _ => c.call("item.list", json!({"kind": "file"})).await?.to_string(),
             },
+            "connectors" => c.call("connector.list", json!({})).await?.to_string(),
             "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
             "request_secret" => {
                 c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "tools": a["tools"], "hosts": a["hosts"]}})).await?;

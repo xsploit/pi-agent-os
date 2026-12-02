@@ -1,0 +1,93 @@
+"""UI behaviour test + screenshots against tests/ui/mock.mjs.
+
+    PORT=47803 node tests/ui/mock.mjs &  python tests/ui/verify.py <screenshot dir>
+"""
+import sys
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+out = Path(sys.argv[1])
+out.mkdir(parents=True, exist_ok=True)
+errors = []
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel='msedge', headless=True)
+    for width, height in [(390,844),(1440,900)]:
+        page = browser.new_page(viewport={'width':width,'height':height},accept_downloads=True)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.goto('http://127.0.0.1:47803/#token=ui-mock')
+        page.locator('.approval').first.wait_for()
+        page.get_by_role('button',name='Draft the checklist',exact=True).wait_for()
+        page.get_by_role('button',name='↧ workshop-notes.txt',exact=True).wait_for()
+        page.locator('#page').evaluate('(node) => node.scrollTop = 0')
+        page.screenshot(path=out / f'{width}-Chat.png')
+        if width == 390:
+            page.locator('.approval').first.evaluate('(node) => node.scrollIntoView({block:"center"})')
+            page.screenshot(path=out / f'{width}-Chat-approval.png')
+            page.get_by_role('button',name='Open profile').click()
+        for tab, title in [('Activity','2 scheduled tasks'),('Approvals','Approvals history'),('Identity','MEMORY'),('Screen','Live agent screen')]:
+            page.get_by_role('button',name=tab,exact=True).click()
+            page.get_by_text(title,exact=True).wait_for()
+            if tab == 'Screen':
+                page.frame_locator('#agent-screen').get_by_text('Workshop station · View only').wait_for()
+            page.screenshot(path=out / f'{width}-Panel-{tab}.png')
+        page.get_by_role('button',name='Close profile').click()
+        for name, title in [('Feed','Workshop station is ready'),('Ideas','Organize the spare bins'),('Goals','Tracking'),('Library','Workshop board'),('Settings','weather_demo')]:
+            page.get_by_role('button',name=name,exact=True).click()
+            page.get_by_text(title,exact=False).first.wait_for()
+            page.screenshot(path=out / f'{width}-{name}.png')
+        if width == 390:
+            page.close()
+            continue
+        page.get_by_role('button',name='Library',exact=True).click()
+        page.get_by_role('button',name='Workshop board',exact=True).click()
+        space = page.frame_locator('iframe[title="Workshop board"]')
+        space.get_by_role('button',name='Mark inventory checked').click()
+        space.get_by_role('button',name='Checked',exact=True).wait_for()
+        page.get_by_role('button',name='Close',exact=True).click()
+        page.get_by_role('button',name='Chat',exact=True).click()
+        page.get_by_role('button',name='Draft the checklist',exact=True).click()
+        page.get_by_text('Here is a mock reply',exact=False).first.wait_for()
+        with page.expect_download() as download:
+            page.get_by_role('button',name='↧ workshop-notes.txt',exact=True).click()
+        assert download.value.suggested_filename == 'workshop-notes.txt'
+        page.locator('#files').set_input_files({'name':'demo.txt','mimeType':'text/plain','buffer':b'hello'})
+        page.get_by_role('button',name='Remove demo.txt',exact=True).wait_for()
+        page.get_by_role('textbox',name='Message',exact=True).fill('Read the attached demo.')
+        page.get_by_role('button',name='Send',exact=True).click()
+        page.get_by_text('Read the attached demo.',exact=True).wait_for()
+        page.get_by_role('button',name='☰ Chats',exact=True).click()
+        page.get_by_role('button',name='New side chat',exact=True).click()
+        page.get_by_role('textbox',name='Title',exact=True).fill('Garden notes')
+        page.get_by_role('button',name='Save',exact=True).click()
+        page.get_by_text('Start a side chat',exact=True).wait_for()
+        page.get_by_role('button',name='☰ Chats',exact=True).click()
+        page.get_by_role('button',name='Main chat',exact=True).click()
+        page.get_by_text('Exact frozen payload',exact=True).first.click()
+        page.get_by_text('"day": "Friday"',exact=False).wait_for()
+        assert not page.get_by_role('button',name='Always allow',exact=True).count()
+        page.get_by_role('button',name='Allow once',exact=True).click()
+        page.get_by_text('The reminder is saved.',exact=True).wait_for()
+        page.get_by_label('forecast_demo',exact=True).fill('invented-value')
+        page.get_by_role('button',name='Save secret',exact=True).click()
+        page.get_by_label('forecast_demo',exact=True).wait_for(state='detached')
+        page.get_by_role('button',name='Settings',exact=True).click()
+        page.get_by_role('heading',name='forecast_demo',exact=True).wait_for()
+        assert not page.get_by_text('invented-value',exact=True).count()
+        page.get_by_role('heading',name='Demo service').wait_for()
+        page.locator('article.card',has_text='Demo service').get_by_text('Permissions').click()
+        assert page.get_by_label('send note').input_value() == 'ask'
+        page.get_by_role('button',name='Replace token',exact=True).click()
+        page.get_by_label('Token',exact=True).fill('invented-token')
+        page.get_by_role('button',name='Save',exact=True).click()
+        page.get_by_role('dialog').wait_for(state='hidden')
+        page.get_by_role('button',name='Search',exact=True).click()
+        page.get_by_role('searchbox').fill('workshop')
+        page.locator('#content').get_by_role('button',name='Search',exact=True).click()
+        page.get_by_role('heading', name='Messages',exact=True).wait_for()
+        page.close()
+    browser.close()
+print(out)
+print('Console errors:', errors)
+assert not errors
+
+
