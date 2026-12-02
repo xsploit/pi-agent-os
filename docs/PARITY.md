@@ -20,11 +20,11 @@ We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot
 |---|---|
 | `chat.list` | → `[{id,title,archived,created,updated}]`; `main` always exists and is first |
 | `chat.create` `{title}` / `chat.update` `{id,title?,archived?}` / `chat.delete` `{id}` | `main` cannot be archived or deleted |
-| `chat.messages` | `{chat,before?,limit?}` → newest-last `[{id,created,updated,source,prompt,status,result,reaction,attachments:[{id,name,mime,size}],options:[text]}]`; one row = one user turn plus its reply; `source` other than `human`/`cli`/`web` means the agent spoke first (hide `prompt`): `goal`, `trigger`, `hook`, `handoff` (a background agent's report) |
+| `chat.messages` | `{chat,before?,limit?}` → newest-last `[{id,created,updated,source,prompt,status,result,reaction,attachments:[{id,name,mime,size}],options:[text]}]`; one row = one user turn plus its reply; `source` other than `human`/`cli`/`web` means the agent spoke first (hide `prompt`): `goal`, `trigger`, `hook`, `handoff` (a background agent's report), `mail` (inbox watch), `digest` (held messages, delivered together) |
 | `task.submit` | adds `chat` (default `main`) and `attachments:[fileId]` |
 | `task.react` | `{id,reaction}` (`""` clears) |
 | `search` | `{query}` → `{messages:[{id,chat_id,created,prompt,result}],items:[item],memory:[{key,value}]}` |
-| `item.list` `{kind,limit?}` | kinds `feed`,`idea`,`space`,`skill`,`journal`,`file`,`secret_request` → `[{id,created,updated,kind,title,body,data,status}]` (`data` is an object; for `space` and `skill`, `body` is omitted) |
+| `item.list` `{kind,limit?}` | kinds `feed`,`idea`,`space`,`skill`,`journal`,`file`,`secret_request` → `[{id,created,updated,kind,title,body,data,status}]` (`data` is an object; for `space` and `skill`, `body` is omitted). Also `text_draft`, `person`, `day`, `briefing`: see INTERFACES.md |
 | `item.get` `{id}` / `item.set` `{id,title?,body?,status?,data?}` / `item.delete` `{id}` / `item.add` `{kind,title,body,data?}` | statuses: feed `new\|liked`, idea `new\|done\|dismissed`, space `active\|pinned`, skill `draft\|enabled\|disabled` (agent-written skills start as `draft`; only a human can enable), secret_request `new\|done\|dismissed` |
 | `item.data` fields | feed `{icon,why,url}`, idea `{icon,prompt}`, space `{icon}`, skill `{description,learned}`, file `{mime,size}`, secret_request `{name,reason,tools,hosts}` |
 | `file.put` `{name,mime,data(base64)}` / `file.get` `{id}` → `{name,mime,data}` | max 16 MB; delete with `item.delete` |
@@ -36,7 +36,7 @@ We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot
 | `goal.add` adds `parent` | `goal.update` `{id,text}`, `goal.delete` `{id}` (also its subgoals). Rows gain `parent`, `note` |
 | `GET /screen/vnc.html#...` | live screen, see `updateScreen` in the current UI |
 
-New SSE events: `chats` `{}`, `item` `{id,kind}`, `profile` `{}`, `job` `{id}`, and `task_event` kind `options` `{choices:[text]}`.
+New SSE events: `prefs` `{}`, `chats` `{}`, `item` `{id,kind}`, `profile` `{}`, `job` `{id}`, and `task_event` kind `options` `{choices:[text]}`.
 
 Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts" srcdoc=...>`, never with `allow-same-origin`. Everything else from the API is untrusted text: `textContent`, or the existing safe markdown renderer.
 
@@ -60,9 +60,13 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 | Agent's own mailbox | missing: needs a mail domain/provider |
 | External side chats (agent talks to other people) with discretion rules | missing |
 | Wallet / checkout, one-time login codes, login agent | missing; payments stay blocked |
-| People and group memory pages, goal briefings, dated daily logs | missing (journal only) |
+| Inbox watch | built: cheap polling, one read-only turn with only the mail tool, back-off; unit/e2e tested, no real mailbox or model |
+| Quiet hours and daily message limit, held messages delivered together | built, unit/e2e tested; no settings screen yet |
+| Calendar (Google, Microsoft) | built on the Gmail and Outlook sign-ins, no invitations; tested against a fake service, no real account. Older sign-ins must reconnect |
+| People pages, dated daily logs, goal briefings | built; output validation tested, never run against a real model; no screens yet. Group pages missing |
 | Documents, PDFs, decks, spreadsheets builders | missing as dedicated tools (shell + library only) |
 | Generated avatar | emoji or image only |
 | Background sub-agents with a handoff turn | built (broker and brain; unit and e2e tests on a fake model, never run against a real model); marked in the Activity panel |
-| Pre-approval tokens, deferred tool loading | missing |
+| Pre-approval of one exact later action | built, unit/e2e tested |
+| Deferred tool loading | missing |
 | Chrome extension / phone app | missing (web UI works at phone width) |

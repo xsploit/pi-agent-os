@@ -88,6 +88,7 @@ Auth: `Authorization: Bearer <web.token>` (SSE also accepts `?token=`). The UI g
 - `tool` `{task_id, tool, args, decision, risk}`; `tool_done` `{task_id, tool, ok, preview}`
 - `approval_requested` `{id, requirement, task_id, tool, args, reason, risk, review, choices:[{id,label}]}`; `approval_resolved` `{id, status}`
 - `os` `{kind, text}`; `goal` `{id}`
+- `task_status` also has `held` (true = finished, but its message waits, see below); `approval_requested` also has `pre`; `prefs` `{}`
 
 ## Background agents
 
@@ -98,6 +99,17 @@ Auth: `Authorization: Bearer <web.token>` (SSE also accepts `?token=`). The UI g
 - Cancelling a parent cancels its unfinished children and no handoff follows. Cancelling one child leaves it out of the report of its siblings.
 - Limits: 6 unfinished children per chat; 2 agent-created tasks run at once, apart from the 3 slots for everything else. Background agents and handoff turns cannot start background agents; background agents may use blocking specialists.
 - Brain-only methods: `task.submit {prompt, role, parent}`, `task.claim {wait_s, background?}` (`true` agent-created tasks only, `false` all others, omitted either), `agents {task_id, action: list|cancel, id}` (children in the calling task's chat; a read-only turn may cancel only its own).
+
+## Speaking first, inbox watch, people, briefings, pre-approvals
+
+- `prefs.get` (agent too) `{quiet_from, quiet_to, daily_limit, notes, quiet_now, held}`; `prefs.set {quiet_from?, quiet_to?, daily_limit?, notes?}` (human only). Times are local `HH:MM`, `""` = no quiet hours; `daily_limit` 0 to 50. Defaults: 22:00 to 08:00, 3 a day.
+- What counts: messages of `goal`, `trigger`, `hook` and `mail` turns, and `handoff` turns of work that began that way. Answers to the human and reports on work they asked for are never held. `tasks.delivery`: `''` not subject to limits, `shown`, `urgent`, `held`, else the id of the digest that delivered it.
+- In quiet hours everything is held, urgent or not, and the `notify` tool is refused for these turns. Outside them, a result starting with `URGENT:` skips the daily limit, at most 5 a day. Held messages arrive as ONE turn with `source` `digest` when quiet hours end (08:00 when there are none); it counts as a message of that day but is itself never held back. One database transaction, so nothing is lost or repeated.
+- Job `mail` (every 5 minutes): lists unread mail of accounts that work and whose `list` is `allow`; the first look only records. New mail goes fenced to one task: `source` `mail`, `role` `watcher`, `proactive=1, allow_actions=0`, tainted from the start, and the brain gives it the `connector` tool only. Errors back off per account from 10 minutes to 6 hours, without telling the human; a failed turn's mails are tried again on the same scale. State: setting `mail_watch`.
+- Calendar methods on `gmail` and `outlook` accounts (connector tool, main calendar): `calendar_list {from,to}` -> `{events:[{id,title,start,end,all_day,location,notes,attendees}], more}`, `calendar_add {title,start,end,location,notes}`, `calendar_update {id,...}`, `calendar_delete {id}`. Reads `allow`, changes `ask`. Times without an offset are local; all-day events use dates and end on the first day after. Attendees cannot be given, and events that have any cannot be changed. `account.list` methods gain `reconnect` (true = this sign-in lacks the calendar scope; the call is refused with that advice before any approval is asked).
+- Items: `person` (title = name, `body` markdown, `data.relation`; `item.list` omits `body`; the human may add, edit, delete), `day` (title = `YYYY-MM-DD`, one per day) and `briefing` (`data.goal`; deleted with its goal). `day` and `briefing` come only from jobs. The agent cannot write any of them; its `people` tool lists and reads. Memory upkeep writes `person` and `day` from the human's own messages; replaced text stays in `memory.history` under `person:NAME` / `day:DATE`. A deleted person is not brought back by upkeep (setting `people_deleted`).
+- Job `briefings` (daily): one model call without tools per active goal that reported something since its last briefing.
+- `preapprove {task_id, name, args}` (brain only; agent tool `preapprove {tool, args}`): shows the normal frozen card for an action that would need an approval. The row and the SSE event have `pre`, and `choices` holds only `allow_once` and `deny` (any other "allow" is taken as `allow_once`). It covers one run of exactly that payload by that task, for the reason shown, until the task ends, 24 hours pass or the broker restarts; used ones are audited as `ask:preapproved`. Every policy check still runs at execution. Not for clicks, keys, windows or process ids, which depend on the moment.
 
 ## AT-SPI helper `/usr/lib/piagent/a11y.py`
 

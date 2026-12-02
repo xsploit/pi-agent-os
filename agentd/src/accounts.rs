@@ -5,7 +5,7 @@
 //! redirect page does not load; the human pastes its address instead.
 //! Tokens live in a root-only file, are sent only to the account's own host,
 //! never follow redirects and are scrubbed from every result.
-//! Every method starts as `ask` (reading mail: `allow`). A remote tool that
+//! Every method starts as `ask` (reading mail and the calendar: `allow`). A remote tool that
 //! changes after the human saw it is blocked until they review it again.
 use crate::policy::Risk;
 use crate::remote_mcp::{hex, NeedsAuth, Session};
@@ -143,8 +143,13 @@ impl Accounts {
             return a["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "schema": t["schema"],
                 "writes": t["read_only"] != true, "changed": t["changed"] == true, "permission": perm(s(t, "name"), "ask")})).collect();
         }
-        email_api::METHODS.iter().map(|(n, d, p, w)| json!({"name": n, "description": d, "params": p, "writes": w, "changed": false,
-            "permission": perm(n, if *w { "ask" } else { "allow" })})).collect()
+        let calendar = if s(a, "kind") == "imap" { &[] } else { email_api::CALENDAR };
+        email_api::METHODS.iter().chain(calendar).map(|(n, d, p, w)| json!({"name": n, "description": d, "params": p, "writes": w, "changed": false,
+            "reconnect": !Self::granted(a, n), "permission": perm(n, if *w { "ask" } else { "allow" })})).collect()
+    }
+    /// False for calendar methods of a sign-in without the calendar scope.
+    fn granted(a: &Value, method: &str) -> bool {
+        !method.starts_with("calendar_") || email_api::has_calendar(s(a, "kind"), a["granted"].as_str().unwrap_or(s(a, "scope")))
     }
 
     /// No credentials in here: safe for the agent and the UI.
@@ -164,6 +169,7 @@ impl Accounts {
     /// Risk for the policy engine; Err = not allowed at all.
     pub fn risk(&self, args: &Value) -> anyhow::Result<Risk> {
         let (_, m) = self.method(args)?;
+        if m["reconnect"] == true { bail!(email_api::NO_CALENDAR); }
         if m["changed"] == true { bail!("this tool changed since the human reviewed it; they must review it in Settings > Accounts first"); }
         Ok(match (s(&m, "permission"), m["writes"] == true) {
             ("allow", false) => Risk::Read,
@@ -190,9 +196,22 @@ impl Accounts {
     }
     pub fn has_chatgpt(&self) -> bool { self.all.lock().unwrap().values().any(|a| a["kind"] == "chatgpt") }
 
+    /// Working mailboxes whose owner lets the agent list mail: (id, address).
+    pub fn mailboxes(&self) -> Vec<(String, String)> {
+        self.all.lock().unwrap().iter().filter(|(_, a)| ["gmail", "outlook", "imap"].contains(&s(a, "kind")) && a["status"] == "connected" && a["permissions"]["list"].as_str().unwrap_or("allow") == "allow")
+            .map(|(id, a)| (id.clone(), s(a, "who").to_string())).collect()
+    }
+
+    /// Newest unread messages. `known` ids come back without details; IMAP ignores `since`.
+    pub async fn unread(&self, id: &str, since: f64, known: &[Value]) -> anyhow::Result<Vec<Value>> {
+        let r: Value = serde_json::from_str(&self.call(&json!({"service": id, "method": "list", "params": {"unread": true, "limit": 50, "since": since as i64, "known": known}})).await?)?;
+        r["messages"].as_array().or(r.as_array()).cloned().context("unexpected answer from the mail service")
+    }
+
     // ------------------------------------------------------------ calls
     pub async fn call(&self, args: &Value) -> anyhow::Result<String> {
         let (a, m) = self.method(args)?;
+        if m["reconnect"] == true { bail!(email_api::NO_CALENDAR); }
         let (id, name, p) = (s(args, "service"), s(&m, "name"), &args["params"]);
         let out = if s(&a, "kind") == "imap" {
             mail::call(&imap_account(&a)?, name, p).await.map(|v| email_api::hide_codes(&v.to_string()))
@@ -495,6 +514,7 @@ fn id_token(token: &str, jwks: &Value, aud: &str, nonce: &str, t: f64) -> anyhow
 
 /// The agent's next step differs per kind of failure, so name it first.
 fn advice(e: &str, auth: bool) -> &'static str {
+    if e.contains(email_api::NO_CALENDAR) { return "NO CALENDAR ACCESS (tell the human; do not retry)"; }
     if auth || e.contains("must reconnect") { return "SIGN-IN EXPIRED (tell the human to reconnect in Settings > Accounts; do not retry)"; }
     if e.contains("UNKNOWN") { return "OUTCOME UNKNOWN (check before repeating)"; }
     if e.contains("429") || e.contains("limiting requests") { return "RATE LIMITED (stop this attempt; do not retry or work around it)"; }
@@ -506,6 +526,8 @@ fn advice(e: &str, auth: bool) -> &'static str {
 fn store_tokens(a: &mut Value, t: &Value) {
     a["access"] = t["access_token"].clone();
     if t["refresh_token"].is_string() { a["refresh"] = t["refresh_token"].clone(); }
+    // people can untick scopes while signing in
+    if t["scope"].is_string() { a["granted"] = t["scope"].clone(); }
     a["expires"] = json!(t["expires_in"].as_f64().map(|x| now() + x).unwrap_or(0.0));
     a["status"] = json!("connected");
 }
@@ -665,6 +687,32 @@ mod tests {
         let e = a.call(&json!({"service": id, "method": "read", "params": {}})).await.unwrap_err();
         assert!(e.to_string().starts_with("OUTCOME UNKNOWN"), "{e:#}");
         assert_eq!(f.lock().unwrap().calls, 1);
+    }
+
+    #[tokio::test] async fn calendar_needs_a_sign_in_with_its_scope() {
+        let a = accounts();
+        let p = Accounts::presets();
+        let scope = |k: &str| p.as_array().unwrap().iter().find(|x| x["id"] == k).unwrap()["scope"].clone();
+        let mut old = json!({"kind": "gmail", "title": "Gmail", "who": "a@x.io", "status": "connected", "access": "token-123", "scope": "https://www.googleapis.com/auth/gmail.modify"});
+        a.change(|m| { m.insert("old".into(), old.clone()); m.insert("imap".into(), json!({"kind": "imap", "who": "b@x.io", "status": "connected"}));
+            old["scope"] = scope("gmail"); m.insert("new".into(), old.clone());
+            store_tokens(&mut old, &json!({"access_token": "t", "scope": "https://www.googleapis.com/auth/gmail.modify"})); m.insert("unticked".into(), old.clone());
+            m.insert("ms".into(), json!({"kind": "outlook", "status": "reconnect", "scope": scope("outlook")})); Ok(()) }).unwrap();
+        let args = |id: &str, m: &str| json!({"service": id, "method": m, "params": {}});
+        for id in ["old", "unticked"] {
+            assert!(a.risk(&args(id, "calendar_add")).unwrap_err().to_string().contains("reconnect"), "{id}: before the human is asked");
+            assert!(a.call(&args(id, "calendar_list")).await.unwrap_err().to_string().contains("reconnect"));
+            assert_eq!(a.risk(&args(id, "list")).unwrap(), Risk::Read); // mail keeps working
+        }
+        for id in ["new", "ms"] {
+            assert_eq!(a.risk(&args(id, "calendar_list")).unwrap(), Risk::Read);
+            for m in ["calendar_add", "calendar_update", "calendar_delete"] { assert_eq!(a.risk(&args(id, m)).unwrap(), Risk::Danger, "{m}"); }
+        }
+        assert!(a.risk(&args("imap", "calendar_list")).is_err());
+        assert_eq!(a.get("old").unwrap()["status"], "connected");
+        // the inbox watch uses only working mailboxes the human has not closed
+        a.handle("account.permission", &json!({"id": "old", "method": "list", "permission": "ask"})).await.unwrap();
+        assert_eq!(a.mailboxes().into_iter().map(|x| x.0).collect::<Vec<_>>(), ["imap", "new", "unticked"]);
     }
 
     #[test] fn presets_are_valid() {

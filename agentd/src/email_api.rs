@@ -1,5 +1,7 @@
 //! Gmail and Outlook over their official REST APIs, with one shared set of
 //! methods (the same as the IMAP module, mail.rs). Deleting means trash.
+//! The calendar methods work on the account's main calendar and never touch other
+//! people: attendees cannot be added, and events that have some are left alone.
 use anyhow::{bail, Context};
 use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD, URL_SAFE}, Engine};
 use regex::Regex;
@@ -19,7 +21,24 @@ pub const METHODS: &[(&str, &str, &str, bool)] = &[
     ("trash", "Move a message to the trash", "id", true),
 ];
 
+/// Gmail and Outlook only.
+pub const CALENDAR: &[(&str, &str, &str, bool)] = &[
+    ("calendar_list", "Events between two times (default: the next 7 days). Times like 2026-12-03T14:00 are this device's local time; a plain date in `to` includes that day", "from, to", false),
+    ("calendar_add", "Add an event. Start and end are both times, or both dates for all-day events (end = the first day after it). Nobody can be invited", "title, start, end, location, notes", true),
+    ("calendar_update", "Change an event by id; only the given fields change, start and end go together", "id, title, start, end, location, notes", true),
+    ("calendar_delete", "Delete an event by id", "id", true),
+];
+/// Sign-ins made before the calendar existed lack the scope.
+pub const NO_CALENDAR: &str = "calendar access was not granted when this account was signed in; the human has to reconnect it in Settings > Accounts (mail keeps working)";
+
+/// The scope a sign-in must include for the calendar methods.
+pub fn has_calendar(kind: &str, scope: &str) -> bool {
+    let scope = scope.to_lowercase();
+    scope.split_whitespace().any(|x| match kind { "gmail" => x.ends_with("/auth/calendar.events"), _ => x.rsplit('/').next() == Some("calendars.readwrite") })
+}
+
 const MAX_BODY: usize = 40_000;
+const GCAL: &str = "https://www.googleapis.com/calendar/v3/calendars/primary";
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0/me";
 
@@ -67,13 +86,13 @@ pub fn html_to_text(h: &str) -> String {
 }
 
 async fn rest(http: &reqwest::Client, token: &str, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>) -> anyhow::Result<Value> {
-    let sends = url.ends_with("/send") || url.ends_with("/sendMail");
+    let changes = method != reqwest::Method::GET;
     let mut rq = http.request(method, url).timeout(Duration::from_secs(40)).bearer_auth(token).query(query);
     if url.starts_with(GRAPH) { rq = rq.header("Prefer", "outlook.body-content-type=\"text\""); }
     if let Some(b) = body { rq = rq.json(&b); }
     let r = rq.send().await.map_err(|e| {
         let e = anyhow::Error::from(e.without_url());
-        if sends { e.context("the outcome of this send is UNKNOWN: check the sent folder before trying again") } else { e }
+        if changes { e.context("the outcome of this change is UNKNOWN: check (for mail, the sent folder) before trying again") } else { e }
     })?;
     let st = r.status();
     if st == reqwest::StatusCode::UNAUTHORIZED { return Err(crate::remote_mcp::NeedsAuth(String::new()).into()); }
@@ -85,6 +104,7 @@ async fn rest(http: &reqwest::Client, token: &str, method: reqwest::Method, url:
 }
 
 pub async fn call(http: &reqwest::Client, kind: &str, token: &str, method: &str, p: &Value) -> anyhow::Result<Value> {
+    if method.starts_with("calendar_") { return calendar(http, if kind == "gmail" { GCAL } else { GRAPH }, kind, token, method, p).await; }
     match kind {
         "gmail" => gmail(http, token, method, p).await,
         "outlook" => outlook(http, token, method, p).await,
@@ -124,11 +144,14 @@ async fn gmail(http: &reqwest::Client, token: &str, method: &str, p: &Value) -> 
     Ok(match method {
         "list" | "search" => {
             let q = if method == "search" { s(p, "query").to_string() } else {
-                format!("in:{} {}", if s(p, "folder").is_empty() { "inbox".into() } else { s(p, "folder").to_lowercase() }, if p["unread"] == true { "is:unread" } else { "" })
+                // `since` (unix seconds) and `known` (ids to return without details) keep the inbox watch cheap
+                format!("in:{} {} {}", if s(p, "folder").is_empty() { "inbox".into() } else { s(p, "folder").to_lowercase() }, if p["unread"] == true { "is:unread" } else { "" },
+                    p["since"].as_i64().map(|t| format!("after:{t}")).unwrap_or_default())
             };
             let l = get("/messages".into(), vec![("q", q), ("maxResults", limit(p).to_string())]).await?;
             let mut rows = vec![];
             for m in l["messages"].as_array().into_iter().flatten() {
+                if p["known"].as_array().map(|k| k.contains(&m["id"])).unwrap_or(false) { rows.push(json!({"id": m["id"]})); continue; }
                 let m = get(format!("/messages/{}", id(m, "id")?), vec![("format", "metadata".into())]).await?;
                 rows.push(gmail_row(&m));
             }
@@ -211,7 +234,8 @@ async fn outlook(http: &reqwest::Client, token: &str, method: &str, p: &Value) -
             };
             let mut q = vec![("$top", limit(p).to_string()), ("$select", FIELDS.into())];
             // Graph refuses this filter together with a sort on another field; newest first is the default
-            if p["unread"] == true { q.push(("$filter", "isRead eq false".into())); }
+            let filter: Vec<String> = [(p["unread"] == true).then(|| "isRead eq false".into()), p["since"].as_i64().map(|t| format!("receivedDateTime ge {}", iso(t)))].into_iter().flatten().collect();
+            if !filter.is_empty() { q.push(("$filter", filter.join(" and "))); }
             let r = call(M::GET, format!("/mailFolders/{folder}/messages"), q, None).await?;
             json!(r["value"].as_array().into_iter().flatten().map(outlook_row).collect::<Vec<_>>())
         }
@@ -258,6 +282,111 @@ async fn outlook(http: &reqwest::Client, token: &str, method: &str, p: &Value) -
     })
 }
 
+// ---------------------------------------------------------------- calendar
+fn iso(t: i64) -> String { mail_parser::DateTime::from_timestamp(t).to_rfc3339() }
+
+/// A date ("2026-12-03") or a time, local unless it carries an offset: (unix seconds, is a date).
+fn when(text: &str) -> anyhow::Result<(i64, bool)> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let c = R.get_or_init(|| Regex::new(r"^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$").unwrap())
+        .captures(text.trim()).with_context(|| format!("'{}' is not a date like 2026-12-03 or a time like 2026-12-03T14:00", text.chars().take(40).collect::<String>()))?;
+    let n = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<i32>().ok()).unwrap_or(0);
+    // SAFETY: both calls only read and write this local struct
+    let (utc, local) = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec) = (n(1) - 1900, n(2) - 1, n(3), n(4), n(5), n(6));
+        let mut l = tm;
+        l.tm_isdst = -1;
+        let utc = libc::timegm(&mut tm);
+        // the 30th of February becomes another day instead of failing
+        if (tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min) != (n(2) - 1, n(3), n(4), n(5)) { bail!("'{text}' does not exist"); }
+        (utc, libc::mktime(&mut l))
+    };
+    Ok((match c.get(7).map(|m| m.as_str()) {
+        None => local,
+        Some("Z") => utc,
+        Some(o) => { let d: i64 = o[1..].replace(':', "").parse()?; utc - (if o.starts_with('-') { -1 } else { 1 }) * (d / 100 * 3600 + d % 100 * 60) }
+    }, c.get(4).is_none()))
+}
+
+/// The service's JSON for the given fields; a change leaves the others alone.
+fn event_body(kind: &str, p: &Value, new: bool) -> anyhow::Result<Value> {
+    let g = kind == "gmail";
+    let mut e = json!({});
+    if new && s(p, "title").trim().is_empty() { bail!("title is required"); }
+    if p["title"].is_string() { e[if g { "summary" } else { "subject" }] = p["title"].clone(); }
+    if p["location"].is_string() { e["location"] = if g { p["location"].clone() } else { json!({"displayName": p["location"]}) }; }
+    if p["notes"].is_string() { if g { e["description"] = p["notes"].clone() } else { e["body"] = json!({"contentType": "text", "content": p["notes"]}) } }
+    if new || !s(p, "start").is_empty() || !s(p, "end").is_empty() {
+        let (a, b) = (when(s(p, "start")).context("start")?, when(s(p, "end")).context("end")?);
+        if a.1 != b.1 { bail!("start and end must both be times or both be dates"); }
+        if b.0 <= a.0 { bail!("the end must be after the start (for all-day events: the first day after it)"); }
+        for (k, t) in [("start", a.0), ("end", b.0)] {
+            e[k] = match (g, a.1) {
+                (true, true) => json!({"date": s(p, k).trim()}),
+                (true, false) => json!({"dateTime": iso(t)}),
+                (false, true) => json!({"dateTime": format!("{}T00:00:00", s(p, k).trim()), "timeZone": "UTC"}),
+                (false, false) => json!({"dateTime": iso(t).trim_end_matches('Z'), "timeZone": "UTC"}),
+            };
+            // a change may switch between timed and all-day
+            if g && !new { e[k][if a.1 { "dateTime" } else { "date" }] = Value::Null; }
+        }
+        if !g { e["isAllDay"] = json!(a.1); }
+    }
+    if e == json!({}) { bail!("nothing to change"); }
+    Ok(e)
+}
+
+fn event_row(kind: &str, e: &Value) -> Value {
+    let notes = |t: &str| t.chars().take(1000).collect::<String>();
+    let others = e["attendees"].as_array().map(|a| a.len()).unwrap_or(0);
+    if kind == "gmail" {
+        let t = |k: &str| if e[k]["date"].is_string() { e[k]["date"].clone() } else { e[k]["dateTime"].clone() };
+        return json!({"id": e["id"], "title": e["summary"], "start": t("start"), "end": t("end"), "all_day": e["start"]["date"].is_string(),
+                      "location": e["location"], "notes": notes(&html_to_text(s(e, "description"))), "attendees": others});
+    }
+    let day = e["isAllDay"] == true;
+    // Graph answers in UTC, without saying so in the text
+    let t = |k: &str| { let d = s(&e[k], "dateTime"); if day { d.chars().take(10).collect::<String>() } else { format!("{}Z", d.chars().take(19).collect::<String>()) } };
+    json!({"id": e["id"], "title": e["subject"], "start": t("start"), "end": t("end"), "all_day": day, "location": e["location"]["displayName"], "notes": notes(s(e, "bodyPreview")), "attendees": others})
+}
+
+async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &str, method: &str, p: &Value) -> anyhow::Result<Value> {
+    use reqwest::Method as M;
+    let known = CALENDAR.iter().find(|m| m.0 == method).with_context(|| format!("unknown calendar method {method}"))?.2;
+    // an ignored field would make the human approve something that does not happen (attendees above all)
+    if let Some(k) = p.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !known.split(", ").any(|x| x == *k)) { bail!("{method} has no parameter '{k}' (only: {known}). Nobody can be invited"); }
+    let g = kind == "gmail";
+    let call = |m: M, path: String, q: Vec<(&'static str, String)>, b: Option<Value>| async move {
+        rest(http, token, m, &format!("{base}{path}"), &q, b).await.map_err(|e| {
+            let t = e.to_string().to_lowercase();
+            if t.contains("error 403") && (!g || t.contains("insufficient")) { anyhow::anyhow!(NO_CALENDAR) } else { e }
+        })
+    };
+    // Google mails nobody; Graph has no such switch, but it only mails attendees and those events are refused
+    let quiet = || if g { vec![("sendUpdates", "none".to_string())] } else { vec![] };
+    if method == "calendar_list" {
+        let from = if s(p, "from").is_empty() { crate::store::now() as i64 } else { when(s(p, "from")).context("from")?.0 };
+        let to = if s(p, "to").is_empty() { from + 7 * 86400 } else { let (t, date) = when(s(p, "to")).context("to")?; t + if date { 86400 } else { 0 } };
+        if to <= from { bail!("'to' must be after 'from'"); }
+        let r = if g { call(M::GET, "/events".into(), vec![("timeMin", iso(from)), ("timeMax", iso(to)), ("singleEvents", "true".into()), ("orderBy", "startTime".into()), ("maxResults", "100".into())], None).await? }
+            else { call(M::GET, "/calendarView".into(), vec![("startDateTime", iso(from)), ("endDateTime", iso(to)), ("$orderby", "start/dateTime".into()), ("$top", "100".into()),
+                ("$select", "id,subject,start,end,isAllDay,location,bodyPreview,attendees".into())], None).await? };
+        let rows = r[if g { "items" } else { "value" }].as_array().into_iter().flatten().map(|e| event_row(kind, e)).collect::<Vec<_>>();
+        return Ok(json!({"events": rows, "more": r["nextPageToken"].is_string() || r["@odata.nextLink"].is_string()}));
+    }
+    if method == "calendar_add" {
+        let e = call(M::POST, "/events".into(), quiet(), Some(event_body(kind, p, true)?)).await?;
+        return Ok(json!({"ok": true, "event": event_row(kind, &e)}));
+    }
+    let path = format!("/events/{}", id(p, "id")?);
+    let body = if method == "calendar_update" { Some(event_body(kind, p, false)?) } else { None };
+    let old = call(M::GET, path.clone(), vec![], None).await?;
+    if old["attendees"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { bail!("this event has other attendees, so only the human may change it; nothing was done"); }
+    let e = call(if body.is_some() { M::PATCH } else { M::DELETE }, path, quiet(), body).await?;
+    Ok(if method == "calendar_update" { json!({"ok": true, "event": event_row(kind, &e)}) } else { json!({"ok": true, "deleted": event_row(kind, &old)}) })
+}
+
 /// Who the account belongs to, shown to the human after sign-in.
 pub async fn whoami(http: &reqwest::Client, kind: &str, token: &str) -> anyhow::Result<String> {
     let v = if kind == "gmail" { rest(http, token, reqwest::Method::GET, &format!("{GMAIL}/profile"), &[], None).await?["emailAddress"].clone() } else {
@@ -289,6 +418,77 @@ mod tests {
     #[test] fn ids_cannot_change_the_endpoint() {
         assert!(id(&json!({"id": "18c-_A="}), "id").is_ok());
         for bad in ["", "../drafts", "a/b", "a?x=1", "a%2f"] { assert!(id(&json!({"id": bad}), "id").is_err(), "{bad}"); }
+    }
+    #[test] fn times_are_understood() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(when("2026-12-03T14:00:00-05:00").unwrap(), (when("2026-12-03T19:00Z").unwrap().0, false));
+        assert_eq!(iso(when("2026-12-03T19:00:30.5Z").unwrap().0), "2026-12-03T19:00:30Z");
+        assert_eq!(crate::events::hhmm(when("2026-12-03T14:05").unwrap().0 as f64), "14:05"); // local
+        assert_eq!(when("2026-12-03").unwrap(), (when("2026-12-03T00:00").unwrap().0, true));
+        for bad in ["", "tomorrow", "2026-02-30", "2026-13-01", "2026-12-03T25:00", "2026-12-03T14:00\r\nX"] { assert!(when(bad).is_err(), "{bad:?}"); }
+    }
+    #[test] fn event_bodies() {
+        let p = json!({"title": "T", "start": "2026-12-03T14:00Z", "end": "2026-12-03T15:00Z", "location": "L", "notes": "N"});
+        assert_eq!(event_body("gmail", &p, true).unwrap(), json!({"summary": "T", "location": "L", "description": "N", "start": {"dateTime": "2026-12-03T14:00:00Z"}, "end": {"dateTime": "2026-12-03T15:00:00Z"}}));
+        assert_eq!(event_body("outlook", &p, true).unwrap(), json!({"subject": "T", "location": {"displayName": "L"}, "body": {"contentType": "text", "content": "N"}, "isAllDay": false,
+            "start": {"dateTime": "2026-12-03T14:00:00", "timeZone": "UTC"}, "end": {"dateTime": "2026-12-03T15:00:00", "timeZone": "UTC"}}));
+        let day = json!({"title": "T", "start": "2026-12-03", "end": "2026-12-04"});
+        assert_eq!(event_body("gmail", &day, true).unwrap()["start"], json!({"date": "2026-12-03"}));
+        assert_eq!(event_body("gmail", &day, false).unwrap()["start"], json!({"date": "2026-12-03", "dateTime": null}));
+        assert_eq!(event_body("outlook", &day, true).unwrap()["isAllDay"], true);
+        assert_eq!(event_body("gmail", &json!({"id": "x", "notes": ""}), false).unwrap(), json!({"description": ""}));
+        for (bad, new) in [(json!({"title": "T", "start": "2026-12-03", "end": "2026-12-03"}), true), (json!({"title": "T", "start": "2026-12-03", "end": "2026-12-04T10:00"}), true),
+                           (json!({"start": "2026-12-03", "end": "2026-12-04"}), true), (json!({"start": "2026-12-03"}), false), (json!({"id": "x"}), false)] { assert!(event_body("gmail", &bad, new).is_err(), "{bad}"); }
+    }
+    /// A fake calendar service: (method, path and query, body) of every request. Event "shared" has an attendee, "locked" answers 403.
+    async fn fake_calendar() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>) {
+        let (l, log) = (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
+        let (base, l2) = (format!("http://{}", l.local_addr().unwrap()), log.clone());
+        let app = axum::Router::new().fallback(move |m: axum::http::Method, u: axum::http::Uri, b: String| async move {
+            l2.lock().unwrap().push((m.to_string(), u.to_string(), b));
+            let ev = |who: Value| json!({"id": "e1", "summary": "Old", "subject": "Old", "start": {"dateTime": "2026-12-03T14:00:00"}, "end": {"dateTime": "2026-12-03T15:00:00"}, "attendees": who});
+            let (code, v) = if u.path().ends_with("locked") { (403, json!({"error": {"message": "Request had insufficient authentication scopes."}})) }
+                else if u.path().ends_with("shared") { (200, ev(json!([{"email": "a@x.io"}]))) }
+                else if m == "GET" && !u.path().contains("/events/") { (200, json!({"items": [ev(Value::Null)], "value": [ev(json!([]))]})) }
+                else { (200, ev(json!([]))) };
+            (axum::http::StatusCode::from_u16(code).unwrap(), axum::Json(v))
+        });
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (base, log)
+    }
+    #[tokio::test] async fn calendar_changes_never_reach_other_people() {
+        let ((base, log), http) = (fake_calendar().await, reqwest::Client::new());
+        for kind in ["gmail", "outlook"] {
+            let call = |m: &'static str, p: Value| { let (http, base) = (http.clone(), base.clone()); async move { calendar(&http, &base, kind, "t", m, &p).await } };
+            let l = call("calendar_list", json!({"from": "2026-12-03", "to": "2026-12-03"})).await.unwrap();
+            assert_eq!((&l["events"][0]["title"], &l["events"][0]["attendees"], &l["more"]), (&json!("Old"), &json!(0), &json!(false)));
+            let new = json!({"title": "T", "start": "2026-12-03T14:00Z", "end": "2026-12-03T15:00Z"});
+            call("calendar_add", new.clone()).await.unwrap();
+            call("calendar_update", json!({"id": "e1", "title": "New"})).await.unwrap();
+            call("calendar_delete", json!({"id": "e1"})).await.unwrap();
+            let seen: Vec<_> = log.lock().unwrap().drain(..).collect();
+            let of = |m: &str| seen.iter().find(|x| x.0 == m).unwrap().clone();
+            assert!(!seen.iter().any(|x| x.2.contains("attendees")));
+            for m in ["POST", "PATCH", "DELETE"] { assert_eq!(of(m).1.contains("sendUpdates=none"), kind == "gmail", "{m}"); }
+            assert!(of("PATCH").2.contains("New") && !of("PATCH").2.contains("start"));
+            // inviting, and changing an event with other people in it, is refused before anything is sent
+            let mut inv = new;
+            inv["attendees"] = json!(["a@x.io"]);
+            assert!(call("calendar_add", inv).await.unwrap_err().to_string().contains("Nobody can be invited"));
+            for m in ["calendar_update", "calendar_delete"] {
+                let p = if m == "calendar_update" { json!({"id": "shared", "title": "x"}) } else { json!({"id": "shared"}) };
+                assert!(call(m, p).await.unwrap_err().to_string().contains("other attendees"));
+            }
+            assert!(log.lock().unwrap().drain(..).all(|x| x.0 == "GET"));
+            // a sign-in without the calendar scope
+            assert_eq!(call("calendar_delete", json!({"id": "locked"})).await.unwrap_err().to_string(), NO_CALENDAR);
+            log.lock().unwrap().clear();
+        }
+    }
+    #[test] fn calendar_scopes() {
+        assert!(has_calendar("gmail", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events"));
+        assert!(!has_calendar("gmail", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events.readonly"));
+        assert!(has_calendar("outlook", "User.Read https://graph.microsoft.com/Calendars.ReadWrite") && !has_calendar("outlook", "User.Read Mail.ReadWrite"));
     }
     #[test] fn html_becomes_text() {
         assert_eq!(html_to_text("<head><title>x</title></head><p>Hi&nbsp;<b>you</b></p><script>bad()</script><ul><li>one</li></ul>"), "Hi you\n- one");

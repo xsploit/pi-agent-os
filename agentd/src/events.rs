@@ -18,14 +18,23 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-pub fn local_hhmm() -> String {
+fn local(t: f64) -> libc::tm {
     unsafe {
-        let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+        libc::localtime_r(&(t as libc::time_t), &mut tm);
+        tm
     }
 }
+pub fn local_hhmm() -> String { hhmm(now()) }
+pub fn hhmm(t: f64) -> String { let tm = local(t); format!("{:02}:{:02}", tm.tm_hour, tm.tm_min) }
+pub fn local_date(t: f64) -> String { let tm = local(t); format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday) }
+/// The last time it was `at` (HH:MM, local) at or before `t`.
+pub fn last_time(at: &str, t: f64) -> f64 {
+    let (tm, at) = (local(t), minutes(at).unwrap_or(0.0));
+    let today = t - ((tm.tm_hour * 60 + tm.tm_min) as f64 - at) * 60.0 - tm.tm_sec as f64 - t.fract();
+    if today > t { today - 86400.0 } else { today }
+}
+pub fn minutes(x: &str) -> Option<f64> { x.split_once(':').and_then(|(h, m)| Some(h.parse::<f64>().ok()? * 60.0 + m.parse::<f64>().ok()?)) }
 
 pub fn due(goal: &Value, t: f64, hhmm: &str) -> bool {
     let last = goal["last_run"].as_f64().unwrap_or(0.0);
@@ -33,7 +42,6 @@ pub fn due(goal: &Value, t: f64, hhmm: &str) -> bool {
     let at = goal["at_hhmm"].as_str().unwrap_or("");
     if every > 0.0 && t - last >= every { return true; }
     // once per day at `at`, or later the same day when the Pi was off at that time
-    let minutes = |x: &str| x.split_once(':').and_then(|(h, m)| Some(h.parse::<f64>().ok()? * 60.0 + m.parse::<f64>().ok()?));
     let (Some(now_m), Some(at_m)) = (minutes(hhmm), minutes(at)) else { return false };
     let today = t - (now_m - at_m) * 60.0;
     now_m >= at_m && goal["created"].as_f64().unwrap_or(t) <= today && last < today - 60.0
@@ -43,6 +51,7 @@ pub async fn scheduler(b: Arc<Broker>) {
     loop {
         let hhmm = local_hhmm();
         let t = now();
+        b.release_held().await;
         for g in b.store.q("SELECT * FROM goals WHERE status='active'", params![]) {
             if due(&g, t, &hhmm) {
                 b.store.exec("UPDATE goals SET last_run=? WHERE id=?", params![t, g["id"].as_str().unwrap_or("")]);
@@ -202,6 +211,14 @@ mod tests {
         assert!(!due(&g(at_ten - 7200.0, 1.0), at_ten, "10:00")); // ran today at 8
         assert!(!due(&g(0.0, at_ten - 60.0), at_ten, "10:00")); // created after 8 today: starts tomorrow
         assert!(!due(&g(at_ten - 26.0 * 3600.0, 1.0), at_ten - 3.0 * 3600.0, "07:00"));
+    }
+    #[test] fn last_time_is_in_the_past_day() {
+        let t = now();
+        for at in ["00:00", "08:00", "23:59"] {
+            let x = last_time(at, t);
+            assert!(x <= t && t - x <= 86400.0 && hhmm(x + 1.0) == at, "{at}");
+        }
+        assert_eq!(last_time(&hhmm(t), t), t.floor() - (t as i64 % 60) as f64);
     }
     #[test] fn filters() {
         assert!(journal_filter(r#"{"_SYSTEMD_UNIT":"piagent-broker.service","MESSAGE":"x"}"#).is_none());

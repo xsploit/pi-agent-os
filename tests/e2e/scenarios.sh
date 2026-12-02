@@ -57,6 +57,54 @@ approvals() {
     test ! -e /home/agent/deny
     audit shell ask:denied
 }
+preapproval() {
+    submit in-advance
+    wait_for pending
+    test ! -e /home/agent/in-advance
+    pi approvals | jq -e --arg a "$approval" '.[] | select(.id == $a) | .pre == 1 and [.choices[].id] == ["allow_once","deny"]'
+    first=$approval
+    pi approve "$approval" once | jq -e '.status == "approved"'
+    # the exact action runs once without a question; repeating it asks again
+    again() { pending && test "$approval" != "$first"; }
+    wait_for again
+    [[ $(tool_text in-advance-0) == 'APPROVED in advance'* ]]
+    test "$(cat /home/agent/in-advance)" = ran
+    audit shell ask:preapproved
+    pi deny "$approval" enough >/dev/null
+    finish in-advance
+    [[ $(tool_text in-advance-2) == 'DENIED by the human'* ]]
+}
+proactive() { # source prompt: queue a background turn as the broker would, and wake the brain
+    id=task_$2
+    sqlite3 /var/lib/piagent/state.db "INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,chat_id)
+        VALUES('$id',strftime('%s','now'),strftime('%s','now'),'$1','$2','','queued',1,0,'main')"
+    pi ask -b follow-up >/dev/null
+    finish "$2"
+}
+spoke_first() { rpc chat.messages '{"limit":200}' | jq -ec '[.[] | select(.source == "goal" or .source == "mail" or .source == "digest") | .source]'; }
+interruptions() {
+    local at
+    at() { date -d "$1" +%H:%M; }
+    rpc prefs.set "$(jq -nc --arg f "$(at '-1 hour')" --arg t "$(at '+1 hour')" '{quiet_from:$f,quiet_to:$t}')"
+    proactive goal quiet-goal
+    proactive mail quiet-mail
+    # a mail turn has one tool, and it is still policy that answers
+    [[ $(tool_text quiet-mail-0) == BLOCKED* ]]
+    jq -se "$current"'[.[] | select(current == "quiet-mail") | [.tools[].function.name]] | all(. == ["connector"]) and length == 2' "$state/requests.jsonl"
+    test "$(spoke_first)" = '[]'
+    rpc prefs.get '{}' | jq -e '.held == 2 and .quiet_now'
+    # written before quiet hours ended, delivered as one message after
+    sqlite3 /var/lib/piagent/state.db "UPDATE tasks SET updated=updated-7200 WHERE delivery='held'"
+    rpc prefs.set "$(jq -nc --arg f "$(at '+1 hour')" --arg t "$(at '-1 hour')" '{quiet_from:$f,quiet_to:$t}')"
+    test "$(spoke_first)" = '["digest"]'
+    rpc chat.messages '{"limit":200}' | jq -e '.[] | select(.source == "digest") | .result | contains("quiet-goal complete") and contains("quiet-mail complete")'
+    as_user agent python3 - <<'PY' | grep -F 'for the human only'
+import json, socket
+s = socket.socket(socket.AF_UNIX); s.connect("/run/piagent/broker.sock")
+s.sendall(json.dumps({"id": 1, "method": "prefs.set", "params": {"daily_limit": 50}}).encode() + bytes([10]))
+print(s.recv(4096).decode())
+PY
+}
 identity() {
     submit identity
     wait_for pending
@@ -198,7 +246,7 @@ background() {
 run_scenarios() {
     local result failed=0 scenario
     local -a table=()
-    for scenario in happy block approvals identity sentinel browser desktop mcp dbus restart conversation screen background model_privacy; do
+    for scenario in happy block approvals preapproval identity sentinel browser desktop mcp dbus restart conversation screen background interruptions model_privacy; do
         set +e
         (set -Eeuo pipefail; trap 'echo "Failure at line $LINENO: $BASH_COMMAND" >&2' ERR; "$scenario") > "$state/$scenario.log" 2>&1
         result=$?

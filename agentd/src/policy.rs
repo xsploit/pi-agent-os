@@ -6,6 +6,8 @@
 //! * Approvals are payload-frozen: the approval binds a hash of the exact
 //!   arguments, so a changed payload needs a new approval.
 //! * "Always" answers become saved rules keyed by (tool, scope key).
+//! * A pre-approval covers one later run of one exact payload by one task. It only
+//!   replaces the question: every check still runs, and a new reason asks again.
 //! * Taint: once a task reads private data, sending data to a new host asks.
 //! * Sentinel: the model sees `{{secret:NAME}}` placeholders only. Real values
 //!   are injected at execution for listed tools/hosts and scrubbed from output.
@@ -248,11 +250,20 @@ impl Sentinel {
 }
 
 // ------------------------------------------------------------------ Policy
+pub const PREAPPROVAL_S: f64 = 86_400.0;
+/// Actions that mean the same thing later. Clicks, keys, windows and process ids depend on the moment.
+pub const PREAPPROVABLE: &[&str] = &["shell", "connector", "http_request", "write_file", "service", "packages", "network", "power"];
+pub fn pre_reason(reason: &str) -> String { format!("asked in advance, for one later run in this task: {reason}") }
+
+struct Pre { reason: String, expires: f64 }
+
 pub struct Policy {
     pub cfg: crate::config::Config,
     pub store: Arc<Store>,
     pub sentinel: Sentinel,
     task_allow: Mutex<HashMap<String, HashSet<String>>>,
+    /// unused pre-approvals by (task, payload hash); memory only, so a restart asks again
+    pre: Mutex<HashMap<(String, String), Pre>>,
     tainted: Mutex<HashSet<String>>,
     waiters: Mutex<HashMap<String, Arc<Notify>>>,
     pub events: broadcast::Sender<Value>,
@@ -264,11 +275,13 @@ pub const CHOICES: &[(&str, &str)] = &[
 ];
 
 /// The decisions a human can take, for approval cards.
-pub fn choices() -> Value { json!(CHOICES.iter().map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>()) }
+pub fn choices(pre: bool) -> Value {
+    json!(CHOICES.iter().filter(|(i, _)| !pre || ["allow_once", "deny"].contains(i)).map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>())
+}
 
 impl Policy {
     pub fn new(cfg: crate::config::Config, store: Arc<Store>, sentinel: Sentinel, events: broadcast::Sender<Value>) -> Self {
-        Policy { cfg, store, sentinel, task_allow: Default::default(), tainted: Default::default(),
+        Policy { cfg, store, sentinel, task_allow: Default::default(), pre: Default::default(), tainted: Default::default(),
                  waiters: Default::default(), events }
     }
 
@@ -346,7 +359,17 @@ impl Policy {
     pub fn mark_taint(&self, task_id: &str) { if !task_id.is_empty() { self.tainted.lock().unwrap().insert(task_id.into()); } }
     pub fn end_task(&self, task_id: &str) {
         self.task_allow.lock().unwrap().remove(task_id);
+        self.pre.lock().unwrap().retain(|(t, _), _| t != task_id);
         self.tainted.lock().unwrap().remove(task_id);
+    }
+
+    /// Use up the pre-approval for exactly this call, if there is one. Only for a verdict of Ask.
+    pub fn take_pre(&self, task_id: &str, tool: &str, args: &Value, v: &Verdict) -> bool {
+        let key = (task_id.to_string(), payload_hash(tool, args));
+        let mut all = self.pre.lock().unwrap();
+        // the human accepted the risk they were shown, not one that appeared since
+        if v.decision != Decision::Ask || all.get(&key).map(|p| p.reason != pre_reason(&v.reason)).unwrap_or(true) { return false; }
+        all.remove(&key).map(|p| p.expires > now()).unwrap_or(false)
     }
 
     /// Create a payload-frozen approval and wait for a human decision.
@@ -358,17 +381,24 @@ impl Policy {
     /// approval exists, so UIs bind to exactly this approval (no event matching).
     pub async fn request_approval_with(&self, t: &TaskCtx, tool: &str, args: &Value, v: &Verdict, review: &str,
                                        on_created: impl FnOnce(&str, &str)) -> Value {
+        self.ask(t, tool, args, v, review, false, on_created).await
+    }
+
+    /// `pre`: the action runs later (see `take_pre`), so only allow_once and deny are offered.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ask(&self, t: &TaskCtx, tool: &str, args: &Value, v: &Verdict, review: &str, pre: bool,
+                     on_created: impl FnOnce(&str, &str)) -> Value {
         let id = new_id("appr");
         let req = payload_hash(tool, args);
         let risk = format!("{:?}", v.risk).to_lowercase();
-        self.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,review,status,requirement,risk) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
-            rusqlite::params![id, now(), t.id, tool, args.to_string(), v.reason, review, req, risk]);
+        self.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,review,status,requirement,risk,pre) VALUES(?,?,?,?,?,?,?,'pending',?,?,?)",
+            rusqlite::params![id, now(), t.id, tool, args.to_string(), v.reason, review, req, risk, pre as i64]);
         let n = Arc::new(Notify::new());
         self.waiters.lock().unwrap().insert(id.clone(), n.clone());
         on_created(&id, &req);
         let _ = self.events.send(json!({"event": "approval_requested", "id": id, "requirement": req,
             "task_id": t.id, "tool": tool, "args": args, "reason": v.reason, "risk": v.risk, "review": review,
-            "choices": choices()}));
+            "pre": pre, "choices": choices(pre)}));
         let secs = self.cfg.u("general.approval_timeout_s", 300);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(secs), n.notified()).await;
         self.waiters.lock().unwrap().remove(&id);
@@ -387,6 +417,9 @@ impl Policy {
             return Err("stale approval: the action changed since it was shown".into());
         }
         if !CHOICES.iter().any(|(c, _)| *c == choice) { return Err(format!("unknown choice {choice}")); }
+        // whatever button was pressed (the desktop card shows them all), a pre-approval covers one run
+        let pre = row["pre"] == 1;
+        let choice = if pre && choice != "deny" { "allow_once" } else { choice };
         let tool = row["tool"].as_str().unwrap_or("").to_string();
         let tool = tool.as_str();
         let args: Value = serde_json::from_str(row["args"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
@@ -398,6 +431,12 @@ impl Policy {
         }
         let key = rule_key(tool, &args);
         match choice {
+            "allow_once" if pre => {
+                let mut all = self.pre.lock().unwrap();
+                all.retain(|_, p| p.expires > now());
+                all.insert((row["task_id"].as_str().unwrap_or("").into(), requirement.into()),
+                           Pre { reason: row["reason"].as_str().unwrap_or("").into(), expires: now() + PREAPPROVAL_S });
+            }
             "allow_task" => { self.task_allow.lock().unwrap().entry(row["task_id"].as_str().unwrap_or("").into())
                                 .or_default().insert(format!("{tool}|{key}")); }
             "allow_always" => { self.store.exec("INSERT INTO rules VALUES(?,?,?,?,'allow')",
@@ -487,6 +526,47 @@ mod tests {
         p.decide(&id, "allow_task", ev["requirement"].as_str().unwrap(), "").unwrap();
         assert_eq!(h.await.unwrap()["status"], "approved");
         assert_eq!(p.check("shell", Risk::Act, &args, &t()).decision, Decision::Allow);
+    }
+
+    /// Ask in advance for `args` and answer with `choice`.
+    async fn preapprove(p: &Arc<Policy>, t: &TaskCtx, args: &Value, choice: &str) {
+        let v = p.check("shell", Risk::Act, args, t);
+        let v = Verdict { reason: pre_reason(&v.reason), ..v };
+        let (p2, t2, a2) = (p.clone(), t.clone(), args.clone());
+        let mut rx = p.events.subscribe();
+        let h = tokio::spawn(async move { p2.ask(&t2, "shell", &a2, &v, "", true, |_, _| {}).await });
+        let ev = rx.recv().await.unwrap();
+        assert_eq!((&ev["pre"], ev["choices"].as_array().unwrap().len()), (&json!(true), 2));
+        p.decide(ev["id"].as_str().unwrap(), choice, ev["requirement"].as_str().unwrap(), "").unwrap();
+        h.await.unwrap();
+    }
+    #[tokio::test] async fn a_pre_approval_covers_one_run_of_one_payload_by_one_task() {
+        let p = Arc::new(pol(""));
+        let (a, b) = (json!({"command": "sudo reboot"}), json!({"command": "sudo reboot now"}));
+        let take = |t: &TaskCtx, args: &Value| p.take_pre(&t.id, "shell", args, &p.check("shell", Risk::Act, args, t));
+        let other = TaskCtx { id: "task_2".into(), ..Default::default() };
+        assert!(!take(&t(), &a));
+        // even "always" on the card gives one run: no rule, no grant for the task
+        preapprove(&p, &t(), &a, "allow_always").await;
+        assert_eq!(p.check("shell", Risk::Act, &a, &t()).decision, Decision::Ask);
+        assert!(p.store.q("SELECT * FROM rules", rusqlite::params![]).is_empty());
+        assert!(!take(&other, &a) && !take(&t(), &b) && !p.take_pre("task_1", "http_request", &a, &p.check("shell", Risk::Act, &a, &t())));
+        assert!(take(&t(), &a) && !take(&t(), &a), "exactly once");
+        // denied, finished and expired ones give nothing
+        preapprove(&p, &t(), &a, "deny").await;
+        assert!(!take(&t(), &a));
+        preapprove(&p, &t(), &a, "allow_once").await;
+        p.end_task("task_1");
+        assert!(!take(&t(), &a));
+        preapprove(&p, &t(), &a, "allow_once").await;
+        p.pre.lock().unwrap().values_mut().for_each(|x| x.expires = now() - 1.0);
+        assert!(!take(&t(), &a));
+        // a new reason to ask, or a block, is never covered
+        preapprove(&p, &t(), &a, "allow_once").await;
+        let v = p.check("shell", Risk::Act, &a, &t());
+        assert!(!p.take_pre("task_1", "shell", &a, &Verdict { reason: "this task read private data".into(), ..v.clone() }));
+        assert!(!p.take_pre("task_1", "shell", &a, &Verdict { decision: Decision::Block, ..v }));
+        assert!(take(&t(), &a));
     }
 
     // ---- regression tests for the security review findings

@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS audit(ts REAL, task_id TEXT, caller TEXT, tool TEXT, 
 /// Background agents: unfinished per chat, and running at once on the whole machine.
 pub const MAX_CHILDREN: i64 = 6;
 pub const MAX_BACKGROUND: i64 = 2;
+/// Messages marked urgent skip the daily limit, but not without end.
+pub const MAX_URGENT: i64 = 5;
+
+/// What the agent may say unasked right now (see Broker::limits).
+pub struct Limits { pub quiet: bool, pub urgent: bool, pub daily: i64, pub day_start: f64 }
 
 pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
@@ -49,7 +54,9 @@ fn migrate(db: &Connection) {
               "tasks ADD COLUMN attachments TEXT DEFAULT '[]'", "tasks ADD COLUMN reaction TEXT DEFAULT ''",
               "goals ADD COLUMN parent TEXT DEFAULT ''", "goals ADD COLUMN note TEXT DEFAULT ''",
               // handoff: '' = not delivered yet, 'none' = never will be, else the id of the handoff turn
-              "tasks ADD COLUMN tainted INTEGER DEFAULT 0", "tasks ADD COLUMN handoff TEXT DEFAULT ''"] {
+              "tasks ADD COLUMN tainted INTEGER DEFAULT 0", "tasks ADD COLUMN handoff TEXT DEFAULT ''",
+              // when the agent speaks first: 'shown', 'urgent', 'held', or the id of the digest that delivered it
+              "tasks ADD COLUMN delivery TEXT DEFAULT ''", "approvals ADD COLUMN pre INTEGER DEFAULT 0"] {
         let _ = db.execute(&format!("ALTER TABLE {c}"), []);
     }
     let _ = db.execute("CREATE INDEX IF NOT EXISTS tasks_children ON tasks(parent) WHERE parent<>''", []);
@@ -107,9 +114,10 @@ impl Store {
                     allow_actions: bool, goal_id: &str, parent: &str, chat: &str, attachments: &str) -> Value {
         let id = new_id("task");
         let t = now();
-        self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,goal_id,parent,chat_id,attachments)
-                   VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?)",
-                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments]);
+        // a mail turn starts out holding private data
+        self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,goal_id,parent,chat_id,attachments,tainted)
+                   VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)",
+                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments, (source == "mail") as i64]);
         self.task(&id).unwrap()
     }
     pub fn task(&self, id: &str) -> Option<Value> { self.one("SELECT * FROM tasks WHERE id=?", params![id]) }
@@ -170,6 +178,33 @@ impl Store {
         if tx.execute("UPDATE tasks SET handoff=?1 WHERE parent<>'' AND parent=?2 AND handoff='' AND status IN ('done','failed')", params![id, parent])? != n { return Ok(None); }
         tx.execute("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,chat_id,tainted)
             SELECT ?1,?2,?2,'handoff',?3,'','queued',1,0,chat_id,max(tainted) FROM tasks WHERE handoff=?1", params![id, now(), prompt])?;
+        tx.commit()?;
+        drop(db);
+        Ok(self.task(&id))
+    }
+    /// End a task. One statement: a cancel that just slipped in stays a cancel, and two
+    /// turns ending together cannot both take the last message of the day.
+    pub fn finish(&self, id: &str, status: &str, result: &str, speaks: Option<&Limits>) {
+        let l = speaks.unwrap_or(&Limits { quiet: false, urgent: false, daily: 0, day_start: 0.0 });
+        self.exec("UPDATE tasks SET status=CASE status WHEN 'cancelled' THEN status ELSE ?2 END, result=?3, updated=?4,
+              delivery=CASE WHEN NOT ?5 OR ?2<>'done' OR status='cancelled' THEN ''
+                WHEN ?6 THEN 'held'
+                WHEN ?7 AND (SELECT count(*) FROM tasks WHERE delivery='urgent' AND updated>=?9)<?10 THEN 'urgent'
+                WHEN (SELECT count(*) FROM tasks WHERE delivery='shown' AND updated>=?9)<?8 THEN 'shown'
+                ELSE 'held' END WHERE id=?1",
+            params![id, status, result, now(), speaks.is_some(), l.quiet, l.urgent, l.daily, l.day_start, MAX_URGENT]);
+    }
+    /// Deliver every held message as one, or nothing when there is none. `text` joins the rows.
+    pub fn release_held(&self, text: impl Fn(&[(f64, String)]) -> String) -> rusqlite::Result<Option<Value>> {
+        let id = new_id("task");
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let rows = tx.prepare("SELECT updated,result FROM tasks WHERE delivery='held' ORDER BY updated")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(f64, String)>>>()?;
+        if rows.is_empty() { return Ok(None); }
+        tx.execute("INSERT INTO tasks(id,created,updated,source,prompt,role,status,result,proactive,allow_actions,chat_id,tainted,delivery)
+            SELECT ?1,?2,?2,'digest','','','done',?3,1,0,'main',max(tainted),'shown' FROM tasks WHERE delivery='held'", params![id, now(), text(&rows)])?;
+        tx.execute("UPDATE tasks SET delivery=?1 WHERE delivery='held'", params![id])?;
         tx.commit()?;
         drop(db);
         Ok(self.task(&id))

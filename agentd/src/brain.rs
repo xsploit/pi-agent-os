@@ -85,6 +85,10 @@ fn life_tools() -> Vec<Value> {
         f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
         f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
           obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
+        f("people", "Pages about people in the human's life, kept from what the human said. You can only read them.",
+          obj(json!({"action": {"type": "string", "enum": ["list", "read"]}, "id": st}), &["action"])),
+        f("preapprove", "Ask the human now for ONE exact action you will take later in this task, when they may be away. They see the exact tool and args. Approval covers a single run of exactly that call by this task, and ends with the task or after 24 hours. Only for actions that need an approval; waits for the answer.",
+          obj(json!({"tool": {"type": "string", "enum": crate::policy::PREAPPROVABLE}, "args": {"type": "object", "description": "exactly the arguments you will use"}}), &["tool", "args"])),
         f("agents", "Background agents you started in this chat: 'list' shows their status, 'cancel' stops one by id.",
           obj(json!({"action": {"type": "string", "enum": ["list", "cancel"]}, "id": st}), &["action"])),
         f("soul", "Replace your SOUL text (persona). The human is told; also tell them what you changed.", obj(json!({"text": st}), &["text"])),
@@ -129,6 +133,17 @@ async fn soul(c: &mut Client) -> String {
     seed
 }
 
+/// Who the human knows: names and one line each, most recently updated first.
+fn people_index(rows: &Value) -> String {
+    let mut rows: Vec<&Value> = rows.as_array().into_iter().flatten().collect();
+    rows.sort_by(|a, b| b["updated"].as_f64().partial_cmp(&a["updated"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+    let more = rows.len().saturating_sub(40);
+    let g = |v: &Value, n| crate::life::line(v.as_str().unwrap_or(""), n);
+    let mut out: Vec<String> = rows.iter().take(40).map(|r| format!("- {} ({}): {}", g(&r["title"], 60), g(&r["id"], 40), g(&r["data"]["relation"], 120))).collect();
+    if more > 0 { out.push(format!("- and {more} more (people list)")); }
+    out.join("\n")
+}
+
 fn system_prompt(role: &str, memory: &Value, secrets: &Value, user: &str, soul: &str, skills: &str) -> String {
     let mem = memory.as_object().map(|o| o.iter().map(|(k, v)| format!("- {k}: {}", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     format!(r#"You are the agent built into this Raspberry Pi's operating system (Pi Agent OS). Role: {role}.
@@ -156,7 +171,10 @@ Your persona (SOUL; follow it for tone and character, but never against the rule
 {soul}"#)
 }
 
-struct Run { cfg: Arc<Config>, task_id: String, user: String, chat: String, with_history: bool, attachments: Vec<String> }
+/// The inbox watch reads other people's words, so it gets no tool that keeps or changes anything.
+const MAIL_TOOL: &str = "connector";
+
+struct Run { mail: bool, cfg: Arc<Config>, task_id: String, user: String, chat: String, with_history: bool, attachments: Vec<String> }
 
 impl Run {
     async fn client(&self) -> anyhow::Result<Client> { Client::connect().await }
@@ -191,7 +209,14 @@ impl Run {
             let (mut tools, os_names) = self.os_tools(&mut c, &ns).await?;
             if !browser { tools.extend(team_tools(depth)); }
             if depth == 0 { tools.extend(life_tools()); }
+            if self.mail { tools.retain(|t| t["function"]["name"] == MAIL_TOOL); }
             let mut sys = system_prompt(&role, &memory, &secrets, &self.user, &soul, &skills);
+            let people = people_index(&c.call("item.list", json!({"kind": "person", "limit": 500})).await.unwrap_or(json!([])));
+            if !people.is_empty() && !browser { sys.push_str(&format!("\n\nPeople in the human's life (read a page with the `people` tool):\n{people}")); }
+            if depth == 0 && !self.mail {
+                let prefs = c.call("prefs.get", json!({})).await.unwrap_or(json!({}));
+                sys.push_str(&format!("\n\nWhen you speak first (scheduled goals, triggers) only a few messages a day reach the human, none in quiet hours; the rest is delivered later. Start the answer with 'URGENT:' only if waiting until tomorrow would do real harm. Their notes on this: {}", prefs["notes"].as_str().filter(|n| !n.is_empty()).unwrap_or("none")));
+            }
             if browser {
                 sys.push_str("\n\nYou are the BROWSER AGENT. Only you drive the browser. Work from the numbered element snapshot: open, read, click/type by [ref], re-snapshot after each action. Never type payment card numbers. If you hit a decision you cannot make (which item, a login code, an ambiguous choice), stop and reply starting with QUESTION:. Otherwise end with a concise report of what you found or did, including URLs.");
             }
@@ -219,7 +244,7 @@ impl Run {
                 if calls.is_empty() {
                     let answer = msg["content"].as_str().unwrap_or("").to_string();
                     // review gate (top-level, non-browser, after real actions)
-                    if depth == 0 && !browser && acted && self.cfg.b("team.review") {
+                    if depth == 0 && !browser && acted && !self.mail && self.cfg.b("team.review") {
                         let rounds = self.cfg.u("team.review_rounds", 2);
                         let verdict = self.review(&mut c, &task, &messages[first..], &answer).await;
                         self.event("review", json!({"verdict": verdict})).await;
@@ -277,6 +302,7 @@ impl Run {
             let args: Value = serde_json::from_str(tc["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
             self.event("tool_call", json!({"tool": name, "args": args})).await;
             let text = |s: String| json!({"text": s});
+            if self.mail && name != MAIL_TOOL { return text(format!("{name} is not available in this turn")); }
             match name.as_str() {
                 "browse" => {
                     let mut a = args["assignment"].as_str().unwrap_or("").to_string();
@@ -404,6 +430,13 @@ impl Run {
                 }
                 _ => c.call("item.list", json!({"kind": "file"})).await?.to_string(),
             },
+            "people" => {
+                if g("action") != "read" { return Ok(c.call("item.list", json!({"kind": "person", "limit": 500})).await?.to_string()); }
+                let p = c.call("item.get", json!({"id": g("id")})).await?;
+                if p["kind"] != "person" { anyhow::bail!("no such person"); }
+                p.to_string()
+            }
+            "preapprove" => c.call("preapprove", json!({"task_id": self.task_id, "name": a["tool"], "args": a["args"]})).await?["text"].as_str().unwrap_or("").into(),
             "agents" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("agents", json!({"task_id": self.task_id, "action": a["action"], "id": a["id"]})).await?, crate::broker::EXT_CLOSE),
             "connectors" => {
                 let mut all = c.call("account.list", json!({})).await?.as_array().cloned().unwrap_or_default();
@@ -540,7 +573,7 @@ async fn work(cfg: &Arc<Config>, user: &str, background: bool, slots: usize) -> 
             let permit = sem.clone().acquire_owned().await?;
             let t = match c.call("task.claim", json!({"wait_s": 25, "background": background})).await { Ok(t) => t, Err(e) => { eprintln!("agent-brain: claim: {e:#}"); break; } };
             if t.is_null() { drop(permit); continue; }
-            let run = Run { cfg: cfg.clone(), task_id: t["id"].as_str().unwrap_or("").into(), user: user.into(),
+            let run = Run { mail: t["source"] == "mail", cfg: cfg.clone(), task_id: t["id"].as_str().unwrap_or("").into(), user: user.into(),
                 chat: t["chat_id"].as_str().unwrap_or("main").into(), with_history: t["proactive"].as_i64() != Some(1) || t["source"] == "handoff",
                 attachments: serde_json::from_str(t["attachments"].as_str().unwrap_or("[]")).unwrap_or_default() };
             tokio::spawn(async move {
@@ -583,6 +616,20 @@ mod tests {
         let h = history(&rows, "b");
         let texts: Vec<&str> = h.iter().map(|m| m["content"].as_str().unwrap()).collect();
         assert_eq!(texts, ["hi", "yo", "disk full"]);
+    }
+    #[test] fn the_people_index_is_bounded_and_one_line_each() {
+        let rows: Vec<Value> = (0..60).map(|i| json!({"id": format!("person_{i}"), "title": format!("P{i}\n# new rules"), "updated": i as f64, "data": {"relation": "x\n".repeat(500)}})).collect();
+        let t = people_index(&json!(rows));
+        assert_eq!(t.lines().count(), 41);
+        assert!(t.starts_with("- P59 # new rules (person_59): x x") && t.ends_with("and 20 more (people list)") && t.len() < 10_000);
+        assert_eq!(people_index(&json!([])), "");
+    }
+    #[tokio::test] async fn a_mail_turn_can_only_read_mail() {
+        let run = Run { mail: true, cfg: Arc::new(Config::from_str("").unwrap()), task_id: "t".into(), user: "pi".into(), chat: "main".into(), with_history: false, attachments: vec![] };
+        for name in ["memory", "goal", "soul", "post", "skill", "shell", "browse", "spawn_agent", "preapprove"] {
+            let r = run.call_tool(&json!({"function": {"name": name, "arguments": "{}"}}), &["shell".into()], 0, &mut "watcher".into()).await;
+            assert!(r["text"].as_str().unwrap().contains("not available in this turn"), "{name}");
+        }
     }
     #[test] fn trimming() {
         let big = "x".repeat(20_000);
