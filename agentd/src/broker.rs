@@ -155,7 +155,7 @@ impl Broker {
         match v.decision {
             Decision::Block => {
                 self.store.audit(task_id, &caller.name(), name, &args, "block", false, &v.reason);
-                self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "decision": "block", "reason": v.reason}));
+                self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "args": args, "risk": v.risk, "decision": "block", "reason": v.reason}));
                 return Ok(json!({"text": format!("BLOCKED by policy: {}. Do not retry this; find another way or tell the human.", v.reason)}));
             }
             Decision::Ask => {

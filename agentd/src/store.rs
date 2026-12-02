@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS goals(id TEXT PRIMARY KEY, created REAL, text TEXT, s
   every_s INTEGER DEFAULT 0, at_hhmm TEXT DEFAULT '', last_run REAL DEFAULT 0,
   allow_actions INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, created REAL, task_id TEXT, tool TEXT,
-  args TEXT, reason TEXT, review TEXT DEFAULT '', status TEXT, choice TEXT DEFAULT '',
+  args TEXT, reason TEXT, review TEXT DEFAULT '', status TEXT, choice TEXT DEFAULT '', risk TEXT DEFAULT '',
   feedback TEXT DEFAULT '', requirement TEXT);
 CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY, created REAL, tool TEXT, key TEXT, decision TEXT);
 CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, created REAL, kind TEXT, text TEXT, status TEXT);
@@ -38,6 +38,7 @@ impl Store {
         if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
         let db = Connection::open(path)?;
         db.execute_batch(SCHEMA)?;
+        let _ = db.execute("ALTER TABLE approvals ADD COLUMN risk TEXT DEFAULT ''", []); // older databases
         Ok(Store { db: Mutex::new(db) })
     }
     pub fn memory() -> anyhow::Result<Self> {

@@ -30,17 +30,20 @@ if [ "${FIRST_USER_NAME}" = agent ]; then
 	echo "stage-agent: FIRST_USER_NAME must be separate from the agent system account." >&2
 	exit 1
 fi
-for group in agent agentsock agentctl video render input audio gpio i2c spi; do
+for group in agent agentsock agentctl video render audio gpio i2c spi; do
 	groupadd -fr "${group}"
 done
 if ! id agent >/dev/null 2>&1; then
 	useradd --system --create-home --home-dir /home/agent --shell /bin/bash --gid agent agent
 fi
 # Set the complete supplementary group list, including on a resumed build.
-usermod --groups agentsock,video,render,input,audio,gpio,i2c,spi agent
+# no "input" group: it would expose the human's keystrokes via /dev/input
+usermod --groups agentsock,video,render,audio,gpio,i2c,spi agent
 usermod --append --groups agentsock,agentctl "${FIRST_USER_NAME}"
 install -d -o root -g root -m0755 /var/lib/piagent /var/lib/systemd/linger
-install -d -o agent -g agent -m0755 /var/lib/piagent/hooks /home/agent/work
+install -d -o agent -g agent -m0755 /home/agent/work
+# hooks are root-owned: only the human can add them; they run as agent
+install -d -o root -g root -m0755 /etc/piagent/hooks.d
 install -m0644 /dev/null /var/lib/systemd/linger/agent
 
 # logind's user manager owns the runtime directory and session bus used by

@@ -331,8 +331,9 @@ impl Policy {
                                        on_created: impl FnOnce(&str, &str)) -> Value {
         let id = new_id("appr");
         let req = payload_hash(tool, args);
-        self.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,review,status,requirement) VALUES(?,?,?,?,?,?,?,'pending',?)",
-            rusqlite::params![id, now(), t.id, tool, args.to_string(), v.reason, review, req]);
+        let risk = format!("{:?}", v.risk).to_lowercase();
+        self.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,review,status,requirement,risk) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
+            rusqlite::params![id, now(), t.id, tool, args.to_string(), v.reason, review, req, risk]);
         let n = Arc::new(Notify::new());
         self.waiters.lock().unwrap().insert(id.clone(), n.clone());
         on_created(&id, &req);
@@ -352,7 +353,8 @@ impl Policy {
     pub fn decide(&self, id: &str, choice: &str, requirement: &str, feedback: &str) -> Result<Value, String> {
         let row = self.store.one("SELECT * FROM approvals WHERE id=?", rusqlite::params![id]).ok_or("no such approval")?;
         if row["status"] != "pending" { return Err(format!("approval already {}", row["status"].as_str().unwrap_or(""))); }
-        if !requirement.is_empty() && row["requirement"].as_str() != Some(requirement) {
+        // the decider must name the exact frozen payload it was shown
+        if row["requirement"].as_str() != Some(requirement) {
             return Err("stale approval: the action changed since it was shown".into());
         }
         if !CHOICES.iter().any(|(c, _)| *c == choice) { return Err(format!("unknown choice {choice}")); }

@@ -39,11 +39,19 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<()> {
         "task" => print(&c.call("task.get", json!({"id": a.get(1).copied().unwrap_or("")})).await?),
         "cancel" => print(&c.call("task.cancel", json!({"id": a.get(1).copied().unwrap_or("")})).await?),
         "approvals" => print(&c.call("approval.list", json!({})).await?),
-        "approve" => {
-            let choice = match a.get(2).copied().unwrap_or("once") { "task" => "allow_task", "always" => "allow_always", _ => "allow_once" };
-            print(&c.call("approval.decide", json!({"id": a.get(1).copied().unwrap_or(""), "choice": choice})).await?)
+        "approve" | "deny" => {
+            // show the exact frozen action and send its requirement hash with the decision
+            let id = a.get(1).copied().unwrap_or("");
+            let pending = c.call("approval.list", json!({})).await?;
+            let row = pending.as_array().and_then(|v| v.iter().find(|r| r["id"] == id).cloned())
+                .ok_or_else(|| anyhow::anyhow!("no pending approval {id}"))?;
+            eprintln!("{} {}
+  reason: {}", row["tool"].as_str().unwrap_or(""), row["args"].as_str().unwrap_or(""), row["reason"].as_str().unwrap_or(""));
+            let (choice, feedback) = if a[0] == "deny" { ("deny", a[2.min(a.len())..].join(" ")) } else {
+                (match a.get(2).copied().unwrap_or("once") { "task" => "allow_task", "always" => "allow_always", _ => "allow_once" }, String::new())
+            };
+            print(&c.call("approval.decide", json!({"id": id, "choice": choice, "requirement": row["requirement"], "feedback": feedback})).await?)
         }
-        "deny" => print(&c.call("approval.decide", json!({"id": a.get(1).copied().unwrap_or(""), "choice": "deny", "feedback": a[2.min(a.len())..].join(" ")})).await?),
         "goals" => print(&c.call("goal.list", json!({})).await?),
         "goal" => match a.get(1).copied().unwrap_or("") {
             "add" => {
