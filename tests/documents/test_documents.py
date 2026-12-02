@@ -1,10 +1,13 @@
 """Run via tests/documents/run.sh in Debian trixie."""
 
+import base64
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from zipfile import ZipFile
 
 from docx import Document
@@ -73,12 +76,39 @@ generate("docx", b" " * (4 * 1024 * 1024 + 1), ok=False)
 assert Document(doc_path).paragraphs[0].text == spec["title"]
 assert not list(root.glob(".document-*"))
 
-pdf_path = generate("pdf", spec)
+requests = []
+
+
+class ImageHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        requests.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.end_headers()
+        self.wfile.write(original)
+
+
+with HTTPServer(("127.0.0.1", 0), ImageHandler) as server:
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        local = f"http://127.0.0.1:{server.server_port}/image.png"
+        pdf_spec = {**spec, "markdown": spec["markdown"] + f"\n![Network probe]({local})\n"}
+        pdf_path = generate("pdf", pdf_spec)
+    finally:
+        server.shutdown()
+        thread.join()
+assert requests == []
 contents = run("pdftotext", str(pdf_path), "-")
 assert "Delivery status" in contents and "<b>Literal markup</b>" in contents
 assert contents.strip().endswith("1")
 assert len(run("pdfimages", "-list", str(pdf_path)).splitlines()) == 2
 run("pdftoppm", "-scale-to", "900", "-png", str(pdf_path), str(root / "pdf"))
+encoded = base64.b64encode(original).decode()
+embedded = generate("pdf", {"title": "Embedded image",
+                            "markdown": f"![Embedded](data:image/png;base64,{encoded})"},
+                    "embedded.pdf")
+assert len(run("pdfimages", "-list", str(embedded)).splitlines()) > 2
 
 deck = {"title": "Operations review", "subtitle": "Release readiness",
         "slides": [{"title": "Delivery status", "notes": "Speaker-only context",
