@@ -38,6 +38,9 @@ pub fn has_calendar(kind: &str, scope: &str) -> bool {
 }
 
 const MAX_BODY: usize = 40_000;
+/// One look of the inbox watch: at most this many pages of 50 and new Gmail messages in detail.
+const WATCH_PAGES: usize = 10;
+const WATCH_NEW: usize = 100;
 const GCAL: &str = "https://www.googleapis.com/calendar/v3/calendars/primary";
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0/me";
@@ -86,9 +89,15 @@ pub fn html_to_text(h: &str) -> String {
 }
 
 async fn rest(http: &reqwest::Client, token: &str, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>) -> anyhow::Result<Value> {
+    rest_if(http, token, method, url, query, body, "").await
+}
+
+/// `version` (an ETag): only act if the thing is still exactly that version.
+async fn rest_if(http: &reqwest::Client, token: &str, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>, version: &str) -> anyhow::Result<Value> {
     let changes = method != reqwest::Method::GET;
     let mut rq = http.request(method, url).timeout(Duration::from_secs(40)).bearer_auth(token).query(query);
     if url.starts_with(GRAPH) { rq = rq.header("Prefer", "outlook.body-content-type=\"text\""); }
+    if !version.is_empty() { rq = rq.header("If-Match", version); }
     if let Some(b) = body { rq = rq.json(&b); }
     let r = rq.send().await.map_err(|e| {
         let e = anyhow::Error::from(e.without_url());
@@ -98,6 +107,7 @@ async fn rest(http: &reqwest::Client, token: &str, method: reqwest::Method, url:
     if st == reqwest::StatusCode::UNAUTHORIZED { return Err(crate::remote_mcp::NeedsAuth(String::new()).into()); }
     let text = r.text().await.unwrap_or_default();
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if st == reqwest::StatusCode::PRECONDITION_FAILED { bail!("it was changed by someone else meanwhile; nothing was done. Look again first"); }
     if st == reqwest::StatusCode::TOO_MANY_REQUESTS { bail!("the mail service is limiting requests; stop and try later, do not retry now"); }
     if !st.is_success() { bail!("mail service error {}: {}", st.as_u16(), v["error"]["message"].as_str().unwrap_or("no details").chars().take(300).collect::<String>()); }
     Ok(v)
@@ -148,14 +158,23 @@ async fn gmail(http: &reqwest::Client, token: &str, method: &str, p: &Value) -> 
                 format!("in:{} {} {}", if s(p, "folder").is_empty() { "inbox".into() } else { s(p, "folder").to_lowercase() }, if p["unread"] == true { "is:unread" } else { "" },
                     p["since"].as_i64().map(|t| format!("after:{t}")).unwrap_or_default())
             };
-            let l = get("/messages".into(), vec![("q", q), ("maxResults", limit(p).to_string())]).await?;
-            let mut rows = vec![];
-            for m in l["messages"].as_array().into_iter().flatten() {
-                if p["known"].as_array().map(|k| k.contains(&m["id"])).unwrap_or(false) { rows.push(json!({"id": m["id"]})); continue; }
-                let m = get(format!("/messages/{}", id(m, "id")?), vec![("format", "metadata".into())]).await?;
-                rows.push(gmail_row(&m));
+            let watch = p["watch"] == true;
+            let (mut rows, mut page, mut fresh, mut more) = (vec![], String::new(), 0, false);
+            for _ in 0..if watch { WATCH_PAGES } else { 1 } {
+                let mut query = vec![("q", q.clone()), ("maxResults", limit(p).to_string())];
+                if !page.is_empty() { query.push(("pageToken", page.clone())); }
+                let l = get("/messages".into(), query).await?;
+                for m in l["messages"].as_array().into_iter().flatten() {
+                    if p["known"].as_array().map(|k| k.contains(&m["id"])).unwrap_or(false) { rows.push(json!({"id": m["id"]})); continue; }
+                    if watch && fresh == WATCH_NEW { more = true; break; } // the rest comes with the next look
+                    fresh += 1;
+                    let m = get(format!("/messages/{}", id(m, "id")?), vec![("format", "metadata".into())]).await?;
+                    rows.push(gmail_row(&m));
+                }
+                page = s(&l, "nextPageToken").to_string();
+                if more || page.is_empty() { break; }
             }
-            json!(rows)
+            if watch { json!({"messages": rows, "more": more || !page.is_empty()}) } else { json!(rows) }
         }
         "read" => {
             let m = get(format!("/messages/{}", id(p, "id")?), vec![("format", "full".into())]).await?;
@@ -236,8 +255,17 @@ async fn outlook(http: &reqwest::Client, token: &str, method: &str, p: &Value) -
             // Graph refuses this filter together with a sort on another field; newest first is the default
             let filter: Vec<String> = [(p["unread"] == true).then(|| "isRead eq false".into()), p["since"].as_i64().map(|t| format!("receivedDateTime ge {}", iso(t)))].into_iter().flatten().collect();
             if !filter.is_empty() { q.push(("$filter", filter.join(" and "))); }
-            let r = call(M::GET, format!("/mailFolders/{folder}/messages"), q, None).await?;
-            json!(r["value"].as_array().into_iter().flatten().map(outlook_row).collect::<Vec<_>>())
+            let watch = p["watch"] == true;
+            let (mut rows, mut more) = (vec![], false);
+            for n in 0..if watch { WATCH_PAGES as u64 } else { 1 } {
+                let mut q = q.clone();
+                if n > 0 { q.push(("$skip", (n * limit(p)).to_string())); }
+                let r = call(M::GET, format!("/mailFolders/{folder}/messages"), q, None).await?;
+                rows.extend(r["value"].as_array().into_iter().flatten().map(outlook_row));
+                more = r["@odata.nextLink"].is_string();
+                if !more { break; }
+            }
+            if watch { json!({"messages": rows, "more": more}) } else { json!(rows) }
         }
         "search" => {
             let q = s(p, "query").replace(['"', '\\'], " ");
@@ -369,11 +397,19 @@ async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &str, m
         let from = if s(p, "from").is_empty() { crate::store::now() as i64 } else { when(s(p, "from")).context("from")?.0 };
         let to = if s(p, "to").is_empty() { from + 7 * 86400 } else { let (t, date) = when(s(p, "to")).context("to")?; t + if date { 86400 } else { 0 } };
         if to <= from { bail!("'to' must be after 'from'"); }
-        let r = if g { call(M::GET, "/events".into(), vec![("timeMin", iso(from)), ("timeMax", iso(to)), ("singleEvents", "true".into()), ("orderBy", "startTime".into()), ("maxResults", "100".into())], None).await? }
-            else { call(M::GET, "/calendarView".into(), vec![("startDateTime", iso(from)), ("endDateTime", iso(to)), ("$orderby", "start/dateTime".into()), ("$top", "100".into()),
-                ("$select", "id,subject,start,end,isAllDay,location,bodyPreview,attendees".into())], None).await? };
-        let rows = r[if g { "items" } else { "value" }].as_array().into_iter().flatten().map(|e| event_row(kind, e)).collect::<Vec<_>>();
-        return Ok(json!({"events": rows, "more": r["nextPageToken"].is_string() || r["@odata.nextLink"].is_string()}));
+        let (mut rows, mut page, mut more) = (vec![], String::new(), false);
+        for n in 0..10 {
+            let mut q = if g { vec![("timeMin", iso(from)), ("timeMax", iso(to)), ("singleEvents", "true".into()), ("orderBy", "startTime".into()), ("maxResults", "100".into())] } else { vec![("startDateTime", iso(from)), ("endDateTime", iso(to)), ("$orderby", "start/dateTime".into()), ("$top", "100".into()),
+                ("$select", "id,subject,start,end,isAllDay,location,bodyPreview,attendees".into())] };
+            if g && !page.is_empty() { q.push(("pageToken", page.clone())); }
+            if !g && n > 0 { q.push(("$skip", (n * 100).to_string())); }
+            let r = call(M::GET, if g { "/events" } else { "/calendarView" }.into(), q, None).await?;
+            rows.extend(r[if g { "items" } else { "value" }].as_array().into_iter().flatten().map(|e| event_row(kind, e)));
+            page = s(&r, "nextPageToken").to_string();
+            more = !page.is_empty() || r["@odata.nextLink"].is_string();
+            if !more { break; }
+        }
+        return Ok(json!({"events": rows, "more": more}));
     }
     if method == "calendar_add" {
         let e = call(M::POST, "/events".into(), quiet(), Some(event_body(kind, p, true)?)).await?;
@@ -383,7 +419,9 @@ async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &str, m
     let body = if method == "calendar_update" { Some(event_body(kind, p, false)?) } else { None };
     let old = call(M::GET, path.clone(), vec![], None).await?;
     if old["attendees"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { bail!("this event has other attendees, so only the human may change it; nothing was done"); }
-    let e = call(if body.is_some() { M::PATCH } else { M::DELETE }, path, quiet(), body).await?;
+    let version = s(&old, if g { "etag" } else { "@odata.etag" });
+    if version.is_empty() { bail!("the calendar did not say which version this is; nothing was done"); }
+    let e = rest_if(http, token, if body.is_some() { M::PATCH } else { M::DELETE }, &format!("{base}{path}"), &quiet(), body, version).await?;
     Ok(if method == "calendar_update" { json!({"ok": true, "event": event_row(kind, &e)}) } else { json!({"ok": true, "deleted": event_row(kind, &old)}) })
 }
 
@@ -444,9 +482,14 @@ mod tests {
     async fn fake_calendar() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>) {
         let (l, log) = (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
         let (base, l2) = (format!("http://{}", l.local_addr().unwrap()), log.clone());
-        let app = axum::Router::new().fallback(move |m: axum::http::Method, u: axum::http::Uri, b: String| async move {
+        let app = axum::Router::new().fallback(move |m: axum::http::Method, u: axum::http::Uri, h: axum::http::HeaderMap, b: String| async move {
             l2.lock().unwrap().push((m.to_string(), u.to_string(), b));
-            let ev = |who: Value| json!({"id": "e1", "summary": "Old", "subject": "Old", "start": {"dateTime": "2026-12-03T14:00:00"}, "end": {"dateTime": "2026-12-03T15:00:00"}, "attendees": who});
+            if m == "PATCH" || m == "DELETE" {
+                assert_eq!(h["if-match"], "\"v1\"");
+                // someone added a guest after the check
+                if u.path().ends_with("raced") { return (axum::http::StatusCode::PRECONDITION_FAILED, axum::Json(json!({}))); }
+            }
+            let ev = |who: Value| json!({"id": "e1", "etag": "\"v1\"", "@odata.etag": "\"v1\"", "summary": "Old", "subject": "Old", "start": {"dateTime": "2026-12-03T14:00:00"}, "end": {"dateTime": "2026-12-03T15:00:00"}, "attendees": who});
             let (code, v) = if u.path().ends_with("locked") { (403, json!({"error": {"message": "Request had insufficient authentication scopes."}})) }
                 else if u.path().ends_with("shared") { (200, ev(json!([{"email": "a@x.io"}]))) }
                 else if m == "GET" && !u.path().contains("/events/") { (200, json!({"items": [ev(Value::Null)], "value": [ev(json!([]))]})) }
@@ -480,6 +523,8 @@ mod tests {
                 assert!(call(m, p).await.unwrap_err().to_string().contains("other attendees"));
             }
             assert!(log.lock().unwrap().drain(..).all(|x| x.0 == "GET"));
+            assert!(call("calendar_delete", json!({"id": "raced"})).await.unwrap_err().to_string().contains("nothing was done"));
+            log.lock().unwrap().clear();
             // a sign-in without the calendar scope
             assert_eq!(call("calendar_delete", json!({"id": "locked"})).await.unwrap_err().to_string(), NO_CALENDAR);
             log.lock().unwrap().clear();

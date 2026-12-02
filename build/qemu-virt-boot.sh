@@ -75,6 +75,8 @@ check "broker socket root:agentsock 660"   "stat -c %U:%G:%a /run/piagent/broker
 check "browser runs as its own user"         "ps -o user= -C chromium | sort -u | grep -qx agentweb && ! ps -o user= -C chromium | grep -qx agent"
 check "agent cannot read the browser profile" "SUDO -u agent ls /var/lib/agentweb 2>&1 | grep -q \"Permission denied\""
 check "agent cannot reach the browser control port" "! SUDO -u agent curl -sS -m 5 http://127.0.0.1:9222/json/version"
+check "agent cannot see the browser screen"     "! SUDO -u agent bash -c \"exec 3<>/dev/tcp/127.0.0.1/5902\""
+check "broker (root) reaches the browser screen" "SUDO bash -c \"exec 3<>/dev/tcp/127.0.0.1/5902; head -c 3 <&3\" | grep -q RFB"
 check "broker (root) reaches the control port"  "SUDO curl -fsS -m 10 http://127.0.0.1:9222/json/version | grep -q Browser"
 check "web token unreadable for agent"     "SUDO -u agent cat /var/lib/piagent/web.token 2>&1 | grep -q \"Permission denied\""
 check "keys unreadable for agent"          "SUDO -u agent cat /etc/piagent/keys.env 2>&1 | grep -q \"Permission denied\""

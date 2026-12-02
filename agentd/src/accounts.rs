@@ -202,10 +202,12 @@ impl Accounts {
             .map(|(id, a)| (id.clone(), s(a, "who").to_string())).collect()
     }
 
-    /// Newest unread messages. `known` ids come back without details; IMAP ignores `since`.
-    pub async fn unread(&self, id: &str, since: f64, known: &[Value]) -> anyhow::Result<Vec<Value>> {
-        let r: Value = serde_json::from_str(&self.call(&json!({"service": id, "method": "list", "params": {"unread": true, "limit": 50, "since": since as i64, "known": known}})).await?)?;
-        r["messages"].as_array().or(r.as_array()).cloned().context("unexpected answer from the mail service")
+    /// Unread messages since a time (IMAP: after a message number), and whether some are still left to read.
+    /// `known` ids come back without details.
+    pub async fn unread(&self, id: &str, since: f64, known: &[Value], uid: u64) -> anyhow::Result<(Vec<Value>, bool)> {
+        let p = json!({"unread": true, "limit": 50, "since": since as i64, "known": known, "watch": true, "after_uid": uid});
+        let r: Value = serde_json::from_str(&self.call(&json!({"service": id, "method": "list", "params": p})).await?)?;
+        Ok((r["messages"].as_array().cloned().context("unexpected answer from the mail service")?, r["more"] == true))
     }
 
     // ------------------------------------------------------------ calls

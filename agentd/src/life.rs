@@ -26,7 +26,10 @@ use std::time::Duration;
 const MAX_FILE: usize = 16 << 20;
 const MAX_BODY: usize = 512 << 10;
 /// Mail ids remembered per account, and mails per inbox-watch turn.
-const MAX_SEEN: usize = 500;
+/// More than one look can return (500), so a backlog is never forgotten and repeated.
+const MAX_SEEN: usize = 2000;
+/// Mails waiting for a turn; beyond this the human is told to look themselves.
+const MAX_WAITING: usize = 1000;
 const MAX_MAILS: usize = 60;
 /// Characters in a page upkeep writes, and people pages it sees at once.
 const MAX_PAGE: usize = 2000;
@@ -675,10 +678,11 @@ impl Broker {
             }
             _ => st["fails"] = json!(0),
         }
+        batch.extend(st["waiting"].as_array().cloned().unwrap_or_default());
         // an account waiting for a new sign-in keeps its place
         let mut accounts = st["accounts"].as_object().cloned().unwrap_or_default();
         accounts.retain(|id, _| self.accounts.has(id));
-        let (mut errors, mut full) = (vec![], false);
+        let mut errors = vec![];
         for (id, who) in &boxes {
             let mut a = accounts.get(id).cloned().unwrap_or(json!({}));
             if a["who"] != json!(who) { a = json!({"who": who}); }
@@ -686,15 +690,17 @@ impl Broker {
             // overlap by an hour: mail can be indexed late, and known ids are skipped
             let (t, since) = (now(), a["since"].as_f64().unwrap_or(now()) - 3600.0);
             let known = a["seen"].as_array().cloned().unwrap_or_default();
-            match self.accounts.unread(id, since, &known).await {
-                Ok(rows) => {
+            match self.accounts.unread(id, since, &known, a["uid"].as_u64().unwrap_or(0)).await {
+                Ok((rows, more)) => {
+                    let first = a["since"].is_null();
                     let new = new_mail(&mut a, &rows);
-                    full |= new.len() >= 50;
                     batch.extend(new.iter().map(|r| {
                         let from = r["from"].as_str().map(String::from).unwrap_or_else(|| r["from"].to_string()); // a list over IMAP
                         json!({"account": id, "id": r["id"], "from": line(&from, 200), "subject": line(s(r, "subject"), 300), "date": r["date"], "preview": line(s(r, "preview"), 300)})
                     }));
-                    (a["since"], a["fails"], a["retry_at"]) = (json!(t), json!(0), Value::Null);
+                    // with more left, the same window is read again and what is known is skipped
+                    if first || !more { a["since"] = json!(t); }
+                    (a["fails"], a["retry_at"]) = (json!(0), Value::Null);
                 }
                 Err(e) => {
                     let fails = a["fails"].as_u64().unwrap_or(0) + 1;
@@ -705,8 +711,11 @@ impl Broker {
             accounts.insert(id.clone(), a);
         }
         let found = batch.len();
-        full |= found > MAX_MAILS;
-        batch.truncate(MAX_MAILS);
+        // what does not fit in this turn is kept for the next one
+        let mut waiting = if found > MAX_MAILS { batch.split_off(MAX_MAILS) } else { vec![] };
+        let full = waiting.len() > MAX_WAITING;
+        waiting.truncate(MAX_WAITING);
+        st["waiting"] = json!(waiting);
         st["accounts"] = Value::Object(accounts);
         (st["task"], st["retry_at"]) = (Value::Null, Value::Null);
         if !batch.is_empty() { st["task"] = self.submit(&mail_prompt(&batch, full, s(&self.prefs(), "notes")), "mail", "watcher", true, false, "", "")["id"].clone(); }
@@ -973,7 +982,7 @@ mod tests {
         st["since"] = json!(1.0);
         assert_eq!(new_mail(&mut st, &rows(&["c", "b", "a"])), rows(&["c"]));
         assert!(new_mail(&mut st, &rows(&["c", "b", "a"])).is_empty());
-        for n in 0..40 { new_mail(&mut st, &rows(&(0..50).map(|i| format!("{n}-{i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>())); }
+        for n in 0..80 { new_mail(&mut st, &rows(&(0..50).map(|i| format!("{n}-{i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>())); }
         assert_eq!(st["seen"].as_array().unwrap().len(), MAX_SEEN);
         // IMAP: an old message that moves up the list, or a renumbered mailbox, is not new mail
         let im = |v: u64, ns: &[u64]| ns.iter().map(|n| json!({"id": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!(["INBOX", v, n]).to_string())})).collect::<Vec<_>>();

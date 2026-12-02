@@ -267,7 +267,7 @@ fn metadata(message: &mail_parser::Message<'_>, id: &Id, read: bool) -> Value {
     })
 }
 
-fn list(imap: &mut Imap, folder: &str, criteria: &str, limit: usize) -> Result<Value> {
+fn list(imap: &mut Imap, folder: &str, criteria: &str, limit: usize, oldest: bool) -> Result<Value> {
     let validity = mailbox(imap, folder, false)?
         .uid_validity
         .context("missing UIDVALIDITY")?;
@@ -277,7 +277,7 @@ fn list(imap: &mut Imap, folder: &str, criteria: &str, limit: usize) -> Result<V
     let mut uids: Vec<_> = checked(imap.uid_search(criteria), "search")?
         .into_iter()
         .collect();
-    uids.sort_unstable_by(|a, b| b.cmp(a));
+    uids.sort_unstable_by(|a, b| if oldest { a.cmp(b) } else { b.cmp(a) });
     uids.truncate(limit);
     if uids.is_empty() {
         return Ok(json!({"messages": []}));
@@ -588,12 +588,16 @@ async fn dispatch(
                     "CHARSET UTF-8 "
                 };
                 format!("{charset}TEXT {}", quoted(query)?)
+            } else if let Some(uid) = p["after_uid"].as_u64().filter(|n| *n > 0 && *n < u32::MAX as u64) {
+                // the inbox watch goes forward from the last message it saw, so none is skipped
+                format!("UNSEEN UID {}:*", uid + 1)
             } else if flag(p, "unread", false)? {
                 "UNSEEN".into()
             } else {
                 "ALL".into()
             };
-            imap_call(a, tls, move |imap| list(imap, &folder, &criteria, limit)).await
+            let oldest = p["after_uid"].as_u64().unwrap_or(0) > 0;
+            imap_call(a, tls, move |imap| list(imap, &folder, &criteria, limit, oldest)).await
         }
         "read" => {
             let id = Id::decode(required(p, "id")?)?;

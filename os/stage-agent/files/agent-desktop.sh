@@ -28,11 +28,5 @@ dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_SESSION_TYPE XD
 
 wayvnc -C /dev/null 127.0.0.1 5901 &
 websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901 &
-# The browser runs as its own user (piagent-browser.service); let exactly that user draw here.
-if id agentweb >/dev/null 2>&1; then
-	setfacl -m u:agentweb:x "${XDG_RUNTIME_DIR}"
-	setfacl -m u:agentweb:rw "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}"
-fi
-
 # If a component exits, systemd clears the service cgroup before restarting.
 wait -n

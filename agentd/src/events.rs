@@ -30,9 +30,14 @@ pub fn hhmm(t: f64) -> String { let tm = local(t); format!("{:02}:{:02}", tm.tm_
 pub fn local_date(t: f64) -> String { let tm = local(t); format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday) }
 /// The last time it was `at` (HH:MM, local) at or before `t`.
 pub fn last_time(at: &str, t: f64) -> f64 {
-    let (tm, at) = (local(t), minutes(at).unwrap_or(0.0));
-    let today = t - ((tm.tm_hour * 60 + tm.tm_min) as f64 - at) * 60.0 - tm.tm_sec as f64 - t.fract();
-    if today > t { today - 86400.0 } else { today }
+    let at = minutes(at).unwrap_or(0.0) as i32;
+    // mktime works on the local calendar, so days of 23 or 25 hours come out right (a skipped time moves forward)
+    let on = |days_ago: i32| {
+        let mut tm = local(t);
+        (tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (tm.tm_mday - days_ago, at / 60, at % 60, 0, -1);
+        unsafe { libc::mktime(&mut tm) as f64 }
+    };
+    if on(0) > t { on(1) } else { on(0) }
 }
 pub fn minutes(x: &str) -> Option<f64> { x.split_once(':').and_then(|(h, m)| Some(h.parse::<f64>().ok()? * 60.0 + m.parse::<f64>().ok()?)) }
 

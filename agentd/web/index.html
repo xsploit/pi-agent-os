@@ -148,7 +148,7 @@ const state = {
   page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
   profile: {}, library: 'Spaces', attachments: [], drafts: new Map(), approvals: new Map(),
   steps: new Map(), events: [], tasks: new Map(), options: new Map(), chatVersion: 0,
-  busy: false, uploads: 0, briefings: [], recognition: null, call: null, voice: '', previousFocus: null
+  screen: 'browser', busy: false, uploads: 0, briefings: [], recognition: null, call: null, voice: '', previousFocus: null
 };
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const asText = value => value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
@@ -1295,7 +1295,13 @@ function drawScreen(target) {
   toggle.id = 'take-over';
   toggle.onchange = updateScreen;
   wrapper.prepend(toggle);
-  target.append(el('h2', '', 'Live agent screen'), frame, wrapper);
+  const choose = row(...[['browser', 'Browser'], ['desktop', 'Desktop']].map(([id, label]) => {
+    const tab = button(label, () => { state.screen = id; return refreshPanel(); }, 'pill');
+    tab.setAttribute('aria-pressed', String(state.screen === id));
+    return tab;
+  }));
+  choose.classList.add('tabsrow');
+  target.append(el('h2', '', 'Live agent screen'), choose, frame, wrapper);
   updateScreen();
 }
 function updateScreen() {
@@ -1304,9 +1310,9 @@ function updateScreen() {
   const input = $('take-over').checked;
   const settings = new URLSearchParams({
     autoconnect:'1', resize:'scale', view_only:input ? '0' : '1',
-    path:'ws?token=' + encodeURIComponent(state.token)
+    path:'ws?show=' + state.screen + '&token=' + encodeURIComponent(state.token)
   });
-  frame.src = '/screen/vnc.html?input=' + Number(input) + '#' + settings;
+  frame.src = '/screen/vnc.html?input=' + Number(input) + '&show=' + state.screen + '#' + settings;
 }
 
 

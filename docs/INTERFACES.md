@@ -53,6 +53,7 @@ One Rust binary, `/usr/bin/agentd` (aarch64, built from `agentd/`). `/usr/bin/ag
 | 47800 | broker web UI + `/api/rpc` + `/api/events` (SSE) + `/mcp` |
 | 9222 | the agent's Chromium DevTools (CDP) |
 | 5901 | wayvnc of the agent's own desktop |
+| 5902 | wayvnc of the isolated browser (user `agentweb`); like 9222, root only by `browser.nft` |
 | 6080 | noVNC (websockify → 5901), local use only. The web UI does not embed it: the broker serves noVNC from `/usr/share/novnc` at `/screen/` and bridges `/screen/ws` (token required) to 5901 |
 
 ## systemd units

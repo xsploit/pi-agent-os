@@ -18,7 +18,9 @@ use tokio_stream::wrappers::BroadcastStream;
 /// agent-owned websockify on 6080: they run on the origin that holds the human's
 /// token, so agent-controlled script there could approve its own actions.
 const NOVNC: &str = "/usr/share/novnc";
-const AGENT_VNC: &str = "127.0.0.1:5901";
+/// The agent's own desktop, and the isolated browser's screen (root only, see browser.nft).
+const DESKTOP_VNC: &str = "127.0.0.1:5901";
+const BROWSER_VNC: &str = "127.0.0.1:5902";
 
 const UI: &str = include_str!("../web/index.html");
 
@@ -87,7 +89,7 @@ async fn screen_file(Path(path): Path<String>) -> Response {
 /// Authenticated bridge from the browser's WebSocket to the agent's VNC server.
 async fn screen_ws(State(w): State<Web>, h: HeaderMap, uri: axum::http::Uri, up: WebSocketUpgrade) -> Response {
     if human(&w, &h, query_token(uri.query())).is_none() { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
-    let Ok(vnc) = tokio::net::TcpStream::connect(AGENT_VNC).await else { return (StatusCode::BAD_GATEWAY, "agent screen is not running").into_response() };
+    let Ok(vnc) = tokio::net::TcpStream::connect(if uri.query().unwrap_or("").split('&').any(|x| x == "show=browser") { BROWSER_VNC } else { DESKTOP_VNC }).await else { return (StatusCode::BAD_GATEWAY, "agent screen is not running").into_response() };
     up.protocols(["binary"]).on_upgrade(move |ws| bridge(ws, vnc))
 }
 
