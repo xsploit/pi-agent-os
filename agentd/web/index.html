@@ -1,1 +1,1089 @@
-<!doctype html><title>Pi Agent</title><p>UI is being built.</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src http://127.0.0.1:6080; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>Pi Agent OS</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #121719;
+  --rail: #171d20;
+  --surface: #1e2529;
+  --raised: #263035;
+  --line: #37434a;
+  --ink: #ecf1f2;
+  --muted: #aab8be;
+  --accent: #a6e3cd;
+  --accent-bg: #27433c;
+  --on-accent: #122d25;
+  --warn: #ffd498;
+  --warn-bg: #2f261b;
+  --warn-line: #80613b;
+  --danger: #ffaaa8;
+  --pad: clamp(12px, 3vw, 24px);
+  font: 14px/1.5 system-ui, sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f4f7f6;
+    --rail: #edf2f1;
+    --surface: #fff;
+    --raised: #e8efee;
+    --line: #bdcdcc;
+    --ink: #17282a;
+    --muted: #4e646b;
+    --accent: #12634e;
+    --accent-bg: #d8eee7;
+    --on-accent: #fff;
+    --warn: #77450c;
+    --warn-bg: #fff2db;
+    --warn-line: #b48950;
+    --danger: #9e2a29;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.15rem; }
+h3 { font-size: 1rem; }
+a, .table-link { color: var(--accent); }
+button, input, textarea, select {
+  font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; min-width: 0;
+}
+button { cursor: pointer; min-height: 40px; font-weight: 600; }
+button:hover { background: var(--raised); }
+button:disabled { opacity: .6; cursor: default; }
+button.primary { background: var(--accent); color: var(--on-accent); }
+button.danger, .notice { color: var(--danger); }
+textarea { width: 100%; resize: vertical; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+summary { cursor: pointer; width: fit-content; color: var(--muted); }
+code, pre { font: .93rem/1.45 ui-monospace, Consolas, monospace; }
+code { background: var(--raised); border-radius: 4px; padding: 1px 4px; }
+pre { margin: 5px 0 0; padding: 7px 10px; background: var(--bg); border-radius: 7px; }
+pre code { background: none; padding: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wrap, .preserve, pre, .steps li, .result p, td { overflow-wrap: anywhere; }
+.preserve, pre, .steps li, .result p { white-space: pre-wrap; }
+.muted, .empty, .task-meta, .thought, .tool-done, .step-time, dt { color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.spread { justify-content: space-between; }
+.stack, .field { display: grid; gap: 10px; }
+.field { gap: 4px; }
+.small, .task-meta, .step-time, dt, th { font-size: .85rem; }
+.app { height: 100vh; height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / 148px minmax(0, 1fr); }
+.top {
+  grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 16px; background: var(--rail); border-bottom: 1px solid var(--line);
+}
+.brand, .status { display: flex; align-items: center; gap: 8px; }
+.brand { font-weight: 700; }
+.mark {
+  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px;
+  color: var(--accent); background: var(--accent-bg); font-size: 1.3rem;
+}
+.status { color: var(--muted); font-size: .82rem; }
+.chip { width: fit-content; background: var(--raised); border-radius: 20px; padding: 3px 9px; font-size: .8rem; font-weight: 650; }
+.chip[data-state="connected"], .chip[data-state="done"], .chip[data-state="active"],
+nav button[aria-current] { color: var(--accent); background: var(--accent-bg); }
+.chip[data-state="running"], .chip[data-state="paused"], .chip.warning { color: var(--warn); background: var(--warn-bg); }
+.chip[data-state="failed"], .chip[data-state="disconnected"] { color: var(--danger); }
+nav { display: grid; align-content: start; gap: 4px; padding: 16px 10px; background: var(--rail); border-right: 1px solid var(--line); }
+nav button { text-align: left; background: transparent; color: var(--muted); border-color: transparent; }
+main, #chat { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.approvals { background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); }
+.approvals, .notice, .composer { padding: 8px var(--pad); }
+.approval-title { color: var(--warn); margin-bottom: 4px; }
+.approval-list { display: grid; gap: 8px; max-height: 47dvh; overflow: auto; padding: 3px; }
+.approval, .card { background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; }
+.approval { border-color: var(--warn-line); border-left-width: 3px; display: grid; gap: 6px; }
+.approval pre { max-height: 8rem; overflow: auto; }
+.approval input { display: block; width: min(100%, 370px); margin-top: 4px; }
+.card > * + *, .result > * + * { margin-top: 8px; }
+.panel, .conversation { flex: 1; min-height: 0; overflow: auto; padding: var(--pad); }
+.content { max-width: 880px; margin-inline: auto; }
+.panel h1 { margin-bottom: 12px; }
+#chat { padding: 0; overflow: hidden; }
+#chat h1 { padding: 8px var(--pad); margin: 0; }
+.conversation { padding-top: 3px; }
+.conversation .content { display: grid; gap: 10px; }
+.prompt { font-size: 1.05rem; font-weight: 650; }
+.steps { list-style: none; display: grid; gap: 6px; padding: 0; margin-bottom: 0; }
+.steps li { padding-left: 8px; border-left: 2px solid var(--line); }
+.step-time { display: block; }
+.result:not(:empty) { border-top: 1px solid var(--line); padding-top: 8px; }
+.composer { border-top: 1px solid var(--line); background: var(--rail); }
+.composer .content { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 5px 8px; }
+.composer textarea { min-height: 40px; max-height: 30vh; }
+.composer .small { grid-column: 1 / -1; }
+.table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); text-align: left; }
+th, td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); background: var(--rail); }
+#task-detail { margin-top: 10px; }
+#audit-table { min-width: 530px; }
+.table-link { padding: 0; border: 0; min-height: 30px; text-align: left; }
+.check { display: flex; align-items: center; gap: 7px; min-height: 40px; }
+.check input { accent-color: var(--accent); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; align-items: end; }
+.fact-grid { display: grid; gap: 8px; }
+iframe { width: 100%; aspect-ratio: 16 / 10; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.auth { width: min(430px, calc(100% - 32px)); margin: 12vh auto; padding: 20px; }
+@media (max-width: 600px) {
+  .top { padding: 8px 12px; }
+  .status { flex-direction: column; align-items: flex-end; gap: 2px; }
+  .app { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  nav {
+    grid-row: 3; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line);
+  }
+  nav button { padding: 4px 1px; text-align: center; font-size: .78rem; min-height: 44px; }
+  .approval-list { max-height: 50dvh; }
+  .approval button { min-height: 44px; }
+  .composer .small { display: none; }
+}
+</style>
+</head>
+<body>
+<section id="auth" class="auth card" aria-labelledby="auth-title" hidden>
+  <h1 id="auth-title">Pi Agent OS</h1>
+  <p>Open this from the Pi's agent launcher (Super+Space) or run <code>agent</code> in a terminal.</p>
+</section>
+<div id="app" class="app" hidden>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true">π</span> Pi Agent OS</div>
+    <div class="status" role="status">
+      <span id="connection" class="chip" data-state="disconnected">Disconnected</span>
+      <span id="counts">— queued · — running</span>
+    </div>
+  </header>
+  <nav aria-label="Agent panels">
+    <button type="button" data-panel="chat" aria-controls="chat" aria-current="page">Chat</button>
+    <button type="button" data-panel="tasks" aria-controls="tasks">Tasks</button>
+    <button type="button" data-panel="goals" aria-controls="goals">Goals</button>
+    <button type="button" data-panel="memory" aria-controls="memory">Memory</button>
+    <button type="button" data-panel="activity" aria-controls="activity">Activity</button>
+    <button type="button" data-panel="settings" aria-controls="settings">Settings</button>
+  </nav>
+  <main>
+    <section id="approvals" class="approvals" aria-labelledby="approval-title" hidden>
+      <h2 id="approval-title" class="approval-title">Approval required</h2>
+      <div id="approval-list" class="approval-list" tabindex="0"></div>
+    </section>
+    <p id="announcement" class="sr-only" role="status"></p>
+    <p id="notice" class="notice" role="alert" hidden></p>
+    <section id="chat" class="panel" aria-labelledby="chat-title">
+      <h1 id="chat-title">Chat</h1>
+      <div id="conversation" class="conversation" tabindex="0" aria-label="Conversation">
+        <div class="content"><p id="chat-empty" class="empty">Loading tasks…</p></div>
+      </div>
+      <form id="composer" class="composer">
+        <div class="content">
+          <label for="prompt" class="sr-only">Message to the agent</label>
+          <textarea id="prompt" placeholder="Ask the agent…" rows="1" required></textarea>
+          <button id="send" class="primary" type="submit">Send</button>
+          <p class="small muted">Enter to send · Shift+Enter for a new line</p>
+        </div>
+      </form>
+    </section>
+    <section id="tasks" class="panel" aria-labelledby="tasks-title" hidden>
+      <div class="content">
+        <h1 id="tasks-title">Tasks</h1>
+        <div class="table-wrap" tabindex="0" aria-label="Recent tasks">
+          <table id="tasks-table">
+            <thead><tr><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
+            <tbody id="task-rows"></tbody>
+          </table>
+        </div>
+        <section id="task-detail" class="stack" aria-label="Task details" tabindex="-1" hidden></section>
+      </div>
+    </section>
+    <section id="goals" class="panel" aria-labelledby="goals-title" hidden>
+      <div class="content">
+        <h1 id="goals-title">Goals</h1>
+        <div class="stack">
+          <form id="goal-form" class="card">
+            <h2>Add goal</h2>
+            <label class="field">Goal<textarea id="goal-text" rows="2" required></textarea></label>
+            <div class="form-grid">
+              <label class="field">Schedule<select id="schedule"><option value="interval">Repeat every</option><option value="daily">Daily at</option></select></label>
+              <label id="interval-field" class="field">Interval<input id="interval" type="number" min="1" step="1" value="30" required></label>
+              <label id="unit-field" class="field">Unit<select id="unit"><option value="60">Minutes</option><option value="3600">Hours</option></select></label>
+              <label id="time-field" class="field" hidden>Time on the Pi<input id="daily-time" type="time" value="09:00" disabled></label>
+            </div>
+            <label class="check"><input id="allow-actions" type="checkbox"> Allow actions (otherwise read-only)</label>
+            <button id="add-goal" type="submit" class="primary">Add goal</button>
+          </form>
+          <div id="goal-list" class="stack"></div>
+        </div>
+      </div>
+    </section>
+    <section id="memory" class="panel" aria-labelledby="memory-title" hidden>
+      <div class="content">
+        <h1 id="memory-title">Memory</h1>
+        <div class="stack">
+          <form id="memory-form" class="card">
+            <h2>Save memory</h2>
+            <label class="field">Key<input id="memory-key" required></label>
+            <label class="field">Value<textarea id="memory-value" rows="2"></textarea></label>
+            <button id="save-memory" class="primary" type="submit">Save memory</button>
+          </form>
+          <div id="memory-list" class="stack"></div>
+        </div>
+      </div>
+    </section>
+    <section id="activity" class="panel" aria-labelledby="activity-title" hidden>
+      <div class="content">
+        <h1 id="activity-title">Activity</h1>
+        <div class="stack">
+          <section class="card">
+            <h2>Live OS events</h2>
+            <p id="os-empty" class="empty">No OS events received.</p>
+            <ol id="os-feed" class="steps" aria-label="OS events"></ol>
+          </section>
+          <section class="stack">
+            <div class="row spread"><h2>Audit log</h2><button type="button" id="refresh-audit">Refresh</button></div>
+            <div class="table-wrap" tabindex="0" aria-label="Audit log">
+              <table id="audit-table">
+                <thead><tr><th scope="col">Time</th><th scope="col">Caller</th><th scope="col">Tool</th><th scope="col">Decision</th><th scope="col">OK</th><th scope="col">Summary</th></tr></thead>
+                <tbody id="audit-rows"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+    <section id="settings" class="panel" aria-labelledby="settings-title" hidden>
+      <div class="content">
+        <h1 id="settings-title">Settings</h1>
+        <div class="stack">
+          <section class="card"><h2>Broker</h2><dl id="settings-status" class="fact-grid"></dl></section>
+          <section class="card"><h2>Saved approval rules</h2><div id="rule-list" class="stack"></div></section>
+          <section class="card">
+            <h2>Agent screen</h2>
+            <p class="muted">The screen connection only works on the Pi itself.</p>
+            <label class="check"><input id="take-over" type="checkbox"> Take over (enable input)</label>
+            <iframe id="agent-screen" title="Agent screen" referrerpolicy="no-referrer"></iframe>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<template id="task-card">
+  <article class="card">
+    <div class="row spread"><span class="task-meta wrap"></span><span class="chip"></span></div>
+    <p class="prompt preserve"></p>
+    <ol class="steps" aria-label="Task steps"></ol>
+    <div class="result"></div>
+    <div class="row spread task-actions">
+      <details><summary>Task details</summary><p class="muted wrap"></p></details>
+      <button class="cancel" type="button">Cancel</button>
+    </div>
+  </article>
+</template>
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const tokenKey = 'piagent.web.token';
+let token = readToken();
+let stream;
+let retryTimer;
+let statusTimer;
+let reconnectDelay = 1000;
+let seenConnection = false;
+let panel = 'chat';
+let revision = 0;
+let selectedTask;
+let tableIds = [];
+const tasks = new Map();
+const approvals = new Map();
+const approvalUpdates = new Map();
+const refreshGeneration = new Map();
+const terminal = new Set(['done', 'failed', 'cancelled']);
+
+function readToken() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const incoming = params.get('token');
+  let saved = '';
+  try {
+    if (incoming) sessionStorage.setItem(tokenKey, incoming);
+    saved = sessionStorage.getItem(tokenKey);
+  } catch { /* The fragment still works when storage is disabled. */ }
+  if (params.has('token')) history.replaceState(history.state, '', location.pathname + location.search);
+  return incoming || saved || '';
+}
+
+function showAuth() {
+  token = '';
+  try { sessionStorage.removeItem(tokenKey); } catch { /* Storage may be disabled. */ }
+  stream?.close();
+  clearTimeout(retryTimer);
+  clearInterval(statusTimer);
+  $('app').hidden = true;
+  $('agent-screen').removeAttribute('src');
+  $('auth').hidden = false;
+}
+
+async function rpc(method, params = {}) {
+  const credential = token;
+  if (!credential) throw new Error('Open the agent launcher to reconnect.');
+  const response = await fetch('/api/rpc', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
+    body: JSON.stringify({ method, params }),
+    cache: 'no-store'
+  });
+  if (response.status === 401) {
+    showAuth();
+    throw new Error('Agent launcher required.');
+  }
+  if (!response.ok) throw new Error('Broker request failed (HTTP ' + response.status + ').');
+  const payload = await response.json();
+  if ('error' in payload) throw new Error(asText(payload.error));
+  return payload.result;
+}
+
+function el(tag, className, value) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (value != null) node.textContent = value;
+  return node;
+}
+
+function asText(value) {
+  return typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value);
+}
+
+function parseJSON(value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+function displayTime(value) {
+  if (value == null || value === '') return '—';
+  const date = new Date(typeof value === 'number' ? value * 1000 : value);
+  return Number.isNaN(date.getTime()) ? asText(value) :
+    date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function chip(value, className = '') {
+  const node = el('span', ('chip ' + className).trim(), value || 'unknown');
+  node.dataset.state = value || '';
+  return node;
+}
+
+function button(label, action, className = '') {
+  const node = el('button', className, label);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+
+function report(error) {
+  if (!token) return;
+  $('notice').textContent = error.message;
+  $('notice').hidden = false;
+}
+
+async function perform(controls, action) {
+  for (const control of controls) control.disabled = true;
+  $('notice').hidden = true;
+  try { await action(); } catch (error) { report(error); }
+  finally { for (const control of controls) control.disabled = false; }
+}
+
+const announce = message => { $('announcement').textContent = message; };
+
+// Each refresh gets the latest response for its view, even if requests overlap.
+async function refresh(method, params, render, key = method) {
+  const generation = (refreshGeneration.get(key) || 0) + 1;
+  refreshGeneration.set(key, generation);
+  const result = await rpc(method, params);
+  if (token && generation === refreshGeneration.get(key)) render(result);
+}
+
+function refreshStatus() {
+  return refresh('status', {}, status => {
+    const counts = (status.queued ?? '—') + ' queued · ' + (status.running ?? '—') + ' running';
+    if ($('counts').textContent !== counts) $('counts').textContent = counts;
+    if (panel === 'settings') renderSettings(status);
+  });
+}
+
+function setConnection(connected) {
+  const label = connected ? 'Connected' : 'Disconnected';
+  if ($('connection').textContent === label) return;
+  $('connection').dataset.state = label.toLowerCase();
+  $('connection').textContent = label;
+}
+
+function connect() {
+  if (!token) return;
+  const source = new EventSource('/api/events?token=' + encodeURIComponent(token));
+  stream = source;
+  source.onmessage = message => {
+    if (stream !== source || !token) return;
+    const event = parseJSON(message.data);
+    if (event && typeof event === 'object') handleEvent(event);
+  };
+  source.onopen = () => {
+    if (stream !== source || !token) return;
+    reconnectDelay = 1000;
+    setConnection(true);
+    // REST restores snapshots after any gap. The broker has no SSE replay.
+    syncBroker();
+    if (seenConnection) refreshPanel();
+    seenConnection = true;
+  };
+  source.onerror = () => {
+    if (stream !== source || !token) return;
+    source.close();
+    setConnection(false);
+    // EventSource does not expose HTTP status. RPC can distinguish 401.
+    refreshStatus().catch(() => {});
+    retryTimer = setTimeout(connect, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+  };
+}
+
+// Markdown supports a small, explicit set of constructs. All text stays in
+// text nodes, and links may only navigate to absolute HTTP(S) URLs.
+function renderInline(target, text) {
+  const pattern = /(\x60[^\x60\n]+\x60)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(([^)\s]+)\))/g;
+  let offset = 0;
+  for (const match of text.matchAll(pattern)) {
+    target.append(text.slice(offset, match.index));
+    if (match[1]) target.append(el('code', '', match[0].slice(1, -1)));
+    else if (match[2]) target.append(el('strong', '', match[0].slice(2, -2)));
+    else {
+      let url;
+      try { url = new URL(match[5]); } catch { /* Display the original text. */ }
+      if (url && ['http:', 'https:'].includes(url.protocol)) {
+        const link = el('a', '', match[4]);
+        link.href = url.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        target.append(link);
+      } else target.append(match[0]);
+    }
+    offset = match.index + match[0].length;
+  }
+  target.append(text.slice(offset));
+}
+
+function renderResult(target, result) {
+  target.replaceChildren();
+  if (!result) return;
+  const sections = asText(result).split(/^\s*\x60{3}[\w+.-]*[ \t]*\r?$/m);
+  sections.forEach((section, index) => {
+    if (index % 2) {
+      const pre = el('pre');
+      pre.append(el('code', '', section.replace(/^\r?\n|\r?\n$/g, '')));
+      target.append(pre);
+      return;
+    }
+    for (const text of section.trim().split(/\n[ \t]*\r?\n/)) {
+      if (!text) continue;
+      const paragraph = el('p');
+      renderInline(paragraph, text);
+      target.append(paragraph);
+    }
+  });
+}
+
+function preview(value) {
+  const text = asText(value);
+  return text.length > 200 ? text.slice(0, 200) + '…' : text;
+}
+
+function renderStep(step, showTime = false) {
+  const data = step.data ?? {};
+  const item = el('li');
+  if (showTime && step.ts != null) item.append(el('time', 'step-time', displayTime(step.ts)));
+  let text;
+  switch (step.kind) {
+    case 'tool_call':
+      text = '→ ' + asText(data.tool) + ' ' + preview(data.args);
+      break;
+    case 'thought':
+      item.className = 'thought';
+      text = asText(data.text ?? step.data);
+      break;
+    case 'review':
+      text = 'Review · ' + asText(data.verdict ?? step.data);
+      break;
+    case 'escalated':
+      item.append(chip('escalated to ' + (data.to || 'hard'), 'warning'));
+      text = data.why ? ' ' + asText(data.why) : '';
+      break;
+    case 'tool':
+      text = [data.tool, data.decision, data.risk, data.reason || preview(data.args)].filter(Boolean).join(' · ');
+      break;
+    case 'tool_done':
+      item.className = 'tool-done';
+      text = [data.tool, data.ok ? 'finished' : 'failed', data.preview].filter(Boolean).join(' · ');
+      break;
+    default:
+      text = step.kind + ' · ' + asText(step.data);
+  }
+  item.append(text);
+  return item;
+}
+
+function taskRecord(id) {
+  if (!tasks.has(id)) tasks.set(id, { task: { id }, version: 0, live: [], log: [] });
+  return tasks.get(id);
+}
+
+function storeTask(task, version, summary = false) {
+  const record = taskRecord(task.id);
+  if (record.version > version) return record;
+  if (summary && record.task.prompt != null) {
+    // task.list caps prompt and result length. Keep full values where known.
+    task = { ...task, prompt: record.task.prompt.length > (task.prompt?.length ?? 0) ? record.task.prompt : task.prompt };
+    if (task.status === record.task.status && typeof record.task.result === 'string' &&
+        record.task.result.length > (task.result?.length ?? 0)) task.result = record.task.result;
+  }
+  Object.assign(record.task, task);
+  record.version = version;
+  return record;
+}
+
+function stepKey(step) {
+  return step.kind + '\n' + asText(step.data);
+}
+
+// task.get persists agent steps, while broker tool events exist only in SSE.
+// Match the overlapping tail by occurrence and keep live events interleaved.
+function taskSteps(record) {
+  const { log, live } = record;
+  const agentSteps = live.filter(step => step.persisted);
+  let overlap = Math.min(log.length, agentSteps.length);
+  while (overlap && !agentSteps.slice(0, overlap).every((step, i) =>
+    stepKey(step) === stepKey(log[log.length - overlap + i]))) overlap--;
+  let index = log.length - overlap;
+  return log.slice(0, index).concat(live.map(step =>
+    step.persisted && index < log.length ? log[index++] : step));
+}
+
+function fillTask(card, record, timestamps = false) {
+  const { task } = record;
+  card.querySelector('.task-meta').textContent = timestamps ? task.id :
+    [displayTime(task.created), task.source, task.role].filter(Boolean).join(' · ');
+  card.querySelector('.chip').replaceWith(chip(task.status));
+  card.querySelector('.prompt').textContent = task.prompt || task.id;
+  const steps = card.querySelector('.steps');
+  steps.replaceChildren(...taskSteps(record).map(step => renderStep(step, timestamps)));
+  steps.hidden = !steps.children.length;
+  const result = card.querySelector('.result');
+  if (card.result !== task.result) renderResult(result, task.result);
+  card.result = task.result;
+  const cancel = card.querySelector('.cancel');
+  if (cancel) cancel.hidden = !['queued', 'running'].includes(task.status);
+}
+
+function taskCard(record, detail = false) {
+  const card = $('task-card').content.firstElementChild.cloneNode(true);
+  const actions = card.querySelector('.task-actions');
+  if (detail) {
+    actions.remove();
+    return card;
+  }
+  const disclosure = actions.querySelector('details');
+  disclosure.lastElementChild.textContent = record.task.id;
+  disclosure.addEventListener('toggle', () => {
+    if (disclosure.open) loadTask(record).catch(report);
+  });
+  const cancel = actions.querySelector('button');
+  cancel.addEventListener('click', () => perform([cancel], async () => {
+    const id = record.task.id;
+    await rpc('task.cancel', { id });
+    if (!terminal.has(record.task.status)) updateTaskStatus({ id, status: 'cancelled' });
+  }));
+  return card;
+}
+
+function nearBottom(scroller) {
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+}
+
+function drawChat(scroll = false, changed) {
+  const conversation = $('conversation');
+  const pinned = nearBottom(conversation);
+  const rows = [...tasks.values()].filter(record => record.task.created != null)
+    .sort((a, b) => a.task.created - b.task.created);
+  for (const record of rows.slice(0, -20)) {
+    record.card?.remove();
+    delete record.card;
+  }
+  const empty = $('chat-empty');
+  empty.hidden = rows.length > 0;
+  empty.textContent = 'No tasks yet.';
+  let anchor = empty;
+  for (const record of rows.slice(-20)) {
+    if (!record.card) {
+      record.card = taskCard(record);
+      fillTask(record.card, record);
+    } else if (!changed || changed === record.task.id) fillTask(record.card, record);
+    if (anchor.nextElementSibling !== record.card) anchor.after(record.card);
+    anchor = record.card;
+  }
+  if (panel === 'chat' && (scroll || pinned)) conversation.scrollTop = conversation.scrollHeight;
+}
+
+function refreshTaskList(chat) {
+  const start = revision;
+  return refresh('task.list', { limit: chat ? 20 : 50 }, rows => {
+    for (const task of rows) storeTask(task, start, true);
+    const ids = rows.map(task => task.id);
+    if (!chat) {
+      drawChat();
+      const added = tableIds.filter(id => taskRecord(id).version > start && !ids.includes(id));
+      tableIds = added.concat(ids).slice(0, 50);
+      drawTaskRows();
+      if (selectedTask) loadTask(taskRecord(selectedTask)).catch(report);
+      return;
+    }
+    drawChat();
+    for (const record of tasks.values()) {
+      if (record.card && (record.task.status === 'running' || record.card.querySelector('details').open)) {
+        loadTask(record).catch(report);
+      }
+    }
+  }, chat ? 'chat' : 'tasks');
+}
+
+const refreshChat = () => refreshTaskList(true);
+const refreshTasks = () => refreshTaskList(false);
+
+function loadTask(record) {
+  if (record.loading) return record.loading;
+  const start = revision;
+  record.loading = rpc('task.get', { id: record.task.id }).then(detail => {
+    if (!detail.task) throw new Error('Task no longer exists.');
+    if (record.version <= start) storeTask(detail.task, start);
+    else record.task.prompt = detail.task.prompt;
+    record.log = detail.log.map(entry => ({ ...entry, data: parseJSON(entry.data) }));
+    updateTaskViews(record);
+  }).finally(() => { record.loading = null; });
+  return record.loading;
+}
+
+function addChatTask(task, scroll = false) {
+  const record = taskRecord(task.id);
+  // The submit response may arrive after an SSE status or result.
+  const status = record.task.status;
+  storeTask(status && status !== 'queued' ? { ...task, status, result: record.task.result } : task, ++revision);
+  if (panel === 'tasks') {
+    tableIds = [task.id, ...tableIds.filter(id => id !== task.id)].slice(0, 50);
+    drawTaskRows();
+  }
+  drawChat(scroll);
+}
+
+function updateTaskStatus(event) {
+  const record = storeTask({ id: event.id, status: event.status, ...(Object.hasOwn(event, 'result') && { result: event.result }) }, ++revision);
+  updateTaskViews(record);
+  const row = [...$('task-rows').rows].find(row => row.dataset.id === event.id);
+  if (row) row.cells[1].replaceChildren(chip(event.status));
+  if (terminal.has(event.status)) announce('Task ' + event.status + ': ' + preview(record.task.prompt || event.id));
+  refreshStatus().catch(report);
+}
+
+function appendTaskStep(id, kind, data, persisted = false) {
+  if (!id) return;
+  const record = taskRecord(id);
+  record.live.push({ kind, data, persisted });
+  updateTaskViews(record);
+}
+
+function updateTaskViews(record) {
+  const id = record.task.id;
+  if (record.card) drawChat(false, id);
+  if (selectedTask === id) drawTaskDetail(record);
+}
+
+function emptyRow(body, columns, text) {
+  const row = body.insertRow();
+  const cell = row.insertCell();
+  cell.colSpan = columns;
+  cell.className = 'muted';
+  cell.textContent = text;
+}
+
+function drawTaskRows() {
+  const body = $('task-rows');
+  body.replaceChildren();
+  if (!tableIds.length) emptyRow(body, 3, 'No tasks yet.');
+  for (const id of tableIds) {
+    const task = taskRecord(id).task;
+    const row = body.insertRow();
+    row.dataset.id = id;
+    row.insertCell().append(button(task.prompt || id, () => openTask(id), 'table-link wrap'));
+    row.insertCell().append(chip(task.status));
+    row.insertCell().textContent = displayTime(task.created);
+  }
+}
+
+function openTask(id) {
+  selectedTask = id;
+  const detail = $('task-detail');
+  detail.hidden = false;
+  const record = taskRecord(id);
+  drawTaskDetail(record);
+  detail.focus();
+  detail.scrollIntoView({ block: 'nearest' });
+  loadTask(record).catch(report);
+}
+
+function drawTaskDetail(record) {
+  const detail = $('task-detail');
+  if (detail.dataset.id !== record.task.id) {
+    detail.dataset.id = record.task.id;
+    detail.replaceChildren(el('h2', '', 'Task details'), taskCard(record, true));
+  }
+  fillTask(detail.lastChild, record, true);
+}
+
+const approvalChoices = [
+  ['allow_once', 'Allow once'],
+  ['allow_task', 'Allow for this task'],
+  ['allow_always', 'Always allow'],
+  ['deny', 'Deny']
+];
+
+function showApproval(row) {
+  const previous = approvals.get(row.id);
+  if (previous?.row.requirement === row.requirement) {
+    const risk = row.risk || previous.row.risk;
+    if (risk === previous.row.risk) return;
+    previous.risk.textContent = 'Risk · ' + risk;
+    previous.row.risk = risk;
+    return;
+  }
+
+  const card = el('article', 'approval');
+  const heading = el('div', 'row spread');
+  const risk = chip('Risk · ' + (row.risk || 'Unavailable'), 'warning');
+  heading.append(el('h3', 'wrap', row.tool), risk);
+  const args = el('details');
+  args.open = true;
+  const frozen = parseJSON(row.args);
+  args.append(el('summary', '', 'Frozen arguments'),
+    el('pre', '', typeof frozen === 'string' ? frozen : JSON.stringify(frozen, null, 2) ?? 'Unavailable'));
+  card.append(heading);
+  if (row.task_id) card.append(el('p', 'small muted wrap', 'Task ' + row.task_id));
+  card.append(el('p', 'preserve', row.reason), args);
+  if (row.review) card.append(el('p', 'preserve muted', 'Reviewer note: ' + row.review));
+
+  const note = el('details');
+  const feedback = el('input');
+  feedback.setAttribute('aria-label', 'Optional note for denial');
+  note.append(el('summary', '', 'Optional note for denial'), feedback);
+  card.append(note);
+
+  const actions = el('div', 'row');
+  const safe = typeof row.requirement === 'string' && row.requirement.length > 0 && row.args != null;
+  const controls = approvalChoices.map(([choice, label]) => {
+    const control = button(label, () => perform(controls, async () => {
+      if (!safe) return;
+      await rpc('approval.decide', {
+        id: row.id, choice, requirement: row.requirement, feedback: choice === 'deny' ? feedback.value : ''
+      });
+      removeApproval(row.id);
+      refreshStatus().catch(report);
+      if (panel === 'settings') refreshRules().catch(report);
+    }), choice === 'deny' ? 'danger' : '');
+    control.disabled = !safe;
+    return control;
+  });
+  actions.append(...controls);
+  card.append(actions);
+  if (!safe) card.append(el('p', 'small', 'The broker did not supply the frozen request.'));
+
+  if (previous) previous.card.replaceWith(card);
+  else $('approval-list').append(card);
+  approvals.set(row.id, { row, card, risk });
+  updateApprovalBanner();
+  announce('Approval requested for ' + row.tool + '.');
+}
+
+function updateApprovalBanner() {
+  const conversation = $('conversation');
+  const pinned = nearBottom(conversation);
+  $('approvals').hidden = !approvals.size;
+  if (panel === 'chat' && pinned) conversation.scrollTop = conversation.scrollHeight;
+  $('approval-title').textContent = approvals.size > 1 ? approvals.size + ' approvals required' : 'Approval required';
+}
+
+function removeApproval(id, status) {
+  approvalUpdates.set(id, ++revision);
+  const entry = approvals.get(id);
+  if (!entry) return;
+  const focused = entry.card.contains(document.activeElement);
+  entry.card.remove();
+  approvals.delete(id);
+  updateApprovalBanner();
+  if (focused) (approvals.size ? $('approval-list') : document.querySelector('nav [aria-current]')).focus();
+  announce('Approval ' + (status || 'resolved') + '.');
+}
+
+function refreshApprovals() {
+  const start = revision;
+  return refresh('approval.list', {}, rows => {
+    const pending = new Set(rows.map(row => row.id));
+    for (const row of rows) if ((approvalUpdates.get(row.id) || 0) <= start) showApproval(row);
+    for (const id of approvals.keys()) {
+      if (!pending.has(id) && (approvalUpdates.get(id) || 0) <= start) removeApproval(id);
+    }
+    for (const [id, changed] of approvalUpdates) if (changed <= start) approvalUpdates.delete(id);
+  });
+}
+
+function renderList(id, rows, empty, render) {
+  $(id).replaceChildren(...(rows.length ? rows.map(render) : [el('p', 'empty', empty)]));
+}
+
+function scheduleLabel(goal) {
+  if (goal.at_hhmm) return 'Daily at ' + goal.at_hhmm + ' (Pi time)';
+  const seconds = goal.every_s;
+  if (!seconds) return 'No schedule';
+  if (seconds % 3600 === 0) return 'Every ' + (seconds / 3600) + ' h';
+  if (seconds % 60 === 0) return 'Every ' + (seconds / 60) + ' min';
+  return 'Every ' + seconds + ' s';
+}
+
+function refreshGoals() {
+  return refresh('goal.list', {}, rows => renderList('goal-list', rows, 'No goals yet.', goal => {
+    const card = el('article', 'card');
+    const heading = el('div', 'row spread');
+    heading.append(el('h3', 'preserve', goal.text), chip(goal.status));
+    card.append(heading, el('p', 'muted', scheduleLabel(goal) + ' · ' + (goal.allow_actions ? 'Actions allowed' : 'Read-only')));
+    if (goal.status !== 'done') {
+      const actions = el('div', 'row');
+      const next = goal.status === 'paused' ? ['Resume', 'active'] : ['Pause', 'paused'];
+      const controls = [next, ['Done', 'done']].map(([label, status]) =>
+        button(label, () => perform(controls, async () => {
+          await rpc('goal.set', { id: goal.id, status });
+          await refreshGoals();
+        })));
+      actions.append(...controls);
+      card.append(actions);
+    }
+    return card;
+  }));
+}
+
+function setScheduleFields() {
+  const daily = $('schedule').value === 'daily';
+  $('interval-field').hidden = $('unit-field').hidden = daily;
+  $('interval').disabled = $('unit').disabled = daily;
+  $('time-field').hidden = !daily;
+  $('daily-time').disabled = !daily;
+  $('daily-time').required = daily;
+}
+
+function deleteButton(label, method, params, reload) {
+  const control = button(label, () => perform([control], async () => {
+    await rpc(method, params);
+    await reload();
+  }), 'danger');
+  return control;
+}
+
+function entryCard(title, description, control) {
+  const card = el('article', 'card');
+  const header = el('div', 'row spread');
+  header.append(el('h3', 'wrap', title), control);
+  card.append(header, el('p', 'preserve muted', description));
+  return card;
+}
+
+function refreshMemory() {
+  return refresh('memory.all', {}, entries => renderList('memory-list', Object.entries(entries), 'No saved memory.',
+    ([key, value]) => entryCard(key, value, deleteButton('Delete', 'memory.delete', { key }, refreshMemory))));
+}
+
+function refreshAudit() {
+  return refresh('audit.tail', { limit: 100 }, entries => {
+    const body = $('audit-rows');
+    body.replaceChildren();
+    if (!entries.length) emptyRow(body, 6, 'No audit entries.');
+    for (const entry of entries) {
+      const row = body.insertRow();
+      for (const value of [displayTime(entry.ts), entry.caller, entry.tool, entry.decision, entry.ok ? 'Yes' : 'No', entry.summary]) {
+        row.insertCell().textContent = value ?? '—';
+      }
+    }
+  });
+}
+
+
+
+function addOsEvent(event) {
+  $('os-empty').hidden = true;
+  const feed = $('os-feed');
+  feed.prepend(renderStep({
+    kind: event.kind, data: event.text, ts: Date.now() / 1000
+  }, true));
+  if (feed.children.length > 100) feed.lastElementChild.remove();
+}
+
+function renderSettings(status) {
+  const roles = Object.entries(status.roles || {}).map(([role, config]) =>
+    role + ' · ' + ([config?.provider, config?.model].filter(Boolean).join(' · ') || config || '—'));
+  const facts = [
+    ['Version', status.version],
+    ['Autonomy mode', status.autonomy],
+    ['Providers', status.providers?.join(', ')],
+    ['Keys present', status.keys_present?.join(', ')],
+    ['Roles / models', ...roles]
+  ];
+  $('settings-status').replaceChildren(...facts.map(([label, ...values]) => {
+    const group = el('div');
+    group.append(el('dt', '', label), ...(values.length ? values : ['']).map(value => el('dd', 'wrap', value || '—')));
+    return group;
+  }));
+}
+
+function refreshRules() {
+  return refresh('rules.list', {}, rows => renderList('rule-list', rows, 'No saved rules.', rule =>
+    entryCard(rule.tool, [rule.decision, rule.key].filter(Boolean).join(' · '),
+      deleteButton('Delete rule', 'rules.delete', { id: rule.id }, refreshRules))));
+}
+
+function updateScreen() {
+  const frame = $('agent-screen');
+  if (panel !== 'settings') {
+    $('take-over').checked = false;
+    frame.removeAttribute('src');
+    return;
+  }
+  frame.src = 'http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale&view_only=' +
+    ($('take-over').checked ? '0' : '1');
+}
+
+function refreshPanel() {
+  const refreshers = {
+    tasks: [refreshTasks], goals: [refreshGoals], memory: [refreshMemory],
+    activity: [refreshAudit], settings: [refreshStatus, refreshRules]
+  };
+  for (const load of refreshers[panel] || []) load().catch(report);
+}
+
+function selectPanel(next) {
+  panel = next;
+  for (const tab of document.querySelectorAll('nav [data-panel]')) {
+    const active = tab.dataset.panel === next;
+    $(tab.dataset.panel).hidden = !active;
+    if (active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  if (panel === 'chat') drawChat();
+  updateScreen();
+  refreshPanel();
+}
+
+function handleEvent(event) {
+  switch (event.event) {
+    case 'task': addChatTask(event.task); break;
+    case 'task_status': updateTaskStatus(event); break;
+    case 'task_event': appendTaskStep(event.id, event.kind, event.data, true); break;
+    case 'tool':
+    case 'tool_done':
+      appendTaskStep(event.task_id, event.event, event);
+      break;
+    case 'approval_requested':
+      approvalUpdates.set(event.id, ++revision);
+      showApproval(event);
+      break;
+    case 'approval_resolved': removeApproval(event.id, event.status); break;
+    case 'os': addOsEvent(event); break;
+    case 'goal': if (panel === 'goals') refreshGoals().catch(report); break;
+  }
+}
+
+function bindControls() {
+  for (const tab of document.querySelectorAll('nav [data-panel]')) {
+    tab.addEventListener('click', () => selectPanel(tab.dataset.panel));
+  }
+  const prompt = $('prompt');
+  prompt.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      if (!$('send').disabled && prompt.value.trim()) $('composer').requestSubmit();
+    }
+  });
+  $('composer').addEventListener('submit', event => {
+    event.preventDefault();
+    const draft = prompt.value;
+    if (!draft.trim() || $('send').disabled) return;
+    perform([$('send')], async () => {
+      const task = await rpc('task.submit', { prompt: draft.trim() });
+      if (prompt.value === draft) prompt.value = '';
+      addChatTask(task, true);
+      refreshStatus().catch(report);
+    });
+  });
+  $('schedule').addEventListener('change', setScheduleFields);
+  $('goal-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const text = $('goal-text').value.trim();
+    if (!text || $('add-goal').disabled) return;
+    const daily = $('schedule').value === 'daily';
+    const every_s = daily ? 0 : Number($('interval').value) * Number($('unit').value);
+    if (!Number.isSafeInteger(every_s)) return report(new Error('The goal interval is too large.'));
+    const at = daily ? $('daily-time').value : '';
+    const allow_actions = $('allow-actions').checked;
+    perform([$('add-goal')], async () => {
+      await rpc('goal.add', { text, every_s, at, allow_actions });
+      if ($('goal-text').value.trim() === text) $('goal-text').value = '';
+      await refreshGoals();
+      announce('Goal added.');
+    });
+  });
+  $('memory-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const key = $('memory-key').value.trim();
+    const value = $('memory-value').value;
+    if (!key || $('save-memory').disabled) return;
+    perform([$('save-memory')], async () => {
+      await rpc('memory.set', { key, value });
+      if ($('memory-key').value.trim() === key && $('memory-value').value === value) event.target.reset();
+      await refreshMemory();
+      announce('Memory saved.');
+    });
+  });
+  $('refresh-audit').addEventListener('click', event => perform([event.currentTarget], refreshAudit));
+  $('take-over').addEventListener('change', updateScreen);
+}
+
+function syncBroker() {
+  for (const load of [refreshChat, refreshApprovals, refreshStatus]) load().catch(report);
+}
+
+window.addEventListener('hashchange', () => {
+  // Reopening the launcher URL in this tab may only change its fragment.
+  if (new URLSearchParams(location.hash.slice(1)).has('token')) location.reload();
+});
+
+if (token) {
+  $('app').hidden = false;
+  bindControls();
+  syncBroker();
+  statusTimer = setInterval(() => refreshStatus().catch(report), 15000);
+  connect();
+} else showAuth();
+</script>
+</body>
+</html>
