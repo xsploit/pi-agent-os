@@ -164,9 +164,21 @@ async fn oauth_callback(State(w): State<Web>, uri: axum::http::Uri) -> Response 
     ([("content-type", "text/plain; charset=utf-8"), ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"), ("cache-control", "no-store")], text).into_response()
 }
 
+/// Coding engines (agent user) reach models here with the local MCP token; see relay.rs.
+async fn llm_status(State(w): State<Web>, h: HeaderMap) -> Response {
+    if !token_eq(&bearer(&h), &w.b.mcp_token) { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+    crate::relay::status(&w.b).await
+}
+async fn llm(State(w): State<Web>, Path((family, path)): Path<(String, String)>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !token_eq(&bearer(&h), &w.b.mcp_token) { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+    // the Anthropic client adds /v1 itself, the OpenAI client does not
+    crate::relay::forward(&w.b, &family, path.strip_prefix("v1/").unwrap_or(&path), &h, body).await
+}
+
 fn router(w: Web) -> Router {
     Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
-        .route("/mcp", post(mcp)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
+        .route("/mcp", post(mcp)).route("/llm/status", get(llm_status)).route("/llm/{family}/{*path}", post(llm).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
+        .route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
 }
 
 pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {

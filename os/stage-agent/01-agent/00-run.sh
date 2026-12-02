@@ -5,7 +5,7 @@ files="${STAGE_DIR}/files"
 install -Dm0755 "${files}/agentd" "${ROOTFS_DIR}/usr/bin/agentd"
 ln -sfn agentd "${ROOTFS_DIR}/usr/bin/agent"
 
-for script in a11y.py agent-desktop.sh firstboot.sh; do
+for script in a11y.py agent-desktop.sh document.py engine.mjs firstboot.sh; do
 	install -Dm0755 "${files}/${script}" "${ROOTFS_DIR}/usr/lib/piagent/${script}"
 done
 for unit in piagent-broker piagent-brain piagent-desktop piagent-firstboot piagent-ollama; do

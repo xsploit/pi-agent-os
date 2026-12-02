@@ -52,6 +52,10 @@ if ! as_agent test -x /home/agent/.local/bin/claude || ! as_agent test -x /home/
 	echo "piagent-firstboot: installing Claude Code and Codex."
 	as_agent npm install -g --prefix /home/agent/.local @anthropic-ai/claude-code @openai/codex
 fi
+# The SDKs behind run_coding_engine (engine.mjs), pinned together with the code that uses them.
+if ! as_agent test -d /home/agent/.local/lib/engines/node_modules/@openai/codex-sdk; then
+	as_agent npm install --prefix /home/agent/.local/lib/engines --no-audit --no-fund 		@anthropic-ai/claude-agent-sdk@0.3.334 @openai/codex-sdk@0.173.0 @muse-code/sdk@1.4.25
+fi
 as_agent claude mcp remove piagent --scope user >/dev/null 2>&1 || true
 # Claude expands the header variable at runtime. Keep the token out of argv.
 # shellcheck disable=SC2016

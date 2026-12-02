@@ -18,6 +18,7 @@ mod llm;
 mod mail;
 mod policy;
 mod providers;
+mod relay;
 mod remote_mcp;
 mod store;
 mod tools;
