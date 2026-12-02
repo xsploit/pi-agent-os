@@ -25,6 +25,8 @@ fn dur(s: &str) -> i64 {
 fn print(v: &Value) { println!("{}", serde_json::to_string_pretty(v).unwrap_or_default()); }
 
 pub async fn main(args: Vec<String>) -> anyhow::Result<()> {
+    // behave like a normal Unix tool when piped into `head` etc.: exit quietly on a closed pipe
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL); }
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if a.is_empty() || a[0] == "-h" || a[0] == "--help" || a[0] == "help" { println!("{HELP}"); return Ok(()); }
     let mut c = Client::connect().await?;
