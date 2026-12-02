@@ -25,3 +25,10 @@ curl
 git
 ripgrep
 zstd
+python3-docx
+python3-odf
+python3-openpyxl
+weasyprint
+python3-markdown
+fonts-dejavu-core
+libreoffice-impress
