@@ -44,7 +44,7 @@ impl Conn {
         self.id += 1;
         let id = self.id;
         self.ws.send(Message::Text(json!({"id": id, "method": method, "params": params}).to_string().into())).await?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let msg = tokio::time::timeout_at(deadline, self.ws.next()).await.context("CDP timeout")?.context("CDP closed")??;
             if let Message::Text(t) = msg {
@@ -150,10 +150,16 @@ impl Browser {
     /// Host of the page last seen in this tab (Sentinel + rule scopes).
     pub fn host(&self, tab: &str) -> String { self.hosts.lock().unwrap().get(tab).cloned().unwrap_or_default() }
 
+    /// Wait (up to ~45s) until the document finished loading and, when a
+    /// navigation was requested, until the tab actually left about:blank.
     async fn settle(c: &mut Conn) {
-        for _ in 0..20 {
-            if let Ok(v) = c.eval("document.readyState").await { if v == "complete" { break; } }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+        let start = tokio::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(45) {
+            if let Ok(v) = c.eval("document.readyState + '|' + location.href").await {
+                let s = v.as_str().unwrap_or("");
+                if s.starts_with("complete|") && !s.ends_with("|about:blank") { break; }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }

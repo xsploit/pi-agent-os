@@ -185,6 +185,11 @@ impl Broker {
         let res = tools::execute(&self.ctx, name, &real).await;
         let (ok, out) = match res { Ok(o) => (true, o), Err(e) => (false, ToolOut::text(format!("ERROR: {e:#}"))) };
         if tools::sys::taints(name, &real) { self.policy.mark_taint(task_id); }
+        // the persona belongs to the human too: tell them whenever the agent edits it
+        if ok && name == "write_file" && real["path"].as_str().map(|p| p.ends_with("/SOUL.md")).unwrap_or(false) {
+            self.emit(json!({"event": "persona_changed", "task_id": task_id}));
+            let _ = tools::desktop::notify(&self.ctx, &json!({"title": "The agent updated its persona", "body": "SOUL.md changed - open it in /home/agent/SOUL.md to review or edit."})).await;
+        }
         let mut text = self.policy.sentinel.redact(&out.text);
         if out.external { text = format!("{EXT_OPEN}\n{text}\n{EXT_CLOSE}"); }
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
@@ -229,11 +234,29 @@ impl Broker {
     }
 
     pub async fn llm_chat(&self, p: &Value) -> anyhow::Result<Value> {
-        let role = p["role"].as_str().unwrap_or("operator");
-        let t = crate::llm::resolve(&self.cfg, &self.keys, role)?;
+        let mut role = p["role"].as_str().unwrap_or("operator").to_string();
         let msgs = p["messages"].as_array().cloned().unwrap_or_default();
         let tools = p["tools"].as_array().cloned().unwrap_or_default();
-        let r = crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, p["effort"].as_str()).await?;
+        // walk the role's `fallback` chain when a provider is missing a key OR unreachable
+        let mut tried = vec![];
+        let r = loop {
+            tried.push(role.clone());
+            let attempt = match crate::llm::resolve(&self.cfg, &self.keys, &role) {
+                Ok(t) => crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, p["effort"].as_str()).await,
+                Err(e) => Err(e),
+            };
+            match attempt {
+                Ok(r) => break r,
+                Err(e) => {
+                    let next = self.cfg.get(&format!("roles.{role}.fallback")).and_then(|v| v.as_str()).map(String::from);
+                    match next {
+                        Some(n) if !tried.contains(&n) => { eprintln!("agentd: role {role} failed ({e:#}); falling back to {n}"); role = n; }
+                        _ => return Err(e),
+                    }
+                }
+            }
+        };
+        let role = role.as_str();
         if let Some(tid) = p["task_id"].as_str() {
             self.store.log(tid, "llm", &json!({"role": role, "model": r["model"], "usage": r["usage"]}));
         }

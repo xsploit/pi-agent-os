@@ -148,7 +148,8 @@ pub fn load_keys() -> HashMap<String, String> {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') { continue; }
             if let Some((k, v)) = line.split_once('=') {
-                keys.insert(k.trim().to_string(), v.trim().trim_matches('"').trim_matches('\'').to_string());
+                let v = v.trim().trim_matches('"').trim_matches('\'');
+                if !v.is_empty() { keys.insert(k.trim().to_string(), v.to_string()); }
             }
         }
     }

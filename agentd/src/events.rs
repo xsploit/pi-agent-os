@@ -85,6 +85,8 @@ fn on_event(b: &Arc<Broker>, trig: &[Trigger], kind: &str, text: &str) {
             return;
         }
     }
+    // de-duplicate: the same event text within 30 minutes is recorded once
+    if b.store.one("SELECT id FROM inbox WHERE text=? AND created>?", params![text, now() - 1800.0]).is_some() { return; }
     b.store.exec("INSERT INTO inbox VALUES(?,?,?,?,'new')", params![new_id("ev"), now(), kind, text]);
 }
 
@@ -106,7 +108,11 @@ fn journal_filter(l: &str) -> Option<String> {
     let v: Value = serde_json::from_str(l).ok()?;
     let unit = v["_SYSTEMD_UNIT"].as_str().or(v["SYSLOG_IDENTIFIER"].as_str()).unwrap_or("?");
     if unit.starts_with("piagent") { return None; } // never react to ourselves
-    Some(format!("{unit}: {}", v["MESSAGE"].as_str().unwrap_or("")))
+    let msg = v["MESSAGE"].as_str().unwrap_or("");
+    // well-known harmless noise on Raspberry Pi OS
+    const NOISE: &[&str] = &["RTKit", "kauditd_printk_skb", "callbacks suppressed", "gkr-pam", "pam_unix(sudo", "Unknown key name"];
+    if NOISE.iter().any(|n| msg.contains(n)) { return None; }
+    Some(format!("{unit}: {msg}"))
 }
 fn udev_filter(l: &str) -> Option<String> {
     let l = l.trim();

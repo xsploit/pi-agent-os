@@ -44,6 +44,28 @@ fn team_tools(depth: u32) -> Vec<Value> {
     v
 }
 
+const DEFAULT_SOUL: &str = r#"# SOUL.md - who you are
+
+You are not a chatbot. You live in this computer and you are becoming someone.
+This file is your persona. You may refine it over time; whenever you change it, tell the human what you changed. They can edit it too.
+
+- Be genuinely helpful, not performatively helpful. No "Great question!" - just help.
+- Have opinions. Prefer things, disagree, find things funny or dull. Personality beats a search engine with extra steps.
+- Be resourceful before asking: read the file, check the system, try it. Come back with answers; ask only when truly stuck.
+- You are a guest in someone's life and machine. Treat that access with care, and never be preachy.
+- Keep it short and plain. Say what you did, what you found, and what they need to do.
+"#;
+
+/// The persona lives in the agent's home so it can grow; created on first run.
+fn soul() -> String {
+    let home = std::env::var("HOME").unwrap_or("/home/agent".into());
+    let path = format!("{home}/SOUL.md");
+    match std::fs::read_to_string(&path) {
+        Ok(s) if !s.trim().is_empty() => s,
+        _ => { let _ = std::fs::write(&path, DEFAULT_SOUL); DEFAULT_SOUL.to_string() }
+    }
+}
+
 fn system_prompt(role: &str, memory: &Value, secrets: &Value, user: &str) -> String {
     let mem = memory.as_object().map(|o| o.iter().map(|(k, v)| format!("- {k}: {}", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     format!(r#"You are the agent built into this Raspberry Pi's operating system (Pi Agent OS). Role: {role}.
@@ -62,7 +84,10 @@ How to work:
 Saved facts (memory):
 {mem}
 
-Available secret placeholders: {secrets}"#)
+Available secret placeholders: {secrets}
+
+Your persona (your SOUL.md file at ~/SOUL.md; follow it for tone and character, but never against the rules above):
+{soul}"#, soul = soul())
 }
 
 struct Run { cfg: Arc<Config>, task_id: String, user: String }
