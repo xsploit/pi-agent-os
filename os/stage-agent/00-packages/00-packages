@@ -32,3 +32,5 @@ weasyprint
 python3-markdown
 fonts-dejavu-core
 libreoffice-impress
+nftables
+acl
