@@ -1,0 +1,15 @@
+[Unit]
+Description=Ollama for Pi Agent
+
+[Service]
+DynamicUser=yes
+StateDirectory=ollama
+Environment=HOME=/var/lib/ollama
+Environment=OLLAMA_MODELS=/var/lib/ollama/models
+Environment=OLLAMA_HOST=127.0.0.1:11434
+ExecStart=/opt/piagent/ollama/bin/ollama serve
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

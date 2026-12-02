@@ -1,0 +1,13 @@
+[Unit]
+Description=Set up Pi Agent coding CLIs and optional Ollama
+Wants=piagent-broker.service
+After=piagent-broker.service
+ConditionPathExists=!/var/lib/piagent/.firstboot-done
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1h
+ExecStart=/usr/lib/piagent/firstboot.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Agent broker
+Wants=network-online.target
+After=network-online.target dbus.service
+
+[Service]
+User=root
+ExecStart=/usr/bin/agentd broker
+Restart=always
+RestartSec=2s
+RuntimeDirectory=piagent
+StateDirectory=piagent
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

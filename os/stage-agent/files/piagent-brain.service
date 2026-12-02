@@ -1,0 +1,24 @@
+[Unit]
+Description=Pi Agent brain
+Requires=piagent-broker.service
+After=piagent-broker.service
+
+[Service]
+User=agent
+WorkingDirectory=/home/agent/work
+Environment=PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/agentd brain
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/agent
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

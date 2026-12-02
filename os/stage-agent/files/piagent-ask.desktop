@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Action
+Name=Ask the agent about this
+Icon=piagent
+TargetContext=true
+Profiles=ask-file;
+
+[X-Action-Profile ask-file]
+Name=Ask the agent about this
+MimeTypes=all/allfiles;
+SelectionCount==1
+Exec=/usr/lib/piagent/agent-ask-file %f
+ExecutionMode=Terminal

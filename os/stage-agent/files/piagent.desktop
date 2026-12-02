@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pi Agent
+Exec=/usr/bin/agent-summon
+Icon=piagent
+Terminal=false
+Categories=Utility;
+StartupWMClass=piagent-chat

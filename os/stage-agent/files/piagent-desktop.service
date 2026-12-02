@@ -1,0 +1,15 @@
+[Unit]
+Description=Pi Agent headless Wayland desktop
+After=systemd-logind.service
+
+[Service]
+User=agent
+WorkingDirectory=/home/agent
+Environment=WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1
+Environment=WLR_RENDERER=pixman
+ExecStart=/usr/lib/piagent/agent-desktop.sh
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

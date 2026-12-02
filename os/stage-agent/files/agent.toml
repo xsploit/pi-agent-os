@@ -1,0 +1,21 @@
+# Uncomment the settings you want to override. Run `agentd config` to see
+# every built-in default.
+#
+# [general]
+# autonomy = "full"  # full: only danger asks; ask: mutations ask; readonly: reads only
+# tailscale_users = ["you@example.com"]  # exact Tailscale login names
+#
+# Roles select the provider and model for each job. The local watcher uses
+# qwen3:4b and falls back to operator. Operator leads, researcher gathers
+# evidence, reviewer checks, coder edits, and hard/hardest handle escalation.
+# [roles.watcher]
+# provider = "local"
+# model = "qwen3:4b"
+# fallback = "operator"
+#
+# Triggers match a regex against event text and submit a prompt.
+# Kinds: journal, udev, file, net, thermal, goal.
+# [[triggers]]
+# kind = "file"
+# match = 'Downloads/.*\.pdf$'
+# prompt = "Summarize the new PDF."

@@ -1,0 +1,4 @@
+#!/bin/bash -e
+set -euo pipefail
+
+exec /usr/bin/agent "Look at this file and tell me what it is and what I might want to do with it: ${1}"

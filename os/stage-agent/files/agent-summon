@@ -1,0 +1,28 @@
+#!/bin/bash -e
+set -euo pipefail
+
+if ! token="$(cat /var/lib/piagent/web.token 2>/dev/null)" || [[ ! "${token}" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+	echo "Pi Agent chat is unavailable for this session. Check piagent-broker and agentctl membership." >&2
+	notify-send "Pi Agent" "Chat is unavailable. Check the broker and your agentctl membership." || true
+	exit 1
+fi
+if wlrctl toplevel focus app_id:piagent-chat >/dev/null 2>&1; then
+	exit 0
+fi
+# Native Wayland Chromium builds can derive an app ID from the app URL.
+if wlrctl toplevel focus 'title:Pi Agent OS' >/dev/null 2>&1; then
+	exit 0
+fi
+
+# Chromium shares its command line through /proc. Keep the approval token in
+# a private session file and navigate to the broker from inside the app window.
+umask 077
+profile="${HOME}/.local/share/piagent-chat"
+launch_dir="${XDG_RUNTIME_DIR:?Run agent-summon from your desktop session}/piagent-chat"
+mkdir -p "${profile}" "${launch_dir}"
+chmod 0700 "${profile}" "${launch_dir}"
+launch_file="${launch_dir}/chat.html"
+printf '<!doctype html><title>Pi Agent</title><script>location.replace("http://127.0.0.1:47800/#token=%s")</script>\n' \
+	"${token}" > "${launch_file}"
+exec chromium --ozone-platform=wayland --app="file://${launch_file}" --class=piagent-chat \
+	--user-data-dir="${profile}" --no-first-run
