@@ -20,6 +20,7 @@ impl ToolOut {
 pub struct Spec { pub name: &'static str, pub ns: &'static str, pub risk: Risk, pub taints: bool, pub desc: &'static str, pub schema: Value }
 
 /// Shared context the broker hands to tools.
+#[allow(dead_code)] // store is reserved for tools that read agent state
 pub struct Ctx {
     pub cfg: crate::config::Config,
     pub store: Arc<crate::store::Store>,

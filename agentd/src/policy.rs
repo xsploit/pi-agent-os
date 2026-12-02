@@ -29,6 +29,7 @@ pub enum Decision { Allow, Ask, Block }
 pub struct Verdict { pub decision: Decision, pub risk: Risk, pub reason: String, pub key: String }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)] // caller is kept for audit/debug output
 pub struct TaskCtx { pub id: String, pub proactive: bool, pub allow_actions: bool, pub caller: String }
 
 fn re(s: &str) -> Regex { Regex::new(s).unwrap() }

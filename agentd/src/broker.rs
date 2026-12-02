@@ -5,7 +5,7 @@
 //!   Human  - root, members of `agentctl`, the web UI, D-Bus clients.
 //!   Mcp    - external agents (Claude Code, Codex) via /mcp: tools only.
 use crate::config::{self, Config};
-use crate::policy::{rule_key, Decision, Policy, Risk, Sentinel, TaskCtx};
+use crate::policy::{rule_key, Decision, Policy, Sentinel, TaskCtx};
 use crate::store::{new_id, now, Store};
 use crate::tools::{self, Ctx, ToolOut};
 use anyhow::{anyhow, bail, Context};
@@ -393,6 +393,5 @@ mod tests {
         // a blocked tool call is reported, not executed
         let r = b.handle(&Caller::Brain, "tool.call", json!({"task_id": t["id"], "name": "shell", "args": {"command": "rm -rf /"}})).await.unwrap();
         assert!(r["text"].as_str().unwrap().starts_with("BLOCKED"));
-        let _ = Risk::Read;
     }
 }

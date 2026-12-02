@@ -76,7 +76,7 @@ fn triggers(b: &Broker) -> Vec<Trigger> {
 }
 
 /// Route one OS event: a matching trigger becomes a task, everything else goes to the inbox.
-pub fn on_event(b: &Arc<Broker>, trig: &[Trigger], kind: &str, text: &str) {
+fn on_event(b: &Arc<Broker>, trig: &[Trigger], kind: &str, text: &str) {
     let text: String = text.chars().take(600).collect();
     let _ = b.events.send(json!({"event": "os", "kind": kind, "text": text}));
     for t in trig {

@@ -137,8 +137,10 @@ impl Run {
                 let only_delegation = calls.iter().all(|tc| matches!(tc["function"]["name"].as_str(), Some("spawn_agent") | Some("browse")));
                 let mut results: Vec<(String, Value)> = vec![];
                 if only_delegation && calls.len() > 1 {
-                    let futs = calls.iter().map(|tc| self.call_tool(tc, &os_names, depth, &mut role.clone()));
-                    // parallel specialists (each opens its own broker connection)
+                    // parallel specialists (each opens its own broker connection);
+                    // delegation calls never change the lead's role, so each gets a scratch copy
+                    let mut scratch: Vec<String> = calls.iter().map(|_| role.clone()).collect();
+                    let futs = calls.iter().zip(scratch.iter_mut()).map(|(tc, r)| self.call_tool(tc, &os_names, depth, r));
                     let outs = join_all(futs).await;
                     for (tc, o) in calls.iter().zip(outs) { results.push((tc["id"].as_str().unwrap_or("").into(), o)); }
                 } else {
