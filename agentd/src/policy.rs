@@ -14,7 +14,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tokio::sync::{broadcast, Notify};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -148,17 +148,17 @@ pub fn host_of(u: &str) -> String {
 pub struct Secret { pub name: String, pub value: String, pub tools: Vec<String>, pub hosts: Vec<String> }
 
 #[derive(Default)]
-pub struct Sentinel { pub secrets: HashMap<String, Secret> }
+pub struct Sentinel { pub secrets: RwLock<HashMap<String, Secret>>, path: std::path::PathBuf }
 
 impl Sentinel {
     pub fn load(path: &std::path::Path) -> Self {
-        let mut s = Sentinel::default();
+        let s = Sentinel { path: path.into(), ..Default::default() };
         if let Ok(txt) = std::fs::read_to_string(path) {
             if let Ok(toml::Value::Table(t)) = toml::from_str::<toml::Value>(&txt) {
                 for (name, spec) in t {
                     let list = |k: &str| spec.get(k).and_then(|v| v.as_array()).map(|a|
                         a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                    s.secrets.insert(name.clone(), Secret {
+                    s.secrets.write().unwrap().insert(name.clone(), Secret {
                         name, value: spec.get("value").and_then(|v| v.as_str()).unwrap_or("").into(),
                         tools: list("tools"), hosts: list("hosts") });
                 }
@@ -167,9 +167,33 @@ impl Sentinel {
         s
     }
     pub fn catalog(&self) -> Value {
-        json!(self.secrets.values().map(|s| json!({"placeholder": format!("{{{{secret:{}}}}}", s.name),
+        json!(self.secrets.read().unwrap().values().map(|s| json!({"placeholder": format!("{{{{secret:{}}}}}", s.name),
             "tools": s.tools, "hosts": s.hosts})).collect::<Vec<_>>())
     }
+    pub fn set(&self, s: Secret) -> anyhow::Result<()> { self.change(|m| { m.insert(s.name.clone(), s); }) }
+    pub fn remove(&self, name: &str) -> anyhow::Result<()> { self.change(|m| { m.remove(name); }) }
+
+    /// Save to disk first, then switch over; the file is 0600 from its first byte.
+    fn change(&self, f: impl FnOnce(&mut HashMap<String, Secret>)) -> anyhow::Result<()> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let mut cur = self.secrets.write().unwrap();
+        let mut next = cur.clone();
+        f(&mut next);
+        let mut t = toml::Table::new();
+        for s in next.values() {
+            t.insert(s.name.clone(), toml::Value::try_from(json!({"value": s.value, "tools": s.tools, "hosts": s.hosts}))?);
+        }
+        if let Some(d) = self.path.parent() { std::fs::create_dir_all(d)?; }
+        let tmp = self.path.with_extension("toml.new");
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        file.write_all(toml::to_string(&t)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &self.path)?;
+        *cur = next;
+        Ok(())
+    }
+
     /// Fields in which a placeholder may be replaced, per tool.
     fn secret_fields(tool: &str) -> &'static [&'static str] {
         match tool { "http_request" => &["headers"], "browser_type" => &["text"], "network" => &["password"], _ => &[] }
@@ -197,9 +221,10 @@ impl Sentinel {
 
     fn inject_value(&self, r: &Regex, tool: &str, v: &Value, host: &str) -> Result<Value, String> {
         let raw = v.to_string();
+        let secrets = self.secrets.read().unwrap();
         let mut err = None;
         let out = r.replace_all(&raw, |c: &regex::Captures| {
-            let Some(s) = self.secrets.get(&c[1]) else { err = Some(format!("unknown secret {}", &c[1])); return String::new(); };
+            let Some(s) = secrets.get(&c[1]) else { err = Some(format!("unknown secret {}", &c[1])); return String::new(); };
             if !s.tools.is_empty() && !s.tools.iter().any(|t| t == tool) {
                 err = Some(format!("secret {} may not be used by {tool}", s.name)); return String::new();
             }
@@ -214,7 +239,7 @@ impl Sentinel {
     }
     pub fn redact(&self, text: &str) -> String {
         let mut t = text.to_string();
-        for s in self.secrets.values() {
+        for s in self.secrets.read().unwrap().values() {
             if s.value.len() >= 4 { t = t.replace(&s.value, &format!("{{{{secret:{}}}}}", s.name)); }
         }
         t
@@ -430,8 +455,8 @@ mod tests {
         assert_eq!(p.check("http_request", Risk::Act, &a, &t()).decision, Decision::Ask);
     }
     #[test] fn sentinel_inject_redact() {
-        let mut s = Sentinel::default();
-        s.secrets.insert("GH".into(), Secret { name: "GH".into(), value: "ghp_secretvalue".into(),
+        let s = Sentinel::default();
+        s.secrets.write().unwrap().insert("GH".into(), Secret { name: "GH".into(), value: "ghp_secretvalue".into(),
             tools: vec!["http_request".into()], hosts: vec!["github.com".into()] });
         let a = json!({"url": "https://api.github.com/user", "headers": {"Authorization": "token {{secret:GH}}"}});
         assert_eq!(s.inject("http_request", &a).unwrap()["headers"]["Authorization"], "token ghp_secretvalue");
@@ -484,8 +509,8 @@ mod tests {
         assert_eq!(rule_key("browser_click", &json!({"url": "https://trusted.com", "_host": "evil.com"})), "host:evil.com");
     }
     #[test] fn sentinel_fields_and_hosts() {
-        let mut s = Sentinel::default();
-        s.secrets.insert("GH".into(), Secret { name: "GH".into(), value: "ghp_x1234".into(),
+        let s = Sentinel::default();
+        s.secrets.write().unwrap().insert("GH".into(), Secret { name: "GH".into(), value: "ghp_x1234".into(),
             tools: vec!["http_request".into(), "browser_type".into()], hosts: vec!["github.com".into()] });
         // body is not a secret field: no publishing the token in a gist
         assert!(s.inject("http_request", &json!({"url": "https://api.github.com/gists", "headers": {"A": "{{secret:GH}}"}, "body": "{{secret:GH}}"})).is_err());

@@ -11,6 +11,7 @@
 use crate::broker::Client;
 use crate::config::Config;
 use anyhow::Context;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use futures_util::future::{join_all, BoxFuture};
 use futures_util::FutureExt;
 use serde_json::{json, Value};
@@ -56,17 +57,68 @@ This file is your persona. You may refine it over time; whenever you change it, 
 - Keep it short and plain. Say what you did, what you found, and what they need to do.
 "#;
 
-/// The persona lives in the agent's home so it can grow; created on first run.
-fn soul() -> String {
-    let home = std::env::var("HOME").unwrap_or("/home/agent".into());
-    let path = format!("{home}/SOUL.md");
-    match std::fs::read_to_string(&path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => { let _ = std::fs::write(&path, DEFAULT_SOUL); DEFAULT_SOUL.to_string() }
+/// Tools only the lead agent has: they talk to the human or change its "life" (see life.rs).
+fn life_tools() -> Vec<Value> {
+    let obj = |props: Value, req: &[&str]| json!({"type": "object", "properties": props, "required": req});
+    let st = json!({"type": "string"});
+    vec![
+        f("quick_replies", "Offer 2-4 tappable answers under your final message, for a bounded choice. Tapping sends that exact text. Use at most once, then end your turn.",
+          obj(json!({"choices": {"type": "array", "items": st}}), &["choices"])),
+        f("post", "Add a post to the human's feed, or an idea card they can run with one tap (prompt = the exact instruction to run).",
+          obj(json!({"kind": {"type": "string", "enum": ["feed", "idea"]}, "title": st, "body": st, "icon": {"type": "string", "description": "one emoji"},
+                     "why": st, "url": st, "prompt": st}), &["kind", "title", "body"])),
+        f("space", "Build or update a space: a small self-contained web page (inline CSS/JS, no network access) kept in the human's library.",
+          obj(json!({"action": {"type": "string", "enum": ["list", "read", "create", "update"]}, "id": st, "title": st, "icon": st, "html": st}), &["action"])),
+        f("skill", "Playbooks. Read a matching one before starting. 'save' stores a new or changed playbook as a draft that the human must enable.",
+          obj(json!({"action": {"type": "string", "enum": ["list", "read", "save"]}, "id": st, "name": st, "description": st, "body": st}), &["action"])),
+        f("library", "The human's files. 'fetch' copies a file to ~/library and returns the path; 'save' adds a file from your home so the human can download it.",
+          obj(json!({"action": {"type": "string", "enum": ["list", "fetch", "save"]}, "id": st, "path": st}), &["action"])),
+        f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
+        f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
+          obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
+        f("soul", "Replace your SOUL text (persona). The human is told; also tell them what you changed.", obj(json!({"text": st}), &["text"])),
+    ]
+}
+
+/// Earlier turns of this chat, so the conversation is continuous.
+fn history(rows: &Value, task_id: &str) -> Vec<Value> {
+    let mut out = vec![];
+    let clip = |t: &str| t.chars().take(4000).collect::<String>();
+    for r in rows.as_array().into_iter().flatten() {
+        if r["id"] == task_id { break; }
+        if r["source"] == "human" { out.push(json!({"role": "user", "content": clip(r["prompt"].as_str().unwrap_or(""))})); }
+        let reply = match r["status"].as_str() {
+            Some("done") => clip(r["result"].as_str().unwrap_or("")),
+            Some("failed") => "[this request failed]".into(),
+            Some("cancelled") => "[the human cancelled this request]".into(),
+            _ => "[still being worked on separately]".into(),
+        };
+        out.push(json!({"role": "assistant", "content": if reply.is_empty() { "(no text)".into() } else { reply }}));
+    }
+    out
+}
+
+fn mime_of(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "svg" => "image/svg+xml",
+        "pdf" => "application/pdf", "md" | "txt" | "log" => "text/plain", "csv" => "text/csv", "json" => "application/json",
+        "html" => "text/html", "mp3" => "audio/mpeg", "wav" => "audio/wav", "mp4" => "video/mp4", "zip" => "application/zip",
+        _ => "application/octet-stream",
     }
 }
 
-fn system_prompt(role: &str, memory: &Value, secrets: &Value, user: &str) -> String {
+fn home() -> String { std::env::var("HOME").unwrap_or("/home/agent".into()) }
+
+/// The broker keeps the persona; the first run seeds it from ~/SOUL.md or the default.
+async fn soul(c: &mut Client) -> String {
+    let have = c.call("profile.get", json!({})).await.map(|p| p["soul"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+    if !have.trim().is_empty() { return have; }
+    let seed = std::fs::read_to_string(format!("{}/SOUL.md", home())).ok().filter(|s| !s.trim().is_empty()).unwrap_or(DEFAULT_SOUL.into());
+    let _ = c.call("profile.set", json!({"soul": seed})).await;
+    seed
+}
+
+fn system_prompt(role: &str, memory: &Value, secrets: &Value, user: &str, soul: &str, skills: &str) -> String {
     let mem = memory.as_object().map(|o| o.iter().map(|(k, v)| format!("- {k}: {}", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     format!(r#"You are the agent built into this Raspberry Pi's operating system (Pi Agent OS). Role: {role}.
 You run all the time. You have your own Linux user ('agent'), your own desktop and your own browser, and broad control of the system through tools. The human's account is '{user}'.
@@ -86,11 +138,14 @@ Saved facts (memory):
 
 Available secret placeholders: {secrets}
 
-Your persona (your SOUL.md file at ~/SOUL.md; follow it for tone and character, but never against the rules above):
-{soul}"#, soul = soul())
+Skills the human enabled (read one with the `skill` tool before doing that kind of work):
+{skills}
+
+Your persona (SOUL; follow it for tone and character, but never against the rules above):
+{soul}"#)
 }
 
-struct Run { cfg: Arc<Config>, task_id: String, user: String }
+struct Run { cfg: Arc<Config>, task_id: String, user: String, chat: String, proactive: bool, attachments: Vec<String> }
 
 impl Run {
     async fn client(&self) -> anyhow::Result<Client> { Client::connect().await }
@@ -115,17 +170,28 @@ impl Run {
             let mut c = self.client().await?;
             let memory = c.call("memory.all", json!({})).await.unwrap_or(json!({}));
             let secrets = c.call("secrets.catalog", json!({})).await.unwrap_or(json!([]));
+            let soul = soul(&mut c).await;
+            let skills = c.call("item.list", json!({"kind": "skill"})).await.unwrap_or(json!([]));
+            let skills = skills.as_array().into_iter().flatten().filter(|k| k["status"] == "enabled")
+                .map(|k| format!("- {} ({}): {}", k["title"].as_str().unwrap_or(""), k["id"].as_str().unwrap_or(""), k["data"]["description"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n");
             let mut ns: Vec<&str> = vec!["core", "desktop", "admin"];
             if self.cfg.b("team.computer_use") { ns.push("pixels"); }
             if browser { ns = vec!["browser"]; }
             let (mut tools, os_names) = self.os_tools(&mut c, &ns).await?;
             if !browser { tools.extend(team_tools(depth)); }
-            let mut sys = system_prompt(&role, &memory, &secrets, &self.user);
+            if depth == 0 { tools.extend(life_tools()); }
+            let mut sys = system_prompt(&role, &memory, &secrets, &self.user, &soul, &skills);
             if browser {
                 sys.push_str("\n\nYou are the BROWSER AGENT. Only you drive the browser. Work from the numbered element snapshot: open, read, click/type by [ref], re-snapshot after each action. Never type payment card numbers. If you hit a decision you cannot make (which item, a login code, an ambiguous choice), stop and reply starting with QUESTION:. Otherwise end with a concise report of what you found or did, including URLs.");
             }
             let mut role = role;
-            let mut messages = vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": task.clone()})];
+            let mut messages = vec![json!({"role": "system", "content": sys})];
+            if depth == 0 && !self.proactive {
+                let rows = c.call("chat.messages", json!({"chat": self.chat, "limit": 13})).await.unwrap_or(json!([]));
+                messages.extend(history(&rows, &self.task_id));
+            }
+            let first = messages.len();
+            messages.push(json!({"role": "user", "content": if depth == 0 { self.with_attachments(&mut c, &task).await } else { json!(task) }}));
             let max_steps = self.cfg.u("general.max_steps", 60);
             let tiers: Vec<String> = self.cfg.get("team.tiers").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             let mut acted = false;
@@ -144,7 +210,7 @@ impl Run {
                     // review gate (top-level, non-browser, after real actions)
                     if depth == 0 && !browser && acted && self.cfg.b("team.review") {
                         let rounds = self.cfg.u("team.review_rounds", 2);
-                        let verdict = self.review(&mut c, &task, &messages, &answer).await;
+                        let verdict = self.review(&mut c, &task, &messages[first..], &answer).await;
                         self.event("review", json!({"verdict": verdict})).await;
                         if verdict["pass"] == false && review_round < rounds {
                             review_round += 1;
@@ -250,10 +316,93 @@ impl Run {
                     };
                     self.os_call("shell", json!({"command": cmd, "yield_s": 1700, "timeout_s": 1800})).await
                 }
+                n if depth == 0 && life_tools().iter().any(|t| t["function"]["name"] == n) =>
+                    text(match self.life_call(n, &args).await { Ok(t) => t, Err(e) => format!("ERROR: {e:#}") }),
                 n if os_names.iter().any(|x| x == n) => self.os_call(n, args).await,
                 _ => text(format!("unknown tool {name}")),
             }
         }.boxed()
+    }
+
+    /// The user's message plus attachments: pictures inline, other files by path.
+    async fn with_attachments(&self, c: &mut Client, task: &str) -> Value {
+        let (mut note, mut images) = (String::new(), vec![]);
+        for id in &self.attachments {
+            let Ok(file) = c.call("file.get", json!({"id": id})).await else { continue };
+            let mime = file["mime"].as_str().unwrap_or("");
+            match save_to_library(&file) {
+                Ok(p) => note.push_str(&format!("\n[attached file: {p} ({mime})]")),
+                Err(e) => note.push_str(&format!("\n[an attachment could not be opened: {e:#}]")),
+            }
+            if ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&mime) {
+                images.push(json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{}", file["data"].as_str().unwrap_or(""))}}));
+            }
+        }
+        if images.is_empty() { return json!(format!("{task}{note}")); }
+        let mut parts = vec![json!({"type": "text", "text": format!("{task}{note}")})];
+        parts.extend(images);
+        json!(parts)
+    }
+
+    async fn life_call(&self, name: &str, a: &Value) -> anyhow::Result<String> {
+        let mut c = self.client().await?;
+        let g = |k: &str| a[k].as_str().unwrap_or("");
+        Ok(match name {
+            "quick_replies" => {
+                let choices: Vec<String> = a["choices"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| x.chars().take(200).collect()).take(4).collect();
+                if choices.is_empty() { anyhow::bail!("choices is empty"); }
+                self.event("options", json!({"choices": choices})).await;
+                "shown under your final message".into()
+            }
+            "post" => c.call("item.add", json!({"kind": if g("kind") == "idea" { "idea" } else { "feed" }, "title": g("title"), "body": g("body"),
+                "data": {"icon": g("icon"), "why": g("why"), "url": g("url"), "prompt": g("prompt")}})).await?.to_string(),
+            "space" => match g("action") {
+                "create" => c.call("item.add", json!({"kind": "space", "title": g("title"), "body": g("html"), "data": {"icon": g("icon")}})).await?,
+                "update" => {
+                    let mut p = json!({"id": g("id")});
+                    if a["title"].is_string() { p["title"] = a["title"].clone(); }
+                    if a["html"].is_string() { p["body"] = a["html"].clone(); }
+                    if a["icon"].is_string() { p["data"] = json!({"icon": a["icon"]}); }
+                    c.call("item.set", p).await?
+                }
+                "read" => c.call("item.get", json!({"id": g("id")})).await?,
+                _ => c.call("item.list", json!({"kind": "space"})).await?,
+            }.to_string(),
+            "skill" => match g("action") {
+                "save" if !g("id").is_empty() => {
+                    let mut p = json!({"id": g("id"), "body": g("body")});
+                    if a["description"].is_string() { p["data"] = json!({"description": a["description"]}); }
+                    c.call("item.set", p).await?
+                }
+                "save" => c.call("item.add", json!({"kind": "skill", "title": g("name"), "body": g("body"), "data": {"description": g("description"), "learned": true}})).await?,
+                "read" => {
+                    let k = c.call("item.get", json!({"id": g("id")})).await?;
+                    if k["kind"] != "skill" || k["status"] != "enabled" { anyhow::bail!("that skill is not enabled by the human"); }
+                    k
+                }
+                _ => c.call("item.list", json!({"kind": "skill"})).await?,
+            }.to_string(),
+            "library" => match g("action") {
+                "fetch" => save_to_library(&c.call("file.get", json!({"id": g("id")})).await?)?,
+                "save" => {
+                    let data = tokio::fs::read(g("path")).await.with_context(|| format!("reading {}", g("path")))?;
+                    let name = std::path::Path::new(g("path")).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    c.call("file.put", json!({"name": name, "mime": mime_of(&name), "data": B64.encode(data)})).await?.to_string()
+                }
+                _ => c.call("item.list", json!({"kind": "file"})).await?.to_string(),
+            },
+            "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
+            "request_secret" => {
+                c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "tools": a["tools"], "hosts": a["hosts"]}})).await?;
+                format!("The human sees a secure card. Once they fill it in you can use {{{{secret:{}}}}}. End your turn now.", g("name"))
+            }
+            "soul" => {
+                if g("text").trim().is_empty() { anyhow::bail!("text is empty"); }
+                c.call("profile.set", json!({"soul": g("text")})).await?;
+                "saved; tell the human what you changed".into()
+            }
+            _ => anyhow::bail!("unknown tool {name}"),
+        })
     }
 
     async fn os_call(&self, name: &str, args: Value) -> Value {
@@ -271,7 +420,7 @@ impl Run {
 
     async fn review(&self, c: &mut Client, task: &str, messages: &[Value], answer: &str) -> Value {
         let mut trail = vec![];
-        for m in messages.iter().skip(2) {
+        for m in messages.iter().skip(1) {
             match m["role"].as_str() {
                 Some("assistant") => for tc in m["tool_calls"].as_array().cloned().unwrap_or_default() {
                     trail.push(format!("CALL {} {}", tc["function"]["name"].as_str().unwrap_or(""), tc["function"]["arguments"].as_str().unwrap_or("").chars().take(300).collect::<String>()));
@@ -294,6 +443,17 @@ impl Run {
             Err(e) => json!({"pass": true, "issues": format!("reviewer unavailable: {e}")}),
         }
     }
+}
+
+/// Put a library file into ~/library (as the agent user) and return its path.
+fn save_to_library(file: &Value) -> anyhow::Result<String> {
+    let dir = format!("{}/library", home());
+    std::fs::create_dir_all(&dir)?;
+    let name = file["name"].as_str().context("name")?;
+    if name.contains('/') || name.starts_with('.') { anyhow::bail!("bad file name"); }
+    let path = format!("{dir}/{name}");
+    std::fs::write(&path, B64.decode(file["data"].as_str().unwrap_or(""))?)?;
+    Ok(path)
 }
 
 pub fn shell_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
@@ -332,7 +492,9 @@ pub async fn run() -> anyhow::Result<()> {
             let permit = sem.clone().acquire_owned().await?;
             let t = match c.call("task.claim", json!({"wait_s": 25})).await { Ok(t) => t, Err(e) => { eprintln!("agent-brain: claim: {e:#}"); break; } };
             if t.is_null() { drop(permit); continue; }
-            let run = Run { cfg: cfg.clone(), task_id: t["id"].as_str().unwrap_or("").into(), user: user.clone() };
+            let run = Run { cfg: cfg.clone(), task_id: t["id"].as_str().unwrap_or("").into(), user: user.clone(),
+                chat: t["chat_id"].as_str().unwrap_or("main").into(), proactive: t["proactive"].as_i64() == Some(1),
+                attachments: serde_json::from_str(t["attachments"].as_str().unwrap_or("[]")).unwrap_or_default() };
             tokio::spawn(async move {
                 let role = match t["role"].as_str() { Some(r) if !r.is_empty() => r.to_string(), _ => "operator".into() };
                 let res = run.agent(role, t["prompt"].as_str().unwrap_or("").into(), 0, false).await;
@@ -354,6 +516,15 @@ mod tests {
     #[test] fn team_depth() {
         assert!(team_tools(0).iter().any(|t| t["function"]["name"] == "spawn_agent"));
         assert!(!team_tools(2).iter().any(|t| t["function"]["name"] == "spawn_agent"));
+    }
+    #[test] fn history_stops_at_the_current_turn() {
+        let rows = json!([{"id": "a", "source": "human", "prompt": "hi", "status": "done", "result": "yo"},
+                          {"id": "g", "source": "goal", "prompt": "internal", "status": "done", "result": "disk full"},
+                          {"id": "b", "source": "human", "prompt": "now", "status": "running", "result": ""},
+                          {"id": "c", "source": "human", "prompt": "later", "status": "queued", "result": ""}]);
+        let h = history(&rows, "b");
+        let texts: Vec<&str> = h.iter().map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(texts, ["hi", "yo", "disk full"]);
     }
     #[test] fn trimming() {
         let big = "x".repeat(20_000);

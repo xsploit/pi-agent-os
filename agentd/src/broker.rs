@@ -34,6 +34,7 @@ pub struct Broker {
     pub agent_uid: u32,
     pub web_token: String,
     pub mcp_token: String,
+    pub state_dir: std::path::PathBuf,
     /// tasks the brain has claimed and not finished: tool calls must name one
     pub running: std::sync::Mutex<std::collections::HashSet<String>>,
 }
@@ -109,7 +110,7 @@ impl Broker {
         set_perms(&st.join("mcp.token"), 0o640, "agentsock");
         set_perms(&st.join("state.db"), 0o600, "");
         Ok(Arc::new(Broker {
-            keys: config::load_keys(), web_token, mcp_token, cfg, store, policy, ctx, events,
+            keys: config::load_keys(), state_dir: st, web_token, mcp_token, cfg, store, policy, ctx, events,
             task_added: Notify::new(), agent_uid, running: Default::default(),
         }))
     }
@@ -117,10 +118,24 @@ impl Broker {
     pub fn emit(&self, v: Value) { let _ = self.events.send(v); }
 
     pub fn submit(&self, prompt: &str, source: &str, role: &str, proactive: bool, allow_actions: bool, goal: &str, parent: &str) -> Value {
-        let t = self.store.add_task(prompt, source, role, proactive, allow_actions, goal, parent);
+        self.submit_in("main", "[]", prompt, source, role, proactive, allow_actions, goal, parent)
+    }
+
+    /// `submit` into a given chat, with a JSON array of attached file ids.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_in(&self, chat: &str, attachments: &str, prompt: &str, source: &str, role: &str, proactive: bool, allow_actions: bool, goal: &str, parent: &str) -> Value {
+        let t = self.store.add_task(prompt, source, role, proactive, allow_actions, goal, parent, chat, attachments);
         self.emit(json!({"event": "task", "task": t}));
         self.task_added.notify_waiters();
         t
+    }
+
+    /// Save a fact; the value it replaces stays in the history with its source.
+    pub fn remember(&self, key: &str, value: &str, source: &Value) {
+        if let Some(old) = self.store.one("SELECT value FROM memory WHERE key=?", params![key]) {
+            self.store.log("memory", "superseded", &json!({"key": key, "old": old["value"], "new": value, "source": source}));
+        }
+        self.store.mem_set(key, value);
     }
 
     fn task_ctx(&self, task_id: &str, caller: &Caller) -> TaskCtx {
@@ -185,11 +200,6 @@ impl Broker {
         let res = tools::execute(&self.ctx, name, &real).await;
         let (ok, out) = match res { Ok(o) => (true, o), Err(e) => (false, ToolOut::text(format!("ERROR: {e:#}"))) };
         if tools::sys::taints(name, &real) { self.policy.mark_taint(task_id); }
-        // the persona belongs to the human too: tell them whenever the agent edits it
-        if ok && name == "write_file" && real["path"].as_str().map(|p| p.ends_with("/SOUL.md")).unwrap_or(false) {
-            self.emit(json!({"event": "persona_changed", "task_id": task_id}));
-            let _ = tools::desktop::notify(&self.ctx, &json!({"title": "The agent updated its persona", "body": "SOUL.md changed - open it in /home/agent/SOUL.md to review or edit."})).await;
-        }
         let mut text = self.policy.sentinel.redact(&out.text);
         if out.external { text = format!("{EXT_OPEN}\n{text}\n{EXT_CLOSE}"); }
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
@@ -318,7 +328,11 @@ impl Broker {
                     let (pro, allow) = pt.map(|t| (t["proactive"].as_i64() == Some(1), t["allow_actions"].as_i64() == Some(1))).unwrap_or((true, false));
                     self.submit(prompt, "agent", p["role"].as_str().unwrap_or(""), pro, allow, "", parent)
                 } else {
-                    self.submit(prompt, p["source"].as_str().unwrap_or("human"), p["role"].as_str().unwrap_or(""), false, false, "", "")
+                    let chat = p["chat"].as_str().filter(|c| !c.is_empty()).unwrap_or("main");
+                    if self.store.one("SELECT id FROM chats WHERE id=?", params![chat]).is_none() { bail!("no such chat"); }
+                    let files: Vec<&str> = p["attachments"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).take(10).collect()).unwrap_or_default();
+                    if files.iter().any(|f| self.item(f).map(|i| i["kind"] != "file").unwrap_or(true)) { bail!("no such attachment"); }
+                    self.submit_in(chat, &json!(files).to_string(), prompt, p["source"].as_str().unwrap_or("human"), p["role"].as_str().unwrap_or(""), false, false, "", "")
                 }
             }
             "task.get" => { let id = p["id"].as_str().context("id")?;
@@ -354,6 +368,7 @@ impl Broker {
                 let result = p["result"].as_str().unwrap_or("");
                 self.store.set_task(id, status, Some(result));
                 self.policy.end_task(id);
+                self.store.exec("UPDATE goals SET note=substr(?,1,300) WHERE id=(SELECT goal_id FROM tasks WHERE id=?)", params![result, id]);
                 self.emit(json!({"event": "task_status", "id": id, "status": status, "result": result}));
                 if self.store.task(id).map(|t| t["source"] != "agent" && t["parent"] == "").unwrap_or(false) && status == "done" {
                     let short: String = result.chars().take(180).collect();
@@ -375,9 +390,11 @@ impl Broker {
                 need(human || brain)?;
                 let allow = human && p["allow_actions"].as_bool().unwrap_or(false);
                 let id = new_id("goal");
-                self.store.exec("INSERT INTO goals(id,created,text,status,every_s,at_hhmm,allow_actions) VALUES(?,?,?,'active',?,?,?)",
+                let parent = p["parent"].as_str().unwrap_or("");
+                if !parent.is_empty() && self.store.one("SELECT id FROM goals WHERE id=? AND parent=''", params![parent]).is_none() { bail!("a subgoal needs a top-level parent goal"); }
+                self.store.exec("INSERT INTO goals(id,created,text,status,every_s,at_hhmm,allow_actions,parent) VALUES(?,?,?,'active',?,?,?,?)",
                     params![id, now(), p["text"].as_str().context("text")?, p["every_s"].as_i64().unwrap_or(0),
-                            p["at"].as_str().unwrap_or(""), allow as i64]);
+                            p["at"].as_str().unwrap_or(""), allow as i64, parent]);
                 self.emit(json!({"event": "goal", "id": id}));
                 json!({"id": id, "allow_actions": allow})
             }
@@ -396,16 +413,13 @@ impl Broker {
             "memory.set" => { need(brain || human)?;
                 let k = p["key"].as_str().context("key")?;
                 if k.len() > 200 || p["value"].as_str().unwrap_or("").len() > 4000 { bail!("memory entry too large"); }
-                if let Some(old) = self.store.one("SELECT value FROM memory WHERE key=?", params![k]) {
-                    self.store.log("memory", "superseded", &json!({"key": k, "old": old["value"], "new": p["value"], "source": p["source"]}));
-                }
-                self.store.mem_set(k, p["value"].as_str().unwrap_or("")); json!({"ok": true}) }
+                self.remember(k, p["value"].as_str().unwrap_or(""), &p["source"]); json!({"ok": true}) }
             "memory.delete" => { need(brain || human)?; self.store.mem_del(p["key"].as_str().unwrap_or("")); json!({"ok": true}) }
             "memory.history" => json!(self.store.q("SELECT ts,data FROM task_log WHERE task_id='memory' ORDER BY ts DESC LIMIT 50", params![])),
             "audit.tail" => json!(self.store.q("SELECT * FROM audit ORDER BY ts DESC LIMIT ?", params![p["limit"].as_i64().unwrap_or(50).clamp(1, 1000)])),
             "inbox.list" => json!(self.store.q("SELECT * FROM inbox WHERE status='new' ORDER BY created LIMIT 100", params![])),
             "rule_key" => json!(rule_key(p["tool"].as_str().unwrap_or(""), &p["args"])),
-            _ => bail!("unknown method {method}"),
+            _ => self.handle_life(caller, method, &p).await?,
         })
     }
 }
@@ -429,9 +443,9 @@ pub async fn serve_socket(b: Arc<Broker>) -> anyhow::Result<()> {
             let (r, mut w) = s.into_split();
             let mut reader = BufReader::new(r);
             loop {
-                // bounded frames: one request line may be at most 4 MiB
+                // bounded frames: one request line may be at most 24 MiB (a 16 MB file in base64)
                 let mut buf = Vec::new();
-                match (&mut reader).take(4 << 20).read_until(b'\n', &mut buf).await {
+                match (&mut reader).take(24 << 20).read_until(b'\n', &mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(_) if !buf.ends_with(b"\n") => break,
                     Ok(_) => {}
@@ -486,6 +500,17 @@ impl Client {
     }
 }
 
+/// A broker on throwaway directories. Serialized: the paths come from process-wide env vars.
+#[cfg(test)]
+pub fn test_broker() -> Arc<Broker> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = L.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("piagent-test-{}", uuid::Uuid::new_v4()));
+    std::env::set_var("PIAGENT_STATE", dir.join("state"));
+    std::env::set_var("PIAGENT_ETC", dir.join("etc"));
+    Broker::new(Config::from_str("").unwrap()).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,9 +522,7 @@ mod tests {
         assert!(matches!(classify_peer(0, 0, 4242), Caller::Human(_)));
     }
     #[tokio::test] async fn brain_cannot_approve() {
-        std::env::set_var("PIAGENT_STATE", std::env::temp_dir().join(format!("piagent-test-{}", uuid::Uuid::new_v4())));
-        std::env::set_var("PIAGENT_ETC", std::env::temp_dir().join("piagent-test-etc-none"));
-        let b = Broker::new(Config::from_str("").unwrap()).unwrap();
+        let b = test_broker();
         let e = b.handle(&Caller::Brain, "approval.decide", json!({"id": "x"})).await.unwrap_err();
         assert!(e.to_string().contains("not allowed"));
         let e = b.handle(&Caller::Brain, "rules.delete", json!({"id": "x"})).await.unwrap_err();

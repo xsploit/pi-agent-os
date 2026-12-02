@@ -155,7 +155,7 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
 }
 
 fn router(w: Web) -> Router {
-    Router::new().route("/", get(ui)).route("/api/rpc", post(rpc)).route("/api/events", get(events))
+    Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
         .route("/mcp", post(mcp)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
 }
 

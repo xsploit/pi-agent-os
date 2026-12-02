@@ -10,6 +10,7 @@ mod ctl;
 mod dbus;
 mod events;
 mod http;
+mod life;
 mod llm;
 mod policy;
 mod store;
@@ -27,6 +28,7 @@ async fn main() -> anyhow::Result<()> {
             let cfg = config::Config::load()?;
             let b = broker::Broker::new(cfg)?;
             events::start_watchers(b.clone());
+            tokio::spawn(life::scheduler(b.clone()));
             let db = b.clone();
             tokio::spawn(async move { if let Err(e) = dbus::serve(db).await { eprintln!("agentd: D-Bus disabled: {e:#}"); } });
             let hb = b.clone();

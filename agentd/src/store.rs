@@ -20,6 +20,14 @@ CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, created REAL, task_id 
 CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY, created REAL, tool TEXT, key TEXT, decision TEXT);
 CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, created REAL, kind TEXT, text TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS memory(key TEXT PRIMARY KEY, updated REAL, value TEXT);
+CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, created REAL, title TEXT, archived INTEGER DEFAULT 0);
+INSERT OR IGNORE INTO chats VALUES('main', 0, 'Chat', 0);
+CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, created REAL, updated REAL, kind TEXT, title TEXT, body TEXT,
+  data TEXT DEFAULT '{}', status TEXT);
+CREATE INDEX IF NOT EXISTS items_kind ON items(kind, created);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, last_run REAL DEFAULT 0,
+  last_status TEXT DEFAULT '', summary TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS audit(ts REAL, task_id TEXT, caller TEXT, tool TEXT, args TEXT,
   decision TEXT, ok INTEGER, summary TEXT);
 "#;
@@ -31,6 +39,15 @@ pub fn new_id(prefix: &str) -> String {
     format!("{}_{}", prefix, &uuid::Uuid::new_v4().simple().to_string()[..12])
 }
 
+/// Columns added after the first release; adding one that exists is a harmless error.
+fn migrate(db: &Connection) {
+    for c in ["approvals ADD COLUMN risk TEXT DEFAULT ''", "tasks ADD COLUMN chat_id TEXT DEFAULT 'main'",
+              "tasks ADD COLUMN attachments TEXT DEFAULT '[]'", "tasks ADD COLUMN reaction TEXT DEFAULT ''",
+              "goals ADD COLUMN parent TEXT DEFAULT ''", "goals ADD COLUMN note TEXT DEFAULT ''"] {
+        let _ = db.execute(&format!("ALTER TABLE {c}"), []);
+    }
+}
+
 pub struct Store { db: Mutex<Connection> }
 
 impl Store {
@@ -38,12 +55,13 @@ impl Store {
         if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
         let db = Connection::open(path)?;
         db.execute_batch(SCHEMA)?;
-        let _ = db.execute("ALTER TABLE approvals ADD COLUMN risk TEXT DEFAULT ''", []); // older databases
+        migrate(&db);
         Ok(Store { db: Mutex::new(db) })
     }
     pub fn memory() -> anyhow::Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        migrate(&db);
         Ok(Store { db: Mutex::new(db) })
     }
 
@@ -77,13 +95,14 @@ impl Store {
     }
 
     // ---- tasks
+    #[allow(clippy::too_many_arguments)]
     pub fn add_task(&self, prompt: &str, source: &str, role: &str, proactive: bool,
-                    allow_actions: bool, goal_id: &str, parent: &str) -> Value {
+                    allow_actions: bool, goal_id: &str, parent: &str, chat: &str, attachments: &str) -> Value {
         let id = new_id("task");
         let t = now();
-        self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,goal_id,parent)
-                   VALUES(?,?,?,?,?,?,'queued',?,?,?,?)",
-                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent]);
+        self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,goal_id,parent,chat_id,attachments)
+                   VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?)",
+                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments]);
         self.task(&id).unwrap()
     }
     pub fn task(&self, id: &str) -> Option<Value> { self.one("SELECT * FROM tasks WHERE id=?", params![id]) }
