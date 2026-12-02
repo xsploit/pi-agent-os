@@ -13,7 +13,6 @@ use crate::store::{new_id, now, Store};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tokio::sync::{broadcast, Notify};
 
@@ -103,15 +102,16 @@ fn luhn(s: &str) -> bool {
 }
 
 pub fn payload_hash(tool: &str, args: &Value) -> String {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    tool.hash(&mut h);
-    canonical(args).hash(&mut h);
-    format!("{:016x}", h.finish())
+    use sha2::{Digest, Sha256};
+    // top-level `_` fields are the broker's own notes (the model's are stripped); nested ones are real arguments
+    let mut args = args.clone();
+    if let Some(o) = args.as_object_mut() { o.retain(|k, _| !k.starts_with('_')); }
+    crate::remote_mcp::hex(&Sha256::digest(format!("{tool}\n{}", canonical(&args)).as_bytes()))
 }
 fn canonical(v: &Value) -> String {
     match v {
         Value::Object(m) => {
-            let mut keys: Vec<_> = m.keys().filter(|k| !k.starts_with('_')).collect();
+            let mut keys: Vec<_> = m.keys().collect();
             keys.sort();
             format!("{{{}}}", keys.iter().map(|k| format!("{k:?}:{}", canonical(&m[*k]))).collect::<Vec<_>>().join(","))
         }
@@ -412,6 +412,12 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn nested_underscore_arguments_are_part_of_the_approval() {
+        let c = |acct: &str| json!({"service": "acct_x", "method": "pay", "params": {"_account": acct}});
+        assert_ne!(payload_hash("connector", &c("mine")), payload_hash("connector", &c("theirs")));
+        assert_ne!(rule_key("connector", &c("mine")), rule_key("connector", &c("theirs")));
+        assert_eq!(payload_hash("browser_click", &json!({"ref": 1, "_label": "a"})), payload_hash("browser_click", &json!({"ref": 1, "_label": "b"})));
+    }
     fn pol(extra: &str) -> Policy {
         let (tx, _) = broadcast::channel(16);
         Policy::new(crate::config::Config::from_str(extra).unwrap(), Arc::new(Store::memory().unwrap()), Sentinel::default(), tx)

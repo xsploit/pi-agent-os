@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
-const PROTOCOL: &str = "2025-06-18";
+/// The version we ask for, then others we accept; the transport is the same.
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-11-25", "2025-03-26"];
 const MAX_REPLY: usize = 4 << 20;
 const MAX_TOOLS: usize = 300;
 
@@ -17,19 +18,22 @@ impl std::fmt::Display for NeedsAuth {
 }
 impl std::error::Error for NeedsAuth {}
 
-pub struct Session<'a> { http: &'a reqwest::Client, url: String, token: String, id: Option<String>, n: u64 }
+pub struct Session<'a> { http: &'a reqwest::Client, url: String, token: String, id: Option<String>, n: u64, version: String }
 
 impl<'a> Session<'a> {
     pub async fn open(http: &'a reqwest::Client, url: &str, token: &str) -> anyhow::Result<Session<'a>> {
-        let mut s = Session { http, url: url.into(), token: token.into(), id: None, n: 0 };
-        s.request("initialize", json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "pi-agent-os", "version": env!("CARGO_PKG_VERSION")}})).await?;
+        let mut s = Session { http, url: url.into(), token: token.into(), id: None, n: 0, version: PROTOCOLS[0].into() };
+        let r = s.request("initialize", json!({"protocolVersion": PROTOCOLS[0], "capabilities": {}, "clientInfo": {"name": "pi-agent-os", "version": env!("CARGO_PKG_VERSION")}})).await?;
+        let v = r["protocolVersion"].as_str().unwrap_or("");
+        if !PROTOCOLS.contains(&v) { bail!("the service speaks an unsupported protocol version"); }
+        s.version = v.into();
         s.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
         Ok(s)
     }
 
     async fn send(&mut self, body: Value) -> anyhow::Result<reqwest::Response> {
         let mut rq = self.http.post(&self.url).timeout(Duration::from_secs(90))
-            .header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", PROTOCOL).json(&body);
+            .header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", &self.version).json(&body);
         if !self.token.is_empty() { rq = rq.bearer_auth(&self.token); }
         if let Some(id) = &self.id { rq = rq.header("Mcp-Session-Id", id); }
         // `without_url`: a URL may carry private path parts

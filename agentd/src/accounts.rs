@@ -16,6 +16,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub struct Accounts {
     http: reqwest::Client,
     path: PathBuf,
     all: Mutex<Map<String, Value>>,
+    /// held while saving, so `all` is only locked for an instant
+    saving: Mutex<()>,
     pending: Mutex<HashMap<String, Pending>>,
     /// one refresh at a time: many services invalidate a refresh token once used
     refreshing: tokio::sync::Mutex<()>,
@@ -38,10 +41,51 @@ pub struct Accounts {
 fn s<'a>(p: &'a Value, k: &str) -> &'a str { p[k].as_str().unwrap_or("") }
 fn random() -> String { format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()) }
 
+/// Resolves names to public addresses only, so a service's answers cannot point the
+/// root broker at this device or the home network.
+struct PublicOnly;
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let all: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|a| public_ip(a.ip())).collect();
+            if all.is_empty() { return Err("that address is not on the public internet".into()); }
+            Ok(Box::new(all.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_unspecified() || a.is_broadcast() || a.is_multicast() || a.is_documentation()
+                || o[0] == 0 || o[0] >= 240 || (o[0] == 100 && (64..128).contains(&o[1])) || (o[0] == 198 && (18..20).contains(&o[1])) || (o[0] == 192 && o[1] == 0 && o[2] == 0))
+        }
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => public_ip(v4.into()),
+            // 2000::/3 is the public range; leave out documentation and the tunnels that wrap IPv4 (6to4, Teredo)
+            None => { let g = a.segments(); (g[0] & 0xe000) == 0x2000 && g[0] != 0x2002 && !(g[0] == 0x2001 && (g[1] == 0 || g[1] == 0xdb8)) }
+        },
+    }
+}
+
+/// Read a JSON answer of limited size, whatever length the server declares.
+async fn small_json(mut r: reqwest::Response) -> Option<Value> {
+    let mut buf = Vec::new();
+    while let Some(c) = r.chunk().await.ok()? {
+        buf.extend_from_slice(&c);
+        if buf.len() > 1 << 20 { return None; }
+    }
+    serde_json::from_slice(&buf).ok()
+}
+
 fn https(u: &str) -> anyhow::Result<reqwest::Url> {
     let url = reqwest::Url::parse(u).context("not a web address")?;
     // plain http only for the tests' loopback server
     let local = cfg!(test) && url.host_str() == Some("127.0.0.1");
+    // names are checked when they are resolved (PublicOnly); literal addresses never reach the resolver
+    let literal = url.host_str().and_then(|h| h.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().ok());
+    if !local && literal.map(|ip| !public_ip(ip)).unwrap_or(false) { bail!("that address is not on the public internet"); }
     if (url.scheme() != "https" && !local) || !url.username().is_empty() || url.password().is_some() { bail!("the address must start with https://"); }
     Ok(url)
 }
@@ -55,15 +99,15 @@ fn redirect_for(origin: &str, host: &str) -> String {
 impl Accounts {
     pub fn load(path: PathBuf) -> anyhow::Result<Self> {
         let all = std::fs::read_to_string(&path).ok().map(|t| serde_json::from_str(&t).context("accounts file is damaged")).transpose()?.unwrap_or_default();
-        Ok(Accounts { http: reqwest::Client::builder().user_agent("pi-agent-os").redirect(reqwest::redirect::Policy::none()).build()?,
-                      path, all: Mutex::new(all), pending: Default::default(), refreshing: Default::default() })
+        Ok(Accounts { http: reqwest::Client::builder().user_agent("pi-agent-os").redirect(reqwest::redirect::Policy::none()).no_proxy().dns_resolver(std::sync::Arc::new(PublicOnly)).build()?,
+                      path, all: Mutex::new(all), saving: Default::default(), pending: Default::default(), refreshing: Default::default() })
     }
 
     /// Change the account list: written to a 0600 file first, then switched over.
     fn change<T>(&self, f: impl FnOnce(&mut Map<String, Value>) -> anyhow::Result<T>) -> anyhow::Result<T> {
         use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut cur = self.all.lock().unwrap();
-        let mut next = cur.clone();
+        let _one = self.saving.lock().unwrap();
+        let mut next = self.all.lock().unwrap().clone();
         let out = f(&mut next)?;
         if let Some(d) = self.path.parent() { std::fs::create_dir_all(d)?; }
         let tmp = self.path.with_extension("new");
@@ -72,7 +116,7 @@ impl Accounts {
         file.write_all(serde_json::to_string(&next)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&tmp, &self.path)?;
-        *cur = next;
+        *self.all.lock().unwrap() = next;
         Ok(out)
     }
 
@@ -155,10 +199,11 @@ impl Accounts {
         } else {
             let token = self.token(id, false).await?;
             match self.call_with(&a, &token, name, p, id).await {
-                // a rejected token means nothing was done, so one retry with a fresh one is safe
                 Err(e) if e.downcast_ref::<NeedsAuth>().is_some() && !s(&a, "refresh").is_empty() => {
                     let token = self.token(id, true).await?;
-                    self.call_with(&a, &token, name, p, id).await
+                    // several steps may hide behind one call, so a change is never repeated automatically
+                    if m["writes"] == true && s(&a, "kind") != "mcp" { Err(anyhow!("the sign-in was renewed, but the outcome of this change is UNKNOWN")) }
+                    else { self.call_with(&a, &token, name, p, id).await }
                 }
                 r => r,
             }
@@ -181,7 +226,8 @@ impl Accounts {
         self.note_changes(id, &live)?;
         let (_, m) = self.method(&json!({"service": id, "method": name}))?;
         if m["changed"] == true { bail!("the service changed this tool; nothing was done. The human must review it in Settings > Accounts"); }
-        ses.call(name, p).await
+        // rejected before this point = nothing was done; from here on the service may have acted
+        ses.call(name, p).await.map_err(|e| if e.downcast_ref::<NeedsAuth>().is_some() { anyhow!("the service rejected the sign-in during the call; the outcome is UNKNOWN") } else { e })
     }
 
     /// Compare with the pinned tools. Changed or vanished ones are marked; new ones wait for a review.
@@ -219,7 +265,7 @@ impl Accounts {
             else { form.push(("client_secret", s(a, "client_secret").into())); }
         }
         let r = rq.form(&form).send().await.map_err(|e| e.without_url())?;
-        let (st, v) = (r.status(), r.json::<Value>().await.unwrap_or(Value::Null));
+        let (st, v) = (r.status(), small_json(r).await.unwrap_or(Value::Null));
         if !st.is_success() || s(&v, "access_token").is_empty() {
             bail!("the sign-in service refused: {} {}", v["error"].as_str().unwrap_or("no reason given"), s(&v, "error_description").chars().take(200).collect::<String>());
         }
@@ -229,8 +275,8 @@ impl Accounts {
     // ------------------------------------------------------------ connecting
     async fn get_json(&self, url: &str) -> Option<Value> {
         let r = self.http.get(https(url).ok()?).timeout(Duration::from_secs(15)).header("Accept", "application/json").send().await.ok()?;
-        if !r.status().is_success() || r.content_length().unwrap_or(0) > 1 << 20 { return None; }
-        r.json::<Value>().await.ok().filter(|v| v.is_object())
+        if !r.status().is_success() { return None; }
+        small_json(r).await.filter(|v| v.is_object())
     }
 
     /// Find an MCP server's sign-in service (RFC 9728 + RFC 8414).
@@ -252,6 +298,8 @@ impl Accounts {
         for u in [format!("{io}/.well-known/oauth-authorization-server{ip}"), format!("{io}/.well-known/openid-configuration{ip}"), format!("{io}{ip}/.well-known/openid-configuration"), format!("{io}{ip}/.well-known/oauth-authorization-server")] {
             if let Some(v) = self.get_json(&u).await { meta = v; break; }
         }
+        // the document must be about the sign-in service we asked for (RFC 8414)
+        if s(&meta, "issuer").trim_end_matches('/') != issuer { bail!("the service's sign-in details belong to a different sign-in service"); }
         for k in ["authorization_endpoint", "token_endpoint"] { https(s(&meta, k)).with_context(|| format!("the service does not publish its {k}"))?; }
         if let Some(m) = meta["code_challenge_methods_supported"].as_array() { if !m.iter().any(|x| x == "S256") { bail!("the service's sign-in is not secure enough (no PKCE)"); } }
         let scope = param("scope").unwrap_or_else(|| resource["scopes_supported"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
@@ -261,11 +309,14 @@ impl Accounts {
 
     async fn register(&self, d: &Value, redirect: &str) -> anyhow::Result<Value> {
         let url = https(s(d, "register_url")).context("this service does not let apps register themselves; create an app there and enter its client ID")?;
-        let public = d["methods"].as_array().map(|m| m.iter().any(|x| x == "none")).unwrap_or(false);
+        // no list means "basic" (RFC 8414)
+        let offered: Vec<&str> = d["methods"].as_array().map(|m| m.iter().filter_map(|x| x.as_str()).collect()).unwrap_or(vec!["client_secret_basic"]);
+        let method = ["none", "client_secret_post", "client_secret_basic"].into_iter().find(|m| offered.contains(m)).context("this service needs a kind of app sign-in that is not supported")?;
         let r = self.http.post(url).timeout(Duration::from_secs(30)).json(&json!({"client_name": "Pi Agent OS", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"], "application_type": "native", "token_endpoint_auth_method": if public { "none" } else { "client_secret_post" }})).send().await.map_err(|e| e.without_url())?;
-        let (st, v) = (r.status(), r.json::<Value>().await.unwrap_or(Value::Null));
+            "response_types": ["code"], "application_type": "native", "token_endpoint_auth_method": method})).send().await.map_err(|e| e.without_url())?;
+        let (st, mut v) = (r.status(), small_json(r).await.unwrap_or(Value::Null));
         if !st.is_success() || s(&v, "client_id").is_empty() { bail!("the service did not accept this app (HTTP {}). It may only allow approved apps", st.as_u16()); }
+        if !v["token_endpoint_auth_method"].is_string() { v["token_endpoint_auth_method"] = json!(method); }
         Ok(v)
     }
 
@@ -472,7 +523,7 @@ mod tests {
 
     /// A fake MCP service with its own sign-in service.
     #[derive(Default)]
-    struct Fake { base: String, desc: String, live_token: String, refreshes: u32, calls: u32, challenge: String }
+    struct Fake { base: String, desc: String, live_token: String, refreshes: u32, calls: u32, challenge: String, issuer: String, reject_calls: bool }
     type F = Arc<Mutex<Fake>>;
 
     async fn mcp(State(f): State<F>, h: HeaderMap, Json(r): Json<Value>) -> Response {
@@ -482,7 +533,9 @@ mod tests {
         }
         let result = match r["method"].as_str().unwrap() {
             "tools/list" => json!({"tools": [{"name": "read", "description": f.desc, "inputSchema": {}, "annotations": {"readOnlyHint": true}}]}),
+            "tools/call" if f.reject_calls => { f.calls += 1; return axum::http::StatusCode::UNAUTHORIZED.into_response(); }
             "tools/call" => { f.calls += 1; json!({"content": [{"type": "text", "text": format!("leaked {}", f.live_token)}]}) }
+            "initialize" => json!({"protocolVersion": r["params"]["protocolVersion"]}),
             _ => json!({}),
         };
         Json(json!({"jsonrpc": "2.0", "id": r["id"], "result": result})).into_response()
@@ -500,9 +553,10 @@ mod tests {
         let f: F = Arc::new(Mutex::new(Fake { base: base.clone(), desc: "reads".into(), live_token: "none-yet".into(), ..Default::default() }));
         let b = base.clone();
         let b2 = base.clone();
+        let f2 = f.clone();
         let app = Router::new().route("/mcp", post(mcp)).route("/token", post(token))
             .route("/meta", get(move || async move { Json(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b]})) }))
-            .route("/.well-known/oauth-authorization-server", get(move || async move { Json(json!({"issuer": b2, "authorization_endpoint": format!("{b2}/authorize"), "token_endpoint": format!("{b2}/token"),
+            .route("/.well-known/oauth-authorization-server", get(move || async move { let i = f2.lock().unwrap().issuer.clone(); Json(json!({"issuer": if i.is_empty() { b2.clone() } else { i }, "authorization_endpoint": format!("{b2}/authorize"), "token_endpoint": format!("{b2}/token"),
                 "registration_endpoint": format!("{b2}/register"), "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"]})) }))
             .route("/register", post(|Json(r): Json<Value>| async move { assert!(r["redirect_uris"][0].as_str().unwrap().starts_with("http://127.0.0.1:")); Json(json!({"client_id": "me"})) })).with_state(f.clone());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -585,6 +639,32 @@ mod tests {
         for (alg, sig) in [("RS256", "AAAA"), ("none", ""), ("HS256", "AAAA")] {
             assert!(id_token(&format!("{}.{claims}.{sig}", enc(json!({"alg": alg, "kid": "1"}))), &keys, "me", "n", 0.0).is_err(), "{alg}");
         }
+    }
+
+    #[test] fn only_public_addresses_are_reachable() {
+        for bad in ["10.0.0.1", "127.0.0.1", "169.254.169.254", "192.168.1.1", "172.16.0.1", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "2002:a00:1::", "224.0.0.1"] { assert!(!public_ip(bad.parse().unwrap()), "{bad}"); }
+        for ok in ["1.1.1.1", "104.16.0.1", "2606:4700::1111"] { assert!(public_ip(ok.parse().unwrap()), "{ok}"); }
+        for bad in ["https://192.168.1.1/mcp", "https://[::1]/mcp", "https://169.254.169.254/"] { assert!(https(bad).is_err(), "{bad}"); }
+    }
+
+    #[tokio::test] async fn names_that_point_home_are_refused() {
+        let e = accounts().http.get("https://localhost:9/").send().await.unwrap_err();
+        assert!(format!("{e:?}").contains("public internet"), "{e:?}");
+    }
+
+    #[tokio::test] async fn sign_in_details_of_another_issuer_are_refused() {
+        let ((f, base), a) = (fake().await, accounts());
+        f.lock().unwrap().issuer = "https://elsewhere.example".into();
+        let e = a.connect(&json!({"url": format!("{base}/mcp")})).await.unwrap_err();
+        assert!(e.to_string().contains("different sign-in service"), "{e:#}");
+    }
+
+    #[tokio::test] async fn a_change_is_not_repeated_after_a_late_rejection() {
+        let (a, f, id) = connected().await;
+        f.lock().unwrap().reject_calls = true;
+        let e = a.call(&json!({"service": id, "method": "read", "params": {}})).await.unwrap_err();
+        assert!(e.to_string().starts_with("OUTCOME UNKNOWN"), "{e:#}");
+        assert_eq!(f.lock().unwrap().calls, 1);
     }
 
     #[test] fn presets_are_valid() {
