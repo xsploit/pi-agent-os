@@ -15,7 +15,9 @@ docker run --rm --privileged -v "$dir:/img" -v "$repo:/repo:ro" piagentos-pigen 
 	install -m0755 /repo/build/out/aarch64/agentd /mnt/r/usr/bin/agentd
 	for u in /repo/os/stage-agent/files/*.service; do install -m0644 \"\$u\" /mnt/r/etc/systemd/system/; done
 	install -m0755 /repo/os/stage-agent/files/a11y.py /mnt/r/usr/lib/piagent/a11y.py
-	install -m0755 /repo/os/stage-agent/files/agent-desktop.sh /mnt/r/usr/lib/piagent/agent-desktop.sh; sed -i "s/\r$//" /mnt/r/usr/lib/piagent/agent-desktop.sh
+	# files may have Windows line endings in this checkout
+	for f in agent-desktop.sh firstboot.sh; do tr -d '\r' < /repo/os/stage-agent/files/\$f > /mnt/r/usr/lib/piagent/\$f; chmod 0755 /mnt/r/usr/lib/piagent/\$f; done
+	tr -d '\r' < /repo/os/stage-agent/files/firstboot.conf > /mnt/r/etc/piagent/firstboot.conf
 	sed -i 's/\r\$//' /mnt/r/etc/systemd/system/piagent-*.service
 	grep -H 'After=\|Condition' /mnt/r/etc/systemd/system/piagent-broker.service /mnt/r/etc/systemd/system/piagent-ollama.service
 	umount /mnt/r"
