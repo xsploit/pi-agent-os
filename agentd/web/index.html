@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src http://127.0.0.1:6080; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="data:,">
 <title>Pi Agent OS</title>
 <style>
@@ -365,7 +365,7 @@ iframe { width: 100%; aspect-ratio: 16 / 10; background: var(--bg); border: 1px 
           <section class="card"><h2>Saved approval rules</h2><div id="rule-list" class="stack"></div></section>
           <section class="card">
             <h2>Agent screen</h2>
-            <p class="muted">The screen connection only works on the Pi itself.</p>
+            <p class="muted">Live view of the agent's own desktop and browser.</p>
             <label class="check"><input id="take-over" type="checkbox"> Take over (enable input)</label>
             <iframe id="agent-screen" title="Agent screen" referrerpolicy="no-referrer"></iframe>
           </section>
@@ -1481,8 +1481,13 @@ function updateScreen() {
     frame.removeAttribute('src');
     return;
   }
-  frame.src = 'http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale&view_only=' +
-    ($('take-over').checked ? '0' : '1');
+  // noVNC reads its settings from the fragment, which keeps the token out of request lines for the page itself.
+  const settings = new URLSearchParams({
+    autoconnect: '1', resize: 'scale', view_only: $('take-over').checked ? '0' : '1',
+    path: 'screen/ws?token=' + encodeURIComponent(token)
+  });
+  // A fragment-only change would not reload the frame, so vary the query too.
+  frame.src = '/screen/vnc.html?input=' + ($('take-over').checked ? '1' : '0') + '#' + settings;
 }
 
 function refreshPanel() {

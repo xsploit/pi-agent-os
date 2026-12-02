@@ -2,15 +2,23 @@
 //! Binds to 127.0.0.1. Auth: the web token (readable by group agentctl), or a
 //! Tailscale identity header when `tailscale serve` proxies an allowed login.
 use crate::broker::{Broker, Caller};
-use axum::extract::{Request, State};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_stream::wrappers::BroadcastStream;
+
+/// noVNC files come from this root-owned package directory, never from the
+/// agent-owned websockify on 6080: they run on the origin that holds the human's
+/// token, so agent-controlled script there could approve its own actions.
+const NOVNC: &str = "/usr/share/novnc";
+const AGENT_VNC: &str = "127.0.0.1:5901";
 
 const UI: &str = include_str!("../web/index.html");
 
@@ -51,11 +59,62 @@ async fn rpc(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
     }
 }
 
+fn query_token(req_query: Option<&str>) -> Option<&str> {
+    req_query?.split('&').find_map(|kv| kv.strip_prefix("token="))
+}
+
+/// Maps a request path to a noVNC file and content type; None = not servable.
+fn novnc_file(path: &str) -> Option<(std::path::PathBuf, &'static str)> {
+    let rel = std::path::Path::new(path);
+    if path.is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) { return None; }
+    let mime = match rel.extension()?.to_str()? {
+        "html" => "text/html; charset=utf-8", "js" => "text/javascript", "css" => "text/css", "json" => "application/json",
+        "svg" => "image/svg+xml", "png" => "image/png", "ico" => "image/x-icon", "woff" => "font/woff", "ttf" => "font/ttf",
+        "mp3" => "audio/mpeg", "oga" => "audio/ogg",
+        _ => return None,
+    };
+    Some((std::path::Path::new(NOVNC).join(rel), mime))
+}
+
+async fn screen_file(Path(path): Path<String>) -> Response {
+    let Some((file, mime)) = novnc_file(&path) else { return StatusCode::NOT_FOUND.into_response() };
+    match tokio::fs::read(file).await {
+        Ok(data) => ([("content-type", mime)], data).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Authenticated bridge from the browser's WebSocket to the agent's VNC server.
+async fn screen_ws(State(w): State<Web>, h: HeaderMap, uri: axum::http::Uri, up: WebSocketUpgrade) -> Response {
+    if human(&w, &h, query_token(uri.query())).is_none() { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+    let Ok(vnc) = tokio::net::TcpStream::connect(AGENT_VNC).await else { return (StatusCode::BAD_GATEWAY, "agent screen is not running").into_response() };
+    up.protocols(["binary"]).on_upgrade(move |ws| bridge(ws, vnc))
+}
+
+async fn bridge(ws: WebSocket, vnc: tokio::net::TcpStream) {
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (mut vnc_rx, mut vnc_tx) = vnc.into_split();
+    let to_vnc = async {
+        while let Some(Ok(m)) = ws_rx.next().await {
+            match m {
+                Message::Binary(d) => if vnc_tx.write_all(&d).await.is_err() { break },
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    let to_ws = async {
+        let mut buf = vec![0u8; 32 * 1024];
+        while let Ok(n) = vnc_rx.read(&mut buf).await {
+            if n == 0 || ws_tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() { break; }
+        }
+    };
+    tokio::select! { _ = to_vnc => {}, _ = to_ws => {} }
+}
+
 async fn events(State(w): State<Web>, h: HeaderMap, req: Request) -> Response {
     let b = w.b.clone();
-    let q = req.uri().query().unwrap_or("").to_string();
-    let tok = q.split('&').find_map(|kv| kv.strip_prefix("token=")).map(String::from);
-    if human(&w, &h, tok.as_deref()).is_none() { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+    if human(&w, &h, query_token(req.uri().query())).is_none() { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
     let stream = BroadcastStream::new(b.events.subscribe()).filter_map(|e| async move {
         e.ok().map(|v| Ok::<_, std::convert::Infallible>(format!("data: {v}\n\n")))
     });
@@ -97,7 +156,7 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
 
 fn router(w: Web) -> Router {
     Router::new().route("/", get(ui)).route("/api/rpc", post(rpc)).route("/api/events", get(events))
-        .route("/mcp", post(mcp)).with_state(w)
+        .route("/mcp", post(mcp)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
 }
 
 pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
@@ -116,4 +175,24 @@ pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
     eprintln!("agentd: web UI on http://{bind}/");
     axum::serve(l, router(Web { b, trust_tailscale: false })).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn novnc_paths_stay_inside_the_package() {
+        assert_eq!(novnc_file("app/ui.js").unwrap(), (std::path::PathBuf::from("/usr/share/novnc/app/ui.js"), "text/javascript"));
+        for bad in ["", "../../etc/passwd.js", "app/../../x.js", "/etc/x.js", "./x.js", "noext", "x.sh"] {
+            assert!(novnc_file(bad).is_none(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn token_is_read_from_the_query() {
+        assert_eq!(query_token(Some("a=1&token=abc")), Some("abc"));
+        assert_eq!(query_token(Some("xtoken=abc")), None);
+        assert_eq!(query_token(None), None);
+    }
 }

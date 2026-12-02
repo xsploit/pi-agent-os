@@ -1,0 +1,40 @@
+# Muse parity: design, API contract, status
+
+Source: `docs/research/muse-feature-checklist.md`, `docs/research/muse-self-description.md`, and a look at the live client.
+We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot art or fonts: our agent has its own name and avatar.
+
+## Front-end design (single file `agentd/web/index.html`, no external assets)
+
+- Dark only. Background `#181819`; panels separated by 1px `#2c2c2e`; raised surfaces `#262628`/`#303032`; text `#fff`, secondary `#98989d`; user bubble `#0074e8`; agent bubble `#222224`; success `#3cb52e`; danger `#ff5a5f`; accent button `#0a84ff`. System UI font, 16px body, page titles 28px/600. Radii: bubbles 20px, cards 16px, pills 999px.
+- **Left icon rail, 72px**: small agent avatar at top (not on Chat when the profile panel is open), then vertically centred icon buttons: Chat, Search, Feed, Ideas, Goals, Library; a short divider; pinned spaces (emoji icon); a "create a space" plus. At the bottom: Settings (two-line menu icon). Active item = round `#2e2e30` disc. Inline SVG outline icons, 1.75 stroke.
+- **Chat**: message column; agent bubbles left, user bubbles right (blue), centred grey time separators; top floating pills "☰ Chats" (opens the side-chat drawer with search, "Start a side chat" empty state, New side chat) and a round phone button (Call). Bottom pill composer: "+" attach, "Message" placeholder, mic (dictation) which becomes a send arrow when there is text. Attachment chips above the input; paste and drag-drop. Quick replies = full-width dashed-border buttons inside the agent bubble; tapping sends that exact text. Reactions on agent messages. While working: one calm status line ("Opening a page…"), expandable for the steps; never raw events.
+- **Approval card** inline in chat: what will happen in plain words, exact frozen payload (expandable, but always fully readable), reviewer note, Allow once / Allow for this task / Always allow (only those in `choices`) / Don't allow. **Secure entry card**: password input, save; value goes only to `secret.set`.
+- **Right profile panel, 360px** (open by default ≥1100px, X closes, avatar reopens): big round avatar with pencil, name, green "Connected" (or red/grey), a 4-way segmented control: Activity (N scheduled tasks list; then tasks grouped Today / Yesterday / Earlier with title, outcome, time), Approvals (pending, then "Approvals history"), Identity (name + Edit, two gradient cards: red SOUL, blue MEMORY, each opening an editor), Screen (live agent screen + take over).
+- **Feed**: "Feed" title, tune button (edit the brief, Generate now); posts with emoji icon, title, text, age, ⋯ (delete, why I created this), heart, Discuss (opens chat with the post quoted). **Ideas**: intro sentence, rows with icon, bold title, grey text, ⋯ dismiss; click = run it. **Goals**: green "Tracking" header, checkbox rows with title + grey status, one level of subgoals, ⋯ rename/delete/pause with confirm, Completed section. **Library**: switcher Spaces / Files / Skills, card grid with preview, icon, name, "Space · Nov 15", blue +.
+- **Settings**: permissions (saved rules, removable), secrets (names only), background jobs (toggle, run now), connectors, models/status, audit log, OS events.
+- 12-hour times. Phone width: rail becomes a bottom bar, the panel a full-screen sheet. Every control keyboard-reachable and labelled; visible focus; `prefers-reduced-motion`.
+
+## API (all `POST /api/rpc` unless noted; existing methods in INTERFACES.md stay valid)
+
+| Method | Params → result |
+|---|---|
+| `chat.list` | → `[{id,title,archived,created,updated}]`; `main` always exists and is first |
+| `chat.create` `{title}` / `chat.update` `{id,title?,archived?}` / `chat.delete` `{id}` | `main` cannot be archived or deleted |
+| `chat.messages` | `{chat,before?,limit?}` → newest-last `[{id,created,updated,source,prompt,status,result,reaction,attachments:[{id,name,mime,size}],options:[text]}]`; one row = one user turn plus its reply; `source` other than `human`/`cli`/`web` means the agent spoke first (hide `prompt`) |
+| `task.submit` | adds `chat` (default `main`) and `attachments:[fileId]` |
+| `task.react` | `{id,reaction}` (`""` clears) |
+| `search` | `{query}` → `{messages:[{id,chat_id,created,prompt,result}],items:[item],memory:[{key,value}]}` |
+| `item.list` `{kind,limit?}` | kinds `feed`,`idea`,`space`,`skill`,`journal`,`file`,`secret_request` → `[{id,created,updated,kind,title,body,data,status}]` (`data` is an object; for `space` and `skill`, `body` is omitted) |
+| `item.get` `{id}` / `item.set` `{id,title?,body?,status?,data?}` / `item.delete` `{id}` / `item.add` `{kind,title,body,data?}` | statuses: feed `new\|liked`, idea `new\|done\|dismissed`, space `active\|pinned`, skill `draft\|enabled\|disabled` (agent-written skills start as `draft`; only a human can enable), secret_request `new\|done\|dismissed` |
+| `item.data` fields | feed `{icon,why,url}`, idea `{icon,prompt}`, space `{icon}`, skill `{description,learned}`, file `{mime,size}`, secret_request `{name,reason,tools,hosts}` |
+| `file.put` `{name,mime,data(base64)}` / `file.get` `{id}` → `{name,mime,data}` | max 16 MB; delete with `item.delete` |
+| `profile.get` / `profile.set` | `{name,avatar,soul,feed_brief}`; `avatar` is a small `data:image/...` URL or an emoji |
+| `job.list` / `job.set` `{id,enabled}` / `job.run` `{id}` | `[{id,title,schedule,enabled,last_run,last_status,summary}]` |
+| `approval.history` `{limit}` | decided approvals, newest first |
+| `secret.set` `{name,value,tools,hosts,request?}` / `secret.delete` `{name}` | humans only; `secrets.catalog` lists names. Values are never returned |
+| `goal.add` adds `parent` | `goal.update` `{id,text}`, `goal.delete` `{id}` (also its subgoals). Rows gain `parent`, `note` |
+| `GET /screen/vnc.html#...` | live screen, see `updateScreen` in the current UI |
+
+New SSE events: `chats` `{}`, `item` `{id,kind}`, `profile` `{}`, `job` `{id}`, and `task_event` kind `options` `{choices:[text]}`.
+
+Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts" srcdoc=...>`, never with `allow-same-origin`. Everything else from the API is untrusted text: `textContent`, or the existing safe markdown renderer.
