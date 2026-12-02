@@ -95,7 +95,7 @@ async fn watch_lines(b: Arc<Broker>, kind: &'static str, program: &'static str, 
         let Ok(mut child) = child else { eprintln!("agentd: watcher {kind}: {program} not available"); return; };
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         while let Ok(Some(l)) = lines.next_line().await {
-            if let Some(ev) = filter(&l) { on_event(&b, &trig, kind, &ev); }
+            if let Some(ev) = filter(&l) { on_event(&b, &trig, kind, &ev.replace(['\r', '\n'], " ")); }
         }
         let _ = child.wait().await;
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -141,12 +141,13 @@ async fn thermal(b: Arc<Broker>) {
     }
 }
 
-/// Hooks: executable scripts in <state>/hooks run as the agent user on their
-/// own cadence (`# every: <seconds>` header, default 300). A line `wake: <text>`
-/// creates a read-only background task. New hooks are disabled until renamed
-/// from *.disabled.
+/// Hooks: scripts in /etc/piagent/hooks.d (root-owned, so only the human can
+/// add or enable them - the agent cannot plant persistence) run as the agent
+/// user inside the tools slice on their own cadence (`# every: <seconds>`,
+/// default 300). A line `wake: <text>` creates a read-only background task.
+/// Only files ending in `.hook` run.
 async fn hooks(b: Arc<Broker>) {
-    let dir = crate::config::state().join("hooks");
+    let dir = crate::config::etc().join("hooks.d");
     let _ = std::fs::create_dir_all(&dir);
     let mut last: std::collections::HashMap<String, f64> = Default::default();
     loop {
@@ -154,7 +155,7 @@ async fn hooks(b: Arc<Broker>) {
             for e in rd.flatten() {
                 let p = e.path();
                 let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                if name.ends_with(".disabled") || name.starts_with('.') { continue; }
+                if !name.ends_with(".hook") || name.starts_with('.') { continue; }
                 let src = std::fs::read_to_string(&p).unwrap_or_default();
                 let every = src.lines().find_map(|l| l.strip_prefix("# every:").and_then(|x| x.trim().parse::<f64>().ok())).unwrap_or(300.0);
                 if now() - last.get(&name).copied().unwrap_or(0.0) < every { continue; }

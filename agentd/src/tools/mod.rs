@@ -48,13 +48,13 @@ pub fn specs() -> Vec<Spec> {
         Spec { name: "job", ns: "core", risk: Read, taints: false, desc: "Read the status and output of a background shell job.",
             schema: obj(json!({"id": s("job id"), "kill": b("stop the job")}), &["id"]) },
         Spec { name: "read_file", ns: "core", risk: Read, taints: true, desc: "Read a text file (or a line range).",
-            schema: obj(json!({"path": s("absolute path"), "offset": i("first line, 1-based"), "limit": i("max lines")}), &["path"]) },
+            schema: obj(json!({"path": s("absolute path"), "offset": i("first line, 1-based"), "limit": i("max lines"), "run_as": {"type": "string", "enum": ["agent", "root", "user"], "description": "whose permissions to use (default agent; root/user need approval)"}}), &["path"]) },
         Spec { name: "write_file", ns: "core", risk: Act, taints: false, desc: "Create or overwrite a file (append=true to append).",
-            schema: obj(json!({"path": s("absolute path"), "content": s("text"), "append": b("append instead of overwrite")}), &["path", "content"]) },
+            schema: obj(json!({"path": s("absolute path"), "content": s("text"), "append": b("append instead of overwrite"), "run_as": {"type": "string", "enum": ["agent", "root", "user"], "description": "whose permissions to use (default agent; root/user need approval)"}}), &["path", "content"]) },
         Spec { name: "list_dir", ns: "core", risk: Read, taints: false, desc: "List a directory.",
-            schema: obj(json!({"path": s("absolute path")}), &["path"]) },
+            schema: obj(json!({"path": s("absolute path"), "run_as": {"type": "string", "enum": ["agent", "root", "user"], "description": "whose permissions to use (default agent; root/user need approval)"}}), &["path"]) },
         Spec { name: "find_files", ns: "core", risk: Read, taints: false, desc: "Find files by name glob under a folder, optionally containing text.",
-            schema: obj(json!({"root": s("folder"), "name": s("glob like *.pdf"), "contains": s("text inside")}), &["root"]) },
+            schema: obj(json!({"root": s("absolute folder"), "name": s("glob like *.pdf"), "contains": s("text inside"), "run_as": {"type": "string", "enum": ["agent", "root", "user"], "description": "whose permissions to use (default agent; root/user need approval)"}}), &["root"]) },
         Spec { name: "system_info", ns: "core", risk: Read, taints: false, desc: "OS, uptime, CPU temp/throttling, memory, disk, IPs, logged-in sessions.", schema: obj(json!({}), &[]) },
         Spec { name: "notify", ns: "core", risk: Read, taints: false, desc: "Show a desktop notification to the human.",
             schema: obj(json!({"title": s("title"), "body": s("body")}), &["title"]) },
@@ -90,9 +90,9 @@ pub fn specs() -> Vec<Spec> {
         Spec { name: "browser_snapshot", ns: "browser", risk: Read, taints: false, desc: "Page text plus numbered interactive elements [ref]. Refresh after every action.",
             schema: obj(json!({"tab": s("tab id")}), &[]) },
         Spec { name: "browser_click", ns: "browser", risk: Act, taints: false, desc: "Click element by ref from the latest snapshot.",
-            schema: obj(json!({"tab": s("tab id"), "ref": i("element ref"), "label": s("visible label (for the audit/approval card)")}), &["ref"]) },
+            schema: obj(json!({"tab": s("tab id"), "ref": i("element ref"), "label": s("visible label (for the audit/approval card)")}), &["tab", "ref"]) },
         Spec { name: "browser_type", ns: "browser", risk: Act, taints: false, desc: "Type into an element by ref. Use {{secret:NAME}} for saved logins. submit=true presses Enter.",
-            schema: obj(json!({"tab": s("tab id"), "ref": i("element ref"), "text": s("text"), "submit": b("press Enter after")}), &["ref", "text"]) },
+            schema: obj(json!({"tab": s("tab id"), "ref": i("element ref"), "text": s("text"), "submit": b("press Enter after")}), &["tab", "ref", "text"]) },
         Spec { name: "browser_press", ns: "browser", risk: Act, taints: false, desc: "Press a key in the page (Enter, Tab, Escape, ArrowDown, PageDown...).",
             schema: obj(json!({"tab": s("tab id"), "key": s("key")}), &["key"]) },
         Spec { name: "browser_screenshot", ns: "browser", risk: Read, taints: false, desc: "Screenshot the page.", schema: obj(json!({"tab": s("tab id")}), &[]) },
@@ -119,13 +119,30 @@ pub fn specs() -> Vec<Spec> {
 
 pub fn spec(name: &str) -> Option<Spec> { specs().into_iter().find(|s| s.name == name) }
 
-/// Argument-dependent risk refinement (shell is refined by the policy engine).
+/// Argument-dependent risk refinement (shell text is refined by the policy engine).
 pub fn risk_for(sp: &Spec, a: &Value) -> Risk {
     let act = a["action"].as_str().unwrap_or("");
+    // Acting with root's or the human's permissions, or on the human's own
+    // screen (where approval UIs live), always needs a human yes.
+    if matches!(a["run_as"].as_str(), Some("root") | Some("user")) { return Risk::Danger; }
+    let base = risk_inner(sp, a, act);
+    if a["screen"] == "user" && base == Risk::Act { return Risk::Danger; }
+    base
+}
+
+fn risk_inner(sp: &Spec, a: &Value, act: &str) -> Risk {
     match sp.name {
         "http_request" if a["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case("GET") && a.get("body").is_none() => Risk::Read,
         "service" if matches!(act, "status" | "logs") => Risk::Read,
-        "service" if matches!(act, "stop" | "disable") => Risk::Danger,
+        "service" if matches!(act, "stop" | "disable" | "enable") => Risk::Danger,
+        "kill_process" => {
+            // killing the agent's own processes is fine; anything else asks
+            let pid = a["pid"].as_i64().unwrap_or(0);
+            let agent_uid = crate::config::lookup_user("agent").map(|u| u.0);
+            let owner = std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|s| s.lines()
+                .find(|l| l.starts_with("Uid:")).and_then(|l| l.split_whitespace().nth(1).and_then(|x| x.parse::<u32>().ok())));
+            if pid > 1 && owner.is_some() && owner == agent_uid { Risk::Act } else { Risk::Danger }
+        }
         "packages" if matches!(act, "search" | "show" | "list_installed") => Risk::Read,
         "packages" if act == "remove" => Risk::Danger,
         "network" if act == "status" || act == "wifi_list" => Risk::Read,
@@ -133,7 +150,6 @@ pub fn risk_for(sp: &Spec, a: &Value) -> Risk {
         "audio" if act == "status" => Risk::Read,
         "pi_hardware" if act != "gpio_set" => Risk::Read,
         "clipboard" if act == "get" => Risk::Read,
-        "shell" if a["run_as"] == "root" => Risk::Act,
         _ => sp.risk,
     }
 }
@@ -146,10 +162,10 @@ pub async fn execute(ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut
     match name {
         "shell" => sys::shell(ctx, a).await,
         "job" => sys::job(ctx, a).await,
-        "read_file" => sys::read_file(a).await,
+        "read_file" => sys::read_file(ctx, a).await,
         "write_file" => sys::write_file(ctx, a).await,
-        "list_dir" => sys::list_dir(a).await,
-        "find_files" => sys::find_files(a).await,
+        "list_dir" => sys::list_dir(ctx, a).await,
+        "find_files" => sys::find_files(ctx, a).await,
         "system_info" => sys::system_info(ctx).await,
         "notify" => desktop::notify(ctx, a).await,
         "http_request" => sys::http_request(ctx, a).await,
@@ -174,5 +190,25 @@ pub async fn execute(ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut
         "clipboard" => desktop::clipboard(ctx, a).await,
         n if n.starts_with("browser_") => ctx.browser.call(ctx, n, a).await,
         _ => anyhow::bail!("unknown tool {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn elevated_and_user_screen_need_approval() {
+        let sh = spec("shell").unwrap();
+        assert_eq!(risk_for(&sh, &json!({"command": "ls", "run_as": "root"})), Risk::Danger);
+        assert_eq!(risk_for(&sh, &json!({"command": "ls", "run_as": "user"})), Risk::Danger);
+        assert_eq!(risk_for(&sh, &json!({"command": "ls"})), Risk::Act);
+        let rf = spec("read_file").unwrap();
+        assert_eq!(risk_for(&rf, &json!({"path": "/etc/hosts", "run_as": "root"})), Risk::Danger);
+        assert_eq!(risk_for(&rf, &json!({"path": "/etc/hosts"})), Risk::Read);
+        let ua = spec("ui_act").unwrap();
+        assert_eq!(risk_for(&ua, &json!({"path": "0/1", "screen": "user"})), Risk::Danger);
+        assert_eq!(risk_for(&ua, &json!({"path": "0/1"})), Risk::Act);
+        let kp = spec("kill_process").unwrap();
+        assert_eq!(risk_for(&kp, &json!({"pid": -1})), Risk::Danger);
+        assert_eq!(risk_for(&spec("service").unwrap(), &json!({"name": "x", "action": "enable"})), Risk::Danger);
     }
 }

@@ -54,7 +54,11 @@ pub fn session_env(uid: u32, home: &str, name: &str) -> Vec<(String, String)> {
 pub fn user_cmd(ctx: &Ctx, who: &str, program: &str, args: &[&str]) -> Command {
     let name = who_name(ctx, who);
     if !is_root() || name == "root" {
-        let mut c = Command::new(program);
+        let mut c = if is_root() && std::path::Path::new("/run/systemd/system").exists() {
+            let mut c = Command::new("systemd-run");
+            c.args(["--scope", "--quiet", "--collect", "--slice=piagent-tools.slice", "--", program]);
+            c
+        } else { Command::new(program) };
         c.args(args);
         if is_root() {
             if let Some((uid, _, home)) = lookup_user(&ctx.cfg.s("general.session_user")) {
@@ -65,7 +69,14 @@ pub fn user_cmd(ctx: &Ctx, who: &str, program: &str, args: &[&str]) -> Command {
         return c;
     }
     let (uid, gid, home) = lookup_user(&name).unwrap_or((65534, 65534, "/nonexistent".into()));
-    let mut c = Command::new("setpriv");
+    // Run inside a transient scope in piagent-tools.slice: the broker uses that
+    // cgroup to recognise agent-side processes (even ones running as the human,
+    // even after setsid), so they can never act as the human on its APIs.
+    let mut c = if std::path::Path::new("/run/systemd/system").exists() {
+        let mut c = Command::new("systemd-run");
+        c.args(["--scope", "--quiet", "--collect", "--slice=piagent-tools.slice", "--", "setpriv"]);
+        c
+    } else { Command::new("setpriv") };
     c.arg(format!("--reuid={uid}")).arg(format!("--regid={gid}")).arg("--init-groups").arg("--").arg(program).args(args);
     c.env_clear();
     for (k, v) in session_env(uid, &home, &name) { c.env(k, v); }
@@ -88,6 +99,26 @@ pub async fn run(mut c: Command, timeout: Duration) -> anyhow::Result<(i32, Stri
         Err(_) => bail!("timed out after {}s", timeout.as_secs()),
     }
 }
+/// Like `run`, feeding `input` on stdin.
+pub async fn run_input(mut c: Command, input: &[u8], timeout: Duration) -> anyhow::Result<(i32, String)> {
+    use tokio::io::AsyncWriteExt;
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = c.spawn().context("spawn")?;
+    let mut stdin = child.stdin.take().context("stdin")?;
+    let data = input.to_vec();
+    let w = tokio::spawn(async move { let _ = stdin.write_all(&data).await; });
+    let o = tokio::time::timeout(timeout, child.wait_with_output()).await.context("timed out")??;
+    let _ = w.await;
+    let mut s = String::from_utf8_lossy(&o.stdout).to_string();
+    s.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok((o.status.code().unwrap_or(-1), clip(&s)))
+}
+
+fn abs_path(p: &str) -> anyhow::Result<&str> {
+    if !p.starts_with('/') { bail!("path must be absolute: {p}"); }
+    Ok(p)
+}
+
 pub async fn run_simple(program: &str, args: &[&str]) -> String {
     let mut c = Command::new(program);
     c.args(args);
@@ -117,7 +148,11 @@ pub async fn shell(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
                 if n == 0 { break; }
                 let mut s = st.lock().unwrap();
                 s.out.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if s.out.len() > 4 * MAX_OUT { let cut = s.out.len() - 2 * MAX_OUT; s.out.drain(..cut); }
+                if s.out.len() > 4 * MAX_OUT {
+                    let mut cut = s.out.len() - 2 * MAX_OUT;
+                    while !s.out.is_char_boundary(cut) { cut += 1; }
+                    s.out.drain(..cut);
+                }
             }
         });
     }
@@ -159,59 +194,52 @@ pub async fn job(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
 }
 
 // ------------------------------------------------------------- files
-pub async fn read_file(a: &Value) -> anyhow::Result<ToolOut> {
-    let p = a["path"].as_str().context("path")?;
-    let data = tokio::fs::read(p).await.with_context(|| format!("read {p}"))?;
-    let text = String::from_utf8_lossy(&data);
+// File tools run with the permissions of `run_as` (default: the agent user),
+// so the kernel - not just policy - keeps keys and tokens out of reach.
+fn file_who(a: &Value) -> &str { match a["run_as"].as_str() { Some("root") => "root", Some("user") => "user", _ => "agent" } }
+
+pub async fn read_file(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
+    let p = abs_path(a["path"].as_str().context("path")?)?;
+    let (code, text) = run(user_cmd(ctx, file_who(a), "head", &["-c", "8000000", "--", p]), Duration::from_secs(30)).await?;
+    if code != 0 { bail!("cannot read {p}: {}", text.trim()); }
     let off = a["offset"].as_u64().unwrap_or(1).max(1) as usize;
     let lim = a["limit"].as_u64().unwrap_or(2000) as usize;
     let body: Vec<String> = text.lines().skip(off - 1).take(lim).enumerate().map(|(i, l)| format!("{:>5}\t{l}", i + off)).collect();
-    let mut o = ToolOut::text(clip(&body.join("\n")));
-    o.external = true;
-    Ok(o)
+    Ok(ToolOut::ext(clip(&body.join("\n"))))
 }
 
-pub async fn write_file(_ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
-    let p = a["path"].as_str().context("path")?;
+pub async fn write_file(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
+    let p = abs_path(a["path"].as_str().context("path")?)?;
     let content = a["content"].as_str().unwrap_or("");
-    if let Some(dir) = std::path::Path::new(p).parent() { tokio::fs::create_dir_all(dir).await.ok(); }
-    if a["append"].as_bool().unwrap_or(false) {
-        use tokio::io::AsyncWriteExt;
-        let mut f = tokio::fs::OpenOptions::new().create(true).append(true).open(p).await?;
-        f.write_all(content.as_bytes()).await?;
-    } else {
-        tokio::fs::write(p, content).await.with_context(|| format!("write {p}"))?;
-    }
+    let op = if a["append"].as_bool().unwrap_or(false) { ">>" } else { ">" };
+    let script = format!("mkdir -p -- \"$(dirname -- \"$1\")\" && cat {op} \"$1\"");
+    let (code, out) = run_input(user_cmd(ctx, file_who(a), "bash", &["-c", &script, "_", p]), content.as_bytes(), Duration::from_secs(60)).await?;
+    if code != 0 { bail!("cannot write {p}: {}", out.trim()); }
     Ok(ToolOut::text(format!("wrote {} bytes to {p}", content.len())))
 }
 
-pub async fn list_dir(a: &Value) -> anyhow::Result<ToolOut> {
-    let p = a["path"].as_str().context("path")?;
-    let mut rd = tokio::fs::read_dir(p).await.with_context(|| format!("list {p}"))?;
-    let mut rows = vec![];
-    while let Some(e) = rd.next_entry().await? {
-        let md = e.metadata().await.ok();
-        let kind = md.as_ref().map(|m| if m.is_dir() { "dir" } else { "file" }).unwrap_or("?");
-        rows.push(format!("{kind}\t{}\t{}", md.map(|m| m.len()).unwrap_or(0), e.file_name().to_string_lossy()));
-    }
-    rows.sort();
-    Ok(ToolOut::text(clip(&rows.join("\n"))))
+pub async fn list_dir(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
+    let p = abs_path(a["path"].as_str().context("path")?)?;
+    let (code, out) = run(user_cmd(ctx, file_who(a), "ls", &["-la", "--time-style=+%F %R", "--", p]), Duration::from_secs(30)).await?;
+    if code != 0 { bail!("cannot list {p}: {}", out.trim()); }
+    Ok(ToolOut::text(clip(&out)))
 }
 
-pub async fn find_files(a: &Value) -> anyhow::Result<ToolOut> {
-    let root = a["root"].as_str().context("root")?;
-    let mut args = vec![root.to_string(), "-xdev".into(), "-type".into(), "f".into()];
-    if let Some(n) = a["name"].as_str() { args.push("-iname".into()); args.push(n.into()); }
-    let mut c = Command::new("find");
-    c.args(&args);
-    let (_, mut out) = run(c, Duration::from_secs(60)).await?;
-    if let Some(t) = a["contains"].as_str() {
-        let files: Vec<&str> = out.lines().take(5000).collect();
-        let mut g = Command::new("grep");
-        g.arg("-l").arg("-I").arg("-F").arg(t).args(&files);
-        out = run(g, Duration::from_secs(60)).await.map(|r| r.1).unwrap_or_default();
-    }
-    let lines: Vec<&str> = out.lines().take(500).collect();
+pub async fn find_files(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
+    let root = abs_path(a["root"].as_str().context("root")?)?;
+    let name = a["name"].as_str().unwrap_or("*");
+    // find takes the path first; abs_path guarantees it cannot be parsed as an option
+    let mut args = vec![root, "-xdev", "-type", "f", "-iname", name];
+    let contains = a["contains"].as_str().unwrap_or("");
+    let script;
+    let (_, out) = if contains.is_empty() {
+        args.extend(["-print"]);
+        run(user_cmd(ctx, file_who(a), "find", &args), Duration::from_secs(60)).await?
+    } else {
+        script = "find \"$1\" -xdev -type f -iname \"$2\" -print0 2>/dev/null | head -z -n 5000 | xargs -0 -r grep -l -I -F -e \"$3\" --".to_string();
+        run(user_cmd(ctx, file_who(a), "bash", &["-c", &script, "_", root, name, contains]), Duration::from_secs(90)).await?
+    };
+    let lines: Vec<&str> = out.lines().filter(|l| !l.contains("Permission denied")).take(500).collect();
     Ok(ToolOut::text(format!("{} matches\n{}", lines.len(), lines.join("\n"))))
 }
 
@@ -252,12 +280,19 @@ pub async fn processes(a: &Value) -> anyhow::Result<ToolOut> {
 }
 pub async fn kill_process(a: &Value) -> anyhow::Result<ToolOut> {
     let pid = a["pid"].as_i64().context("pid")?;
-    let sig = format!("-{}", a["signal"].as_str().unwrap_or("TERM"));
+    if pid <= 1 { bail!("refusing to signal pid {pid}"); }
+    let sig = a["signal"].as_str().unwrap_or("TERM").to_uppercase();
+    if !["TERM", "KILL", "INT", "HUP", "STOP", "CONT", "USR1", "USR2"].contains(&sig.as_str()) { bail!("signal not allowed: {sig}"); }
+    let sig = format!("-{sig}");
     Ok(ToolOut::text(run_simple("kill", &[&sig, &pid.to_string()]).await))
 }
 pub async fn service(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let name = a["name"].as_str().context("name")?;
+    if name.is_empty() || name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:".contains(c)) {
+        bail!("invalid unit name {name:?}");
+    }
     let act = a["action"].as_str().unwrap_or("status");
+    if !["status", "logs", "start", "restart", "stop", "enable", "disable"].contains(&act) { bail!("bad action {act}"); }
     let user = a["user"].as_bool().unwrap_or(false);
     let c = if act == "logs" {
         let mut v = vec!["-n", "120", "--no-pager"];
@@ -274,7 +309,10 @@ pub async fn service(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
 }
 pub async fn packages(a: &Value) -> anyhow::Result<ToolOut> {
     let names: Vec<String> = a["names"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    if names.iter().any(|n| n.starts_with('-')) { bail!("package names may not start with '-'"); }
+    if names.iter().any(|n| n.is_empty() || !n.chars().next().unwrap().is_ascii_alphanumeric()
+        || !n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-:".contains(c))) {
+        bail!("invalid package name (repository packages only)");
+    }
     let mut c = Command::new("apt-get");
     c.env("DEBIAN_FRONTEND", "noninteractive");
     match a["action"].as_str().unwrap_or("") {
@@ -348,7 +386,8 @@ pub async fn pi_hardware(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
 
 pub fn taints(name: &str, a: &Value) -> bool {
     match name {
-        "read_file" => a["path"].as_str().map(private_path).unwrap_or(false),
+        "read_file" | "list_dir" | "find_files" => a["run_as"].is_string() && a["run_as"] != "agent"
+            || ["path", "root"].iter().any(|k| a[*k].as_str().map(private_path).unwrap_or(false)),
         "shell" => a["command"].as_str().map(|c| c.contains("/home/") || c.contains("~/") || c.contains("$HOME")).unwrap_or(false),
         _ => super::spec(name).map(|s| s.taints).unwrap_or(false),
     }

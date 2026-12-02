@@ -2,7 +2,7 @@
 //! panel applet or script on the OS can talk to the agent natively.
 //! Access is limited by /usr/share/dbus-1/system.d/org.piagent.Agent1.conf
 //! (root + group agentctl) and every call is attributed by the caller's uid.
-use crate::broker::{user_name, Broker, Caller};
+use crate::broker::{classify_peer, Broker, Caller};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use zbus::object_server::SignalEmitter;
@@ -13,7 +13,8 @@ async fn caller(conn: &zbus::Connection, hdr: &zbus::message::Header<'_>, b: &Br
     let sender = hdr.sender().ok_or_else(|| zbus::fdo::Error::AccessDenied("no sender".into()))?;
     let proxy = zbus::fdo::DBusProxy::new(conn).await?;
     let uid = proxy.get_connection_unix_user(sender.clone().into()).await?;
-    Ok(if uid == b.agent_uid { Caller::Brain } else { Caller::Human(format!("dbus:{}", user_name(uid))) })
+    let pid = proxy.get_connection_unix_process_id(sender.clone().into()).await.unwrap_or(0) as i32;
+    Ok(match classify_peer(uid, pid, b.agent_uid) { Caller::Human(n) => Caller::Human(format!("dbus:{n}")), c => c })
 }
 
 impl Agent1 {

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
-pub struct Browser { pub port: u16, labels: Mutex<HashMap<String, HashMap<u64, String>>>, start: tokio::sync::Mutex<()> }
+pub struct Browser { pub port: u16, labels: Mutex<HashMap<String, HashMap<u64, String>>>, hosts: Mutex<HashMap<String, String>>, start: tokio::sync::Mutex<()> }
 
 const SNAPSHOT_JS: &str = r#"(() => {
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=option],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -23,7 +23,7 @@ const SNAPSHOT_JS: &str = r#"(() => {
     if (r.width < 2 || r.height < 2 || cs.visibility === 'hidden' || cs.display === 'none') continue;
     if (r.bottom < -200 || r.top > innerHeight * 3) continue;
     n++; el.setAttribute('data-pa-ref', n);
-    let label = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.name || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+    let label = (el.getAttribute('aria-label') || el.innerText || (el.type === 'password' ? '' : el.value) || el.placeholder || el.title || el.name || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 90);
     const e = {ref: n, tag: el.tagName.toLowerCase(), label};
     if (el.type) e.type = el.type;
     if (el.getAttribute('role')) e.role = el.getAttribute('role');
@@ -64,7 +64,7 @@ impl Conn {
 }
 
 impl Browser {
-    pub fn new(port: u16) -> Self { Browser { port, labels: Default::default(), start: Default::default() } }
+    pub fn new(port: u16) -> Self { Browser { port, labels: Default::default(), hosts: Default::default(), start: Default::default() } }
     fn base(&self) -> String { format!("http://127.0.0.1:{}", self.port) }
 
     async fn alive(&self, ctx: &Ctx) -> bool {
@@ -133,15 +133,16 @@ impl Browser {
         }
         lines.push(format!("--- page text ---\n{}", v["text"].as_str().unwrap_or("")));
         self.labels.lock().unwrap().insert(tab.to_string(), labels);
+        self.hosts.lock().unwrap().insert(tab.to_string(), crate::policy::host_of(v["url"].as_str().unwrap_or("")));
         Ok(ToolOut::ext(lines.join("\n")))
     }
 
-    /// Visible label for a ref from the latest snapshot (used by policy/approvals).
-    pub fn label(&self, tab: Option<&str>, r: u64) -> String {
-        let l = self.labels.lock().unwrap();
-        let m = match tab { Some(t) => l.get(t), None => l.values().next() };
-        m.and_then(|m| m.get(&r).cloned()).unwrap_or_default()
+    /// Visible label for a ref from the tab's latest snapshot (policy/approvals).
+    pub fn label(&self, tab: &str, r: u64) -> String {
+        self.labels.lock().unwrap().get(tab).and_then(|m| m.get(&r).cloned()).unwrap_or_default()
     }
+    /// Host of the page last seen in this tab (Sentinel + rule scopes).
+    pub fn host(&self, tab: &str) -> String { self.hosts.lock().unwrap().get(tab).cloned().unwrap_or_default() }
 
     async fn settle(c: &mut Conn) {
         for _ in 0..20 {

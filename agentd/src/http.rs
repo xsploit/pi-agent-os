@@ -21,10 +21,15 @@ fn bearer(h: &HeaderMap) -> String {
 #[derive(Clone)]
 pub struct Web { b: Arc<Broker>, trust_tailscale: bool }
 
+/// Constant-time token comparison.
+fn token_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 fn human(w: &Web, h: &HeaderMap, query_token: Option<&str>) -> Option<Caller> {
     let b = &w.b;
     let t = bearer(h);
-    if (!t.is_empty() && t == b.web_token) || query_token == Some(b.web_token.as_str()) { return Some(Caller::Human("web".into())); }
+    if (!t.is_empty() && token_eq(&t, &b.web_token)) || query_token.map(|q| token_eq(q, &b.web_token)).unwrap_or(false) { return Some(Caller::Human("web".into())); }
     // tailscale serve adds these headers; trusted only on the root-only unix
     // socket that tailscaled proxies to (a local process could forge them on TCP)
     if !w.trust_tailscale { return None; }
@@ -64,7 +69,7 @@ async fn events(State(w): State<Web>, h: HeaderMap, req: Request) -> Response {
 /// Claude Code or Codex can use the OS tools - still under the same policy.
 async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Response {
     let b = w.b.clone();
-    if bearer(&h) != b.mcp_token { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+    if !token_eq(&bearer(&h), &b.mcp_token) { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
     let id = req["id"].clone();
     let method = req["method"].as_str().unwrap_or("");
     if id.is_null() { return StatusCode::ACCEPTED.into_response(); } // notification

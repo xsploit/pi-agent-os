@@ -18,7 +18,7 @@ One Rust binary, `/usr/bin/agentd` (aarch64, built from `agentd/`). `/usr/bin/ag
 | Name | Kind | Members / purpose |
 |---|---|---|
 | `pi` (FIRST_USER_NAME) | human | the desktop user |
-| `agent` | system user, home `/home/agent`, shell `/bin/bash` | the agent's own account and desktop. Groups: `agentsock`, `video`, `render`, `input`, `audio`, `gpio`, `i2c`, `spi` |
+| `agent` | system user, home `/home/agent`, shell `/bin/bash` | the agent's own account and desktop. Groups: `agentsock`, `video`, `render`, `audio`, `gpio`, `i2c`, `spi` (NOT `input`: that would let it read the human's keystrokes from /dev/input; it types through Wayland protocols instead) |
 | `agentsock` | group | may connect to the broker socket: `agent`, `pi` |
 | `agentctl` | group | humans allowed to approve actions / use the web UI token: `pi` only. **`agent` must never be in `agentctl`.** |
 
@@ -33,11 +33,17 @@ One Rust binary, `/usr/bin/agentd` (aarch64, built from `agentd/`). `/usr/bin/ag
 | `/var/lib/piagent/state.db` | root 0600 | SQLite state |
 | `/var/lib/piagent/web.token` | root:agentctl 0640 | web UI token (broker creates it) |
 | `/var/lib/piagent/mcp.token` | root:agentsock 0640 | MCP bearer token for Claude Code / Codex |
-| `/var/lib/piagent/hooks/` | agent:agent 0755 | hook scripts (`# every: 60`, print `wake: text`) |
+| `/etc/piagent/hooks.d/` | root:root 0755 | hook scripts `*.hook` (`# every: 60`, print `wake: text`); root-owned so the agent cannot plant persistence; they run as `agent` |
 | `/run/piagent/broker.sock` | root:agentsock 0660 | broker JSON-RPC socket (line-delimited JSON `{"id","method","params"}` → `{"id","result"\|"error"}`) |
 | `/run/piagent/web-ts.sock` | root:root 0600 | HTTP for `tailscale serve` only (Tailscale identity headers trusted here) |
 | `/usr/lib/piagent/a11y.py` | root 0755 | AT-SPI helper (see below) |
 | `/home/agent/work` | agent | default working folder for coding engines |
+
+## Security rules every component relies on
+- Tool processes run in `piagent-tools.slice` (via `systemd-run --scope`); the brain runs in `piagent-brain.service`. The broker treats any peer in those cgroups as the agent, whatever its uid. A human = root or a member of `agentctl`, outside those cgroups.
+- File tools run with the permissions of `run_as` (default `agent`); `run_as` root/user and any action on the human's screen always need approval.
+- Protected paths (`/etc/piagent`, `/var/lib/piagent`, `/run/piagent`, `/etc/shadow`, `/etc/sudoers*`, the agent's own units/binary) are blocked for every tool, even with approval.
+- Only humans can list/decide approvals or edit rules.
 
 ## Network ports (all bound to 127.0.0.1)
 
