@@ -1,0 +1,6 @@
+upstream/
+__pycache__/
+*.pyc
+build/work/
+build/deploy/
+.pytest_cache/

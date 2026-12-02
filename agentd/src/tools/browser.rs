@@ -1,0 +1,246 @@
+//! The agent's own Chromium, driven over the DevTools protocol (CDP).
+//! It runs as the `agent` user on the agent's desktop, with its own profile,
+//! so the human can watch or take over through VNC. The model never runs page
+//! JavaScript: it gets a numbered element snapshot and acts by ref.
+use super::sys::{run, user_cmd};
+use super::{Ctx, ToolOut};
+use anyhow::{bail, Context};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+
+pub struct Browser { pub port: u16, labels: Mutex<HashMap<String, HashMap<u64, String>>>, start: tokio::sync::Mutex<()> }
+
+const SNAPSHOT_JS: &str = r#"(() => {
+  const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=option],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const out = []; let n = 0;
+  document.querySelectorAll('[data-pa-ref]').forEach(e => e.removeAttribute('data-pa-ref'));
+  for (const el of document.querySelectorAll(sel)) {
+    const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    if (r.width < 2 || r.height < 2 || cs.visibility === 'hidden' || cs.display === 'none') continue;
+    if (r.bottom < -200 || r.top > innerHeight * 3) continue;
+    n++; el.setAttribute('data-pa-ref', n);
+    let label = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.name || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+    const e = {ref: n, tag: el.tagName.toLowerCase(), label};
+    if (el.type) e.type = el.type;
+    if (el.getAttribute('role')) e.role = el.getAttribute('role');
+    if (el.tagName === 'A') e.href = (el.getAttribute('href') || '').slice(0, 120);
+    if (el.checked) e.checked = true;
+    if (el.disabled) e.disabled = true;
+    if (r.top > innerHeight) e.below_fold = true;
+    out.push(e);
+    if (n >= 250) break;
+  }
+  const text = (document.body ? document.body.innerText : '').replace(/\n{3,}/g, '\n\n').slice(0, 8000);
+  return JSON.stringify({url: location.href, title: document.title, text, elements: out});
+})()"#;
+
+struct Conn { ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, id: u64 }
+impl Conn {
+    async fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
+        self.id += 1;
+        let id = self.id;
+        self.ws.send(Message::Text(json!({"id": id, "method": method, "params": params}).to_string().into())).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let msg = tokio::time::timeout_at(deadline, self.ws.next()).await.context("CDP timeout")?.context("CDP closed")??;
+            if let Message::Text(t) = msg {
+                let v: Value = serde_json::from_str(&t)?;
+                if v["id"].as_u64() == Some(id) {
+                    if let Some(e) = v.get("error") { bail!("CDP {method}: {e}"); }
+                    return Ok(v["result"].clone());
+                }
+            }
+        }
+    }
+    async fn eval(&mut self, expr: &str) -> anyhow::Result<Value> {
+        let r = self.call("Runtime.evaluate", json!({"expression": expr, "returnByValue": true, "awaitPromise": true})).await?;
+        if let Some(ex) = r.get("exceptionDetails") { bail!("page script error: {}", ex["text"]); }
+        Ok(r["result"]["value"].clone())
+    }
+}
+
+impl Browser {
+    pub fn new(port: u16) -> Self { Browser { port, labels: Default::default(), start: Default::default() } }
+    fn base(&self) -> String { format!("http://127.0.0.1:{}", self.port) }
+
+    async fn alive(&self, ctx: &Ctx) -> bool {
+        ctx.http.get(format!("{}/json/version", self.base())).timeout(Duration::from_secs(2)).send().await.is_ok()
+    }
+
+    pub async fn ensure(&self, ctx: &Ctx) -> anyhow::Result<()> {
+        if self.alive(ctx).await { return Ok(()); }
+        let _g = self.start.lock().await;
+        if self.alive(ctx).await { return Ok(()); }
+        let home = crate::config::lookup_user(&ctx.cfg.s("general.agent_user")).map(|u| u.2).unwrap_or("/tmp".into());
+        let profile = format!("--user-data-dir={home}/.local/share/piagent/chromium");
+        let port = format!("--remote-debugging-port={}", self.port);
+        let bin = ["chromium", "chromium-browser", "google-chrome"].into_iter()
+            .find(|b| std::process::Command::new("which").arg(b).output().map(|o| o.status.success()).unwrap_or(false))
+            .context("no chromium installed")?;
+        let mut args = vec!["-f", bin, &profile, &port, "--remote-debugging-address=127.0.0.1", "--no-first-run",
+            "--no-default-browser-check", "--disable-features=Translate", "--password-store=basic", "--class=piagent-browser",
+            "--force-renderer-accessibility", "--window-size=1280,900"];
+        let headless = std::env::var("PIAGENT_BROWSER_HEADLESS").is_ok();
+        if headless { args.extend(["--headless=new", "--no-sandbox"]); }
+        run(user_cmd(ctx, "agent", "setsid", &args), Duration::from_secs(10)).await?;
+        for _ in 0..60 {
+            if self.alive(ctx).await { return Ok(()); }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        bail!("chromium did not start (CDP port {})", self.port)
+    }
+
+    async fn pages(&self, ctx: &Ctx) -> anyhow::Result<Vec<Value>> {
+        let v: Vec<Value> = ctx.http.get(format!("{}/json/list", self.base())).send().await?.json().await?;
+        Ok(v.into_iter().filter(|t| t["type"] == "page").collect())
+    }
+
+    async fn connect(&self, ctx: &Ctx, tab: Option<&str>) -> anyhow::Result<(String, Conn)> {
+        self.ensure(ctx).await?;
+        let pages = self.pages(ctx).await?;
+        let p = match tab {
+            Some(t) => pages.into_iter().find(|p| p["id"] == t).context("no such tab")?,
+            None => match pages.into_iter().next() { Some(p) => p, None => self.new_tab(ctx, "about:blank").await? },
+        };
+        let url = p["webSocketDebuggerUrl"].as_str().context("tab has no debugger url (DevTools open?)")?;
+        let (ws, _) = tokio_tungstenite::connect_async(url).await?;
+        Ok((p["id"].as_str().unwrap_or("").to_string(), Conn { ws, id: 0 }))
+    }
+
+    async fn new_tab(&self, ctx: &Ctx, url: &str) -> anyhow::Result<Value> {
+        let u = format!("{}/json/new?{}", self.base(), url);
+        Ok(ctx.http.put(&u).send().await?.json().await?)
+    }
+
+    async fn snapshot(&self, tab: &str, c: &mut Conn) -> anyhow::Result<ToolOut> {
+        let raw = c.eval(SNAPSHOT_JS).await?;
+        let v: Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
+        let mut labels = HashMap::new();
+        let mut lines = vec![format!("tab {tab}\nurl: {}\ntitle: {}\n--- interactive elements ---", v["url"].as_str().unwrap_or(""), v["title"].as_str().unwrap_or(""))];
+        for e in v["elements"].as_array().cloned().unwrap_or_default() {
+            let r = e["ref"].as_u64().unwrap_or(0);
+            labels.insert(r, e["label"].as_str().unwrap_or("").to_string());
+            let mut l = format!("[{r}] {}", e["tag"].as_str().unwrap_or(""));
+            for k in ["type", "role"] { if let Some(x) = e[k].as_str() { l.push_str(&format!(" {k}={x}")); } }
+            l.push_str(&format!(" \"{}\"", e["label"].as_str().unwrap_or("")));
+            if let Some(h) = e["href"].as_str() { l.push_str(&format!(" -> {h}")); }
+            for k in ["checked", "disabled", "below_fold"] { if e[k] == true { l.push_str(&format!(" ({k})")); } }
+            lines.push(l);
+        }
+        lines.push(format!("--- page text ---\n{}", v["text"].as_str().unwrap_or("")));
+        self.labels.lock().unwrap().insert(tab.to_string(), labels);
+        Ok(ToolOut::ext(lines.join("\n")))
+    }
+
+    /// Visible label for a ref from the latest snapshot (used by policy/approvals).
+    pub fn label(&self, tab: Option<&str>, r: u64) -> String {
+        let l = self.labels.lock().unwrap();
+        let m = match tab { Some(t) => l.get(t), None => l.values().next() };
+        m.and_then(|m| m.get(&r).cloned()).unwrap_or_default()
+    }
+
+    async fn settle(c: &mut Conn) {
+        for _ in 0..20 {
+            if let Ok(v) = c.eval("document.readyState").await { if v == "complete" { break; } }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    async fn center(c: &mut Conn, r: u64) -> anyhow::Result<(f64, f64)> {
+        let v = c.eval(&format!(r#"(() => {{ const el = document.querySelector('[data-pa-ref="{r}"]');
+            if (!el) return null; el.scrollIntoView({{block: 'center', inline: 'center'}});
+            const b = el.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }})()"#)).await?;
+        let a = v.as_array().context("element ref not found; take a new snapshot")?;
+        Ok((a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)))
+    }
+
+    async fn key(c: &mut Conn, key: &str) -> anyhow::Result<()> {
+        let (code, vk, text) = match key.to_lowercase().as_str() {
+            "enter" | "return" => ("Enter", 13, "\r"), "tab" => ("Tab", 9, ""), "escape" | "esc" => ("Escape", 27, ""),
+            "backspace" => ("Backspace", 8, ""), "arrowdown" | "down" => ("ArrowDown", 40, ""), "arrowup" | "up" => ("ArrowUp", 38, ""),
+            "arrowleft" | "left" => ("ArrowLeft", 37, ""), "arrowright" | "right" => ("ArrowRight", 39, ""),
+            "pagedown" => ("PageDown", 34, ""), "pageup" => ("PageUp", 33, ""), "space" => ("Space", 32, " "),
+            "home" => ("Home", 36, ""), "end" => ("End", 35, ""), "delete" => ("Delete", 46, ""),
+            _ => bail!("unsupported key {key}"),
+        };
+        let k = if code == "Space" { " " } else { code };
+        c.call("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": k, "code": code, "windowsVirtualKeyCode": vk, "text": text})).await?;
+        c.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": k, "code": code, "windowsVirtualKeyCode": vk})).await?;
+        Ok(())
+    }
+
+    pub async fn call(&self, ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut> {
+        let tab = a["tab"].as_str();
+        match name {
+            "browser_open" => {
+                let url = a["url"].as_str().context("url")?;
+                if !(url.starts_with("http://") || url.starts_with("https://") || url == "about:blank") { bail!("only http(s) URLs"); }
+                self.ensure(ctx).await?;
+                let id = match tab {
+                    Some(t) => { let (id, mut c) = self.connect(ctx, Some(t)).await?; c.call("Page.navigate", json!({"url": url})).await?; id }
+                    None => self.new_tab(ctx, url).await?["id"].as_str().unwrap_or("").to_string(),
+                };
+                let (id, mut c) = self.connect(ctx, Some(&id)).await?;
+                Self::settle(&mut c).await;
+                self.snapshot(&id, &mut c).await
+            }
+            "browser_snapshot" => { let (id, mut c) = self.connect(ctx, tab).await?; self.snapshot(&id, &mut c).await }
+            "browser_click" => {
+                let r = a["ref"].as_u64().context("ref")?;
+                let (id, mut c) = self.connect(ctx, tab).await?;
+                let (x, y) = Self::center(&mut c, r).await?;
+                for t in ["mouseMoved", "mousePressed", "mouseReleased"] {
+                    c.call("Input.dispatchMouseEvent", json!({"type": t, "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
+                }
+                Self::settle(&mut c).await;
+                self.snapshot(&id, &mut c).await
+            }
+            "browser_type" => {
+                let r = a["ref"].as_u64().context("ref")?;
+                let text = a["text"].as_str().unwrap_or("");
+                let (id, mut c) = self.connect(ctx, tab).await?;
+                let ok = c.eval(&format!(r#"(() => {{ const el = document.querySelector('[data-pa-ref="{r}"]'); if (!el) return false;
+                    el.focus(); if ('value' in el) {{ el.value = ''; el.dispatchEvent(new Event('input', {{bubbles: true}})); }}
+                    else if (el.isContentEditable) {{ document.execCommand('selectAll'); document.execCommand('delete'); }} return true; }})()"#)).await?;
+                if ok != true { bail!("element ref not found; take a new snapshot"); }
+                c.call("Input.insertText", json!({"text": text})).await?;
+                if a["submit"].as_bool().unwrap_or(false) { Self::key(&mut c, "enter").await?; }
+                Self::settle(&mut c).await;
+                let mut out = self.snapshot(&id, &mut c).await?;
+                out.text = format!("typed {} chars into [{r}]\n{}", text.chars().count(), out.text);
+                Ok(out)
+            }
+            "browser_press" => {
+                let (id, mut c) = self.connect(ctx, tab).await?;
+                Self::key(&mut c, a["key"].as_str().unwrap_or("enter")).await?;
+                Self::settle(&mut c).await;
+                self.snapshot(&id, &mut c).await
+            }
+            "browser_back" => {
+                let (id, mut c) = self.connect(ctx, tab).await?;
+                c.eval("history.back()").await.ok();
+                Self::settle(&mut c).await;
+                self.snapshot(&id, &mut c).await
+            }
+            "browser_screenshot" => {
+                let (_, mut c) = self.connect(ctx, tab).await?;
+                let r = c.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 70})).await?;
+                Ok(ToolOut { text: "browser screenshot".into(), image: Some(("image/jpeg".into(), r["data"].as_str().unwrap_or("").into())), external: true })
+            }
+            "browser_tabs" => {
+                self.ensure(ctx).await?;
+                if let Some(t) = a["close"].as_str() {
+                    ctx.http.get(format!("{}/json/close/{t}", self.base())).send().await?;
+                }
+                let tabs: Vec<Value> = self.pages(ctx).await?.iter().map(|p| json!({"tab": p["id"], "title": p["title"], "url": p["url"]})).collect();
+                Ok(ToolOut::ext(serde_json::to_string_pretty(&tabs)?))
+            }
+            _ => bail!("unknown browser tool {name}"),
+        }
+    }
+}

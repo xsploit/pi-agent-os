@@ -1,0 +1,94 @@
+# Pi Agent OS — interface contract
+
+Every component must follow this file exactly. If you need to change it, say so in your report instead of improvising.
+
+## Binary
+
+One Rust binary, `/usr/bin/agentd` (aarch64, built from `agentd/`). `/usr/bin/agent` is a symlink to it (the CLI, chosen by argv0).
+
+| Command | Runs as | Purpose |
+|---|---|---|
+| `agentd broker` | root | policy, tools, keys, task queue, D-Bus, socket, web UI |
+| `agentd brain` | user `agent` | the model-driven agent team (no privileges, no keys) |
+| `agent ...` / `agentd ctl ...` | any user in `agentsock` | CLI (`agent "do X"`, `agent status`, `agent approvals`, `agent approve <id> [once\|task\|always]`, `agent deny <id> [note]`, `agent goal add "..." --every 3h`) |
+| `agentd config` | any | prints the default config (TOML) |
+
+## Users and groups
+
+| Name | Kind | Members / purpose |
+|---|---|---|
+| `pi` (FIRST_USER_NAME) | human | the desktop user |
+| `agent` | system user, home `/home/agent`, shell `/bin/bash` | the agent's own account and desktop. Groups: `agentsock`, `video`, `render`, `input`, `audio`, `gpio`, `i2c`, `spi` |
+| `agentsock` | group | may connect to the broker socket: `agent`, `pi` |
+| `agentctl` | group | humans allowed to approve actions / use the web UI token: `pi` only. **`agent` must never be in `agentctl`.** |
+
+## Paths
+
+| Path | Owner / mode | Content |
+|---|---|---|
+| `/etc/piagent/agent.toml` | root:root 0644 | config overrides (see `agentd config`) |
+| `/etc/piagent/keys.env` | root:root 0600 | `AI_GATEWAY_API_KEY=`, `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=` |
+| `/etc/piagent/secrets.toml` | root:root 0600 | Sentinel secrets: `[NAME] value="..." tools=["http_request"] hosts=["github.com"]` |
+| `/var/lib/piagent/` | root:root 0755 | state dir |
+| `/var/lib/piagent/state.db` | root 0600 | SQLite state |
+| `/var/lib/piagent/web.token` | root:agentctl 0640 | web UI token (broker creates it) |
+| `/var/lib/piagent/mcp.token` | root:agentsock 0640 | MCP bearer token for Claude Code / Codex |
+| `/var/lib/piagent/hooks/` | agent:agent 0755 | hook scripts (`# every: 60`, print `wake: text`) |
+| `/run/piagent/broker.sock` | root:agentsock 0660 | broker JSON-RPC socket (line-delimited JSON `{"id","method","params"}` → `{"id","result"\|"error"}`) |
+| `/run/piagent/web-ts.sock` | root:root 0600 | HTTP for `tailscale serve` only (Tailscale identity headers trusted here) |
+| `/usr/lib/piagent/a11y.py` | root 0755 | AT-SPI helper (see below) |
+| `/home/agent/work` | agent | default working folder for coding engines |
+
+## Network ports (all bound to 127.0.0.1)
+
+| Port | Service |
+|---|---|
+| 47800 | broker web UI + `/api/rpc` + `/api/events` (SSE) + `/mcp` |
+| 9222 | the agent's Chromium DevTools (CDP) |
+| 5901 | wayvnc of the agent's own desktop |
+| 6080 | noVNC (websockify → 5901) so the web UI can embed the agent's screen |
+
+## systemd units
+
+| Unit | Notes |
+|---|---|
+| `piagent-broker.service` | `ExecStart=/usr/bin/agentd broker`, root, `Restart=always`, `RuntimeDirectory=piagent`, `StateDirectory=piagent`, After=network-online.target dbus.service |
+| `piagent-brain.service` | `ExecStart=/usr/bin/agentd brain`, `User=agent`, `Restart=always`, After/Requires piagent-broker; hardening: `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=/home/agent`, `PrivateTmp=yes`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `RestrictSUIDSGID=yes`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=` (empty) |
+| `piagent-desktop.service` | the agent's own headless desktop: `User=agent`, `PAMName=login` or `XDG_RUNTIME_DIR=/run/user/<agent uid>` via `systemd-logind` linger (`loginctl enable-linger agent`), runs `labwc` with `WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1`, plus `wayvnc 127.0.0.1 5901` and `websockify --web /usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901` |
+| `piagent-firstboot.service` | oneshot, `ConditionPathExists=!/var/lib/piagent/.firstboot-done`: installs Claude Code + Codex CLIs for user `agent` when online, registers the MCP server for both, optionally installs Ollama (`/etc/piagent/firstboot.conf: OLLAMA=1`) |
+
+## D-Bus
+
+System bus name `org.piagent.Agent1`, object `/org/piagent/Agent1`, interface `org.piagent.Agent1`.
+Methods (all return a JSON string): `Submit(s prompt)`, `Status()`, `GetTask(s id)`, `ListApprovals()`, `Decide(s id, s choice, s requirement, s feedback)`.
+Signal: `Event(s json)` — every broker event.
+Policy file `/usr/share/dbus-1/system.d/org.piagent.Agent1.conf`: root may own and call; group `agentsock` may call (the broker refuses `Decide` for the agent's uid itself).
+
+## Web API (`http://127.0.0.1:47800`)
+
+Auth: `Authorization: Bearer <web.token>` (SSE also accepts `?token=`). The UI gets the token from the URL fragment `#token=...` (the summon launcher reads `/var/lib/piagent/web.token`).
+
+`POST /api/rpc` body `{"method": "...", "params": {...}}` → `{"result": ...}` or `{"error": "..."}`. Methods for humans:
+
+- `status`, `task.submit {prompt}` → task, `task.list {limit}`, `task.get {id}` → `{task, log:[{ts,kind,data(JSON string)}]}`, `task.cancel {id}`
+- `approval.list` → rows `{id, created, task_id, tool, args(JSON string), reason, review, status, requirement}`; `approval.decide {id, choice: allow_once|allow_task|allow_always|deny, requirement, feedback}`
+- `goal.list`, `goal.add {text, every_s, at:"HH:MM", allow_actions}`, `goal.set {id, status: active|paused|done}`
+- `memory.all`, `memory.set {key, value}`, `memory.delete {key}`, `rules.list`, `rules.delete {id}`, `audit.tail {limit}`, `tools.list`
+
+`GET /api/events` (SSE, `data: <json>` lines). Event shapes (`event` field):
+
+- `task` `{task}` — new task; `task_status` `{id, status, result?}`; `task_event` `{id, kind: tool_call|thought|review|escalated, data}`
+- `tool` `{task_id, tool, args, decision, risk}`; `tool_done` `{task_id, tool, ok, preview}`
+- `approval_requested` `{id, requirement, task_id, tool, args, reason, risk, review, choices:[{id,label}]}`; `approval_resolved` `{id, status}`
+- `os` `{kind, text}`; `goal` `{id}`
+
+## AT-SPI helper `/usr/lib/piagent/a11y.py`
+
+Called as `python3 /usr/lib/piagent/a11y.py '<json>'` inside the target user's session (env has `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`). Uses `gi.repository.Atspi` (package `gir1.2-atspi-2.0`, `python3-gi`).
+
+- `{"op":"tree","app":"<name filter or null>","max":400}` → prints JSON list of nodes `{path:"0/2/1", app, role, name, states:[...], actions:[...], text?, value?, bounds:[x,y,w,h]}`; `path` = child indices from the desktop root.
+- `{"op":"act","path":"0/2/1","action":"click","text":null}` → do the named action (or set editable text when `text` is given); prints `{"ok":true}` or `{"ok":false,"error":"..."}`. Exit code 0 on handled errors.
+
+## Model roles (defaults)
+
+`watcher` local Ollama `qwen3:4b` (falls back to `operator`), `operator` `openai/gpt-6.2-sol`, `researcher` + `reviewer` + `coder` `openai/gpt-6.2-astra`, `hard` `anthropic/claude-opus-5.5`, `hardest` `anthropic/claude-fable-5.2`, all via Vercel AI Gateway (`https://ai-gateway.vercel.sh/v1`, key `AI_GATEWAY_API_KEY`).
