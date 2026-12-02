@@ -39,3 +39,24 @@ We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot
 New SSE events: `chats` `{}`, `item` `{id,kind}`, `profile` `{}`, `job` `{id}`, and `task_event` kind `options` `{choices:[text]}`.
 
 Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts" srcdoc=...>`, never with `allow-same-origin`. Everything else from the API is untrusted text: `textContent`, or the existing safe markdown renderer.
+
+## Status (2026-12-02)
+
+| Muse feature | State |
+|---|---|
+| Continuous main chat, side chats, search, reactions, quick replies, attachments | built; unit/e2e/UI tests on mocks; not yet driven by a real model |
+| Approval cards and history, secure entry cards | built, tested |
+| Feed, Ideas, Goals with subgoals, Library (spaces, files, skills), profile panel, SOUL/MEMORY | built, UI tested on mock data |
+| Memory upkeep, ideas, dreaming, skill review, feed writer, heartbeat | built; output validation tested; never run against a real model |
+| Live agent screen | works in the VM through the web UI; takeover not tested |
+| Call / dictation | built on browser speech APIs; not tested with a microphone; browsers require HTTPS or localhost |
+| Connectors | framework + Slack, GitHub, Notion, Todoist; request building tested, no real account connected |
+| Gmail, Outlook, Messenger and other OAuth connectors | missing: need an OAuth app and sign-in flow |
+| Agent's own mailbox | missing: needs a mail domain/provider |
+| External side chats (agent talks to other people) with discretion rules | missing |
+| Wallet / checkout, one-time login codes, login agent | missing; payments stay blocked |
+| People and group memory pages, goal briefings, dated daily logs | missing (journal only) |
+| Documents, PDFs, decks, spreadsheets builders | missing as dedicated tools (shell + library only) |
+| Generated avatar | emoji or image only |
+| Pre-approval tokens, deferred tool loading, async sub-agents | missing (sub-agents run in parallel but block the turn) |
+| Chrome extension / phone app | missing (web UI works at phone width) |

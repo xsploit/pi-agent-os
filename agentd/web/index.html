@@ -1160,7 +1160,7 @@ function updateScreen() {
   const input = $('take-over').checked;
   const settings = new URLSearchParams({
     autoconnect:'1', resize:'scale', view_only:input ? '0' : '1',
-    path:'screen/ws?token=' + encodeURIComponent(state.token)
+    path:'ws?token=' + encodeURIComponent(state.token)
   });
   frame.src = '/screen/vnc.html?input=' + Number(input) + '#' + settings;
 }

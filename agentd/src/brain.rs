@@ -486,7 +486,7 @@ pub async fn run() -> anyhow::Result<()> {
         // tell the broker we (re)started so tasks orphaned by a previous brain are re-queued
         if !announced {
             match c.call("brain.started", json!({})).await {
-                Ok(r) => { announced = true; if r["requeued"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { eprintln!("agent-brain: re-queued orphaned tasks {}", r["requeued"]); } }
+                Ok(r) => { announced = true; soul(&mut c).await; if r["requeued"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { eprintln!("agent-brain: re-queued orphaned tasks {}", r["requeued"]); } }
                 Err(e) => eprintln!("agent-brain: brain.started: {e:#}"),
             }
         }

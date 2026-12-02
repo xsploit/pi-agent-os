@@ -34,9 +34,10 @@ gpu_flags=()
 if ! compgen -G '/dev/dri/renderD*' >/dev/null; then
 	gpu_flags=(--disable-gpu --disable-gpu-compositing)
 fi
+# No keyring: nobody is here to answer its "choose a password" dialog, which blocks the browser.
 chromium --ozone-platform=wayland --remote-debugging-address=127.0.0.1 \
 	--remote-debugging-port=9222 --user-data-dir="${HOME}/.local/share/piagent-browser" \
-	--no-first-run --force-renderer-accessibility "${gpu_flags[@]}" about:blank &
+	--no-first-run --password-store=basic --hide-crash-restore-bubble --force-renderer-accessibility "${gpu_flags[@]}" about:blank &
 
 # If a component exits, systemd clears the service cgroup before restarting.
 wait -n

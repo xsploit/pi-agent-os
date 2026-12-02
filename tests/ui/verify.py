@@ -28,6 +28,8 @@ with sync_playwright() as pw:
             page.get_by_role('button',name=tab,exact=True).click()
             page.get_by_text(title,exact=True).wait_for()
             if tab == 'Screen':
+                # noVNC resolves this relative to /screen/, so it must not repeat the folder
+                assert 'path=ws%3Ftoken' in page.locator('#agent-screen').get_attribute('src')
                 page.frame_locator('#agent-screen').get_by_text('Workshop station · View only').wait_for()
             page.screenshot(path=out / f'{width}-Panel-{tab}.png')
         page.get_by_role('button',name='Close profile').click()
