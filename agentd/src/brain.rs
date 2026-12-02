@@ -318,8 +318,16 @@ pub async fn run() -> anyhow::Result<()> {
     let user = cfg.s("general.session_user");
     let sem = Arc::new(tokio::sync::Semaphore::new(3));
     eprintln!("agent-brain: started (uid {})", unsafe { libc::geteuid() });
+    let mut announced = false;
     loop {
         let mut c = match Client::connect().await { Ok(c) => c, Err(e) => { eprintln!("agent-brain: {e:#}; retrying"); tokio::time::sleep(Duration::from_secs(3)).await; continue; } };
+        // tell the broker we (re)started so tasks orphaned by a previous brain are re-queued
+        if !announced {
+            match c.call("brain.started", json!({})).await {
+                Ok(r) => { announced = true; if r["requeued"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { eprintln!("agent-brain: re-queued orphaned tasks {}", r["requeued"]); } }
+                Err(e) => eprintln!("agent-brain: brain.started: {e:#}"),
+            }
+        }
         loop {
             let permit = sem.clone().acquire_owned().await?;
             let t = match c.call("task.claim", json!({"wait_s": 25})).await { Ok(t) => t, Err(e) => { eprintln!("agent-brain: claim: {e:#}"); break; } };

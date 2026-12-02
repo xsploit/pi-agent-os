@@ -19,6 +19,22 @@ ProtectKernelModules=yes
 RestrictSUIDSGID=yes
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
+# The brain never talks to the network itself: every model call and action
+# goes through the broker socket. A hijacked brain cannot exfiltrate directly.
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+ProtectHome=tmpfs
+BindPaths=/home/agent
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

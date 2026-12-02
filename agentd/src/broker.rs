@@ -263,6 +263,14 @@ impl Broker {
         Ok(r)
     }
 
+    /// Put a claimed task back in the queue (its claimant vanished).
+    pub fn requeue(&self, id: &str) {
+        self.running.lock().unwrap().remove(id);
+        self.store.exec("UPDATE tasks SET status='queued' WHERE id=? AND status='running'", params![id]);
+        self.policy.end_task(id);
+        self.emit(json!({"event": "task_status", "id": id, "status": "queued"}));
+    }
+
     async fn claim(&self, wait_s: u64) -> Option<Value> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_s);
         loop {
@@ -321,6 +329,14 @@ impl Broker {
                 self.store.set_task(id, "cancelled", None);
                 self.running.lock().unwrap().remove(id); self.emit(json!({"event": "task_status", "id": id, "status": "cancelled"})); json!({"ok": true}) }
             "task.claim" => { need(brain)?; json!(self.claim(p["wait_s"].as_u64().unwrap_or(25).min(55)).await) }
+            "brain.started" => {
+                // a (re)started brain owns nothing yet: anything still marked running was orphaned
+                need(brain)?;
+                let ids: Vec<String> = self.running.lock().unwrap().drain().collect();
+                for id in &ids { self.requeue(id); }
+                if !ids.is_empty() { self.task_added.notify_waiters(); }
+                json!({"requeued": ids})
+            }
             "task.event" => { need(brain)?; let id = p["id"].as_str().context("id")?;
                 if !self.running.lock().unwrap().contains(id) { bail!("not a running task"); }
                 if p["data"].to_string().len() > 16_000 { bail!("event too large"); }
@@ -422,11 +438,16 @@ pub async fn serve_socket(b: Arc<Broker>) -> anyhow::Result<()> {
                 }
                 let req: Value = serde_json::from_slice(&buf).unwrap_or(json!({}));
                 let id = req["id"].clone();
-                let resp = match b.handle(&caller, req["method"].as_str().unwrap_or(""), req["params"].clone()).await {
+                let method = req["method"].as_str().unwrap_or("").to_string();
+                let resp = match b.handle(&caller, &method, req["params"].clone()).await {
                     Ok(v) => json!({"id": id, "result": v}),
                     Err(e) => json!({"id": id, "error": format!("{e:#}")}),
                 };
-                if w.write_all(format!("{resp}\n").as_bytes()).await.is_err() { break; }
+                if w.write_all(format!("{resp}\n").as_bytes()).await.is_err() {
+                    // the claimant disconnected while waiting: don't orphan the task it was given
+                    if method == "task.claim" { if let Some(tid) = resp["result"]["id"].as_str() { b.requeue(tid); } }
+                    break;
+                }
             }
         });
     }
@@ -505,5 +526,10 @@ mod tests {
         // agent-created tasks without a running parent are read-only background tasks
         let sub = b.handle(&Caller::Brain, "task.submit", json!({"prompt": "x"})).await.unwrap();
         assert_eq!(sub["proactive"], 1);
+        // a claimed task orphaned by a brain restart goes back to the queue
+        let c2 = b.handle(&Caller::Brain, "task.claim", json!({"wait_s": 1})).await.unwrap();
+        let r = b.handle(&Caller::Brain, "brain.started", json!({})).await.unwrap();
+        assert_eq!(r["requeued"][0], c2["id"]);
+        assert_eq!(b.store.task(c2["id"].as_str().unwrap()).unwrap()["status"], "queued");
     }
 }
