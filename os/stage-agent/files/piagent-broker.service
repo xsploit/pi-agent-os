@@ -1,7 +1,8 @@
 [Unit]
 Description=Pi Agent broker
-Wants=network-online.target
-After=network-online.target dbus.service
+# No network-online dependency: the agent must come up offline too
+# (local model, OS tools); model calls simply fail until the network is up.
+After=network.target dbus.service
 
 [Service]
 User=root

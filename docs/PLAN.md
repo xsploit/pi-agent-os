@@ -102,10 +102,12 @@ Super+Space chat window (local web UI) · `agent "..."` in any terminal · D-Bus
 |---|---|
 | Research (Duet, Muse incl. live interview, Dots, Fable OS, Vercel) | done |
 | Rust core: broker, policy, Sentinel, tools, model proxy, team, always-on, D-Bus, web, MCP, CLI | done, unit-tested |
-| Web chat/approvals UI | in progress (helper) |
-| pi-gen stage: users, units, desktop integration, a11y helper, first boot | in progress (helper) |
-| Cross-compile + end-to-end tests with a scripted model | in progress (helper) |
-| Build image on D:, boot in QEMU, smoke test | next |
+| Independent security review (Opus 5.5) + fixes with regression tests | done (27 unit tests) |
+| Web chat/approvals UI | done |
+| pi-gen stage: users, units, desktop integration, a11y helper, first boot | done |
+| Cross-compile + end-to-end tests with a scripted model | done (11/11 e2e) |
+| Build image on D:, boot in a VM, smoke test | done: image boots (QEMU virt, Debian arm64 kernel), 16/16 checks |
+| Flash an SD card and run on a real Pi | next (needs the user's card) |
 | Voice (local STT/TTS) wake word, push-to-talk | later |
 | Vercel Sandbox as a second "cloud computer" for heavy/untrusted jobs | later |
 | eBPF/fanotify taint tracking, nftables egress per uid, Landlock for the brain | later |

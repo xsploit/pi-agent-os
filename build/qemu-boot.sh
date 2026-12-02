@@ -17,7 +17,7 @@ PASS="${FIRST_USER_PASS:-raspberry}"
 mkdir -p "$WORK"
 cp -f "$IMG" "$WORK/sd.img"
 
-docker run --rm ${MODE:+-i} $( [ "$MODE" = "--interactive" ] && echo -t ) \
+MSYS_NO_PATHCONV=1 docker run --rm ${MODE:+-i} $( [ "$MODE" = "--interactive" ] && echo -t ) \
   -e PASS="$PASS" -e MODE="$MODE" -p 2222:2222 \
   -v "$WORK:/work" -w /work debian:trixie bash -euo pipefail -c '
 apt-get update -qq >/dev/null
@@ -34,9 +34,9 @@ mcopy -o -i "sd.img@@$off" ::kernel8.img ::bcm2710-rpi-3-b-plus.dtb .
 QEMU=(qemu-system-aarch64 -M raspi3b -cpu cortex-a53 -m 1G -smp 4
   -kernel kernel8.img -dtb bcm2710-rpi-3-b-plus.dtb
   -drive file=sd.img,format=raw,if=sd
-  -append "rw console=ttyAMA0,115200 root=/dev/mmcblk0p2 rootfstype=ext4 rootwait fsck.repair=yes dwc_otg.fiq_fsm_enable=0"
+  -append "rw earlycon=pl011,0x3f201000 console=ttyAMA0,115200 root=/dev/mmcblk0p2 rootfstype=ext4 rootwait fsck.repair=yes dwc_otg.fiq_fsm_enable=0"
   -usb -device usb-net,netdev=net0 -netdev user,id=net0,hostfwd=tcp::2222-:22
-  -nographic -no-reboot)
+  -nographic)
 
 if [ "$MODE" = "--interactive" ]; then exec "${QEMU[@]}"; fi
 

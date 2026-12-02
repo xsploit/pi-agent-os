@@ -25,7 +25,9 @@ build/build-agentd.sh aarch64          # Rust binary for the Pi (Docker cross-co
 build/build-image.sh                    # full image via pi-gen in Docker (WORK_DIR defaults to ~/piagent-build)
 ```
 
-Unit tests: `cd agentd && cargo test` (Linux). End-to-end: `tests/e2e/run.sh`.
+On Windows with only Docker: `build/build-image-docker.sh` (image lands in `~/piagent-build\deploy`, the `pi` password in `~/piagent-build\CREDENTIALS.txt`).
+
+Tests: unit `cd agentd && cargo test` (Linux/Docker) · end-to-end `tests/e2e/run.sh` · boot the built image in a VM and smoke-test it: `FIRST_USER_PASS=... build/qemu-virt-boot.sh <image.img>` · quick re-patch of a built image: `build/patch-image.sh <image.img>`.
 
 ## First boot
 1. Flash the image, boot, sign in as `pi`.

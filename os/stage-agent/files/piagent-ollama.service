@@ -1,5 +1,7 @@
 [Unit]
 Description=Ollama for Pi Agent
+# optional: only when firstboot installed it (OLLAMA=1)
+ConditionPathExists=/opt/piagent/ollama/bin/ollama
 
 [Service]
 DynamicUser=yes
