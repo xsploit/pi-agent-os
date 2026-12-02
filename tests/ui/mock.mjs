@@ -44,6 +44,7 @@ addItem('idea', 'Review the daily checklist', 'Look for redundant steps in the w
 addItem('space', 'Workshop board', '<style>body{background:#222;color:white;font:16px system-ui;padding:16px}</style><h1>Workshop board</h1><button onclick="this.textContent=&quot;Checked&quot;">Mark inventory checked</button>', {icon:'🧰'}, 'pinned');
 addItem('skill', 'Summarize a checklist', 'Summarize the list by due date and flag missing owners.', {description:'Create a short checklist summary.', learned:true}, 'draft');
 addItem('journal', 'Workshop log', 'Inventory practice session completed.');
+addItem('text_draft', 'Sam', 'On my way, 10 minutes.', {to:'+1 555 010 9999'}, 'new');
 addItem('secret_request', 'Weather connector setup', '', {name:'forecast_demo', reason:'A demo key is needed to show the forecast.', tools:['weather.read'], hosts:['example.invalid']}, 'new');
 const task = {
   id:'welcome', chat_id:'main', source:'web', created:now()-240, updated:now()-220,
@@ -108,6 +109,13 @@ function submit(params) {
 }
 function rpc(method, p) {
   switch (method) {
+    case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];
+    case 'account.presets': return [{id:'gmail', kind:'gmail', title:'Gmail', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
+    case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
+    case 'account.finish': case 'account.add_mail': case 'account.permission': case 'account.review': case 'account.remove': case 'role.set': case 'provider.key': return {ok:true};
+    case 'provider.list': return [{id:'demo-ai', kind:'openai', base_url:'https://example.invalid/v1', needs_key:true, ready:false, own:false}];
+    case 'provider.models': return ['model-a', 'model-b'];
+    case 'role.list': return [{id:'operator', about:'lead agent', provider:'demo-ai', model:'model-a', custom:false}];
     case 'connector.list': return [{id:'demo', title:'Demo service', help:'Create a token in the demo console.', secret:'DEMO_TOKEN', hosts:['example.invalid'], connected:true,
       methods:[{name:'read_notes', params:'limit', writes:false, permission:'allow'}, {name:'send_note', params:'text', writes:true, permission:'ask'}]}];
     case 'connector.set': return {ok:true};

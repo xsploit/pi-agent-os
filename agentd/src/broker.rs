@@ -25,7 +25,7 @@ impl Caller {
 
 pub struct Broker {
     pub cfg: Config,
-    pub keys: HashMap<String, String>,
+    pub keys: std::sync::RwLock<HashMap<String, String>>,
     pub store: Arc<Store>,
     pub policy: Policy,
     pub ctx: Ctx,
@@ -127,7 +127,7 @@ impl Broker {
         set_perms(&st.join("mcp.token"), 0o640, "agentsock");
         set_perms(&st.join("state.db"), 0o600, "");
         let b = Arc::new(Broker {
-            keys: config::load_keys(), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events,
+            keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events,
             task_added: Notify::new(), agent_uid, running: Default::default(),
         });
         b.deliver_handoffs(); // children that ended just before a crash
@@ -297,7 +297,7 @@ impl Broker {
         if let Some(p) = self.store.one("SELECT p.prompt FROM tasks c JOIN tasks p ON p.id=c.parent WHERE c.id=?", params![task_id]) {
             task = format!("{}\nSub-task the agent gave itself: {task}", p["prompt"].as_str().unwrap_or(""));
         }
-        let Ok(t) = crate::llm::resolve(&self.cfg, &self.keys, "reviewer") else { return String::new() };
+        let Ok(t) = self.target("reviewer").await else { return String::new() };
         let msgs = vec![
             json!({"role": "system", "content": "You review one risky action an AI agent wants to take on the user's Raspberry Pi. In at most 2 sentences say whether it fits the user's task and what could go wrong. Start with LOOKS-RIGHT or SUSPICIOUS."}),
             json!({"role": "user", "content": format!("User's task: {task}\nAction: {tool} {args}\nWhy it needs approval: {reason}")}),
@@ -336,7 +336,7 @@ impl Broker {
         let mut tried = vec![];
         let r = loop {
             tried.push(role.clone());
-            let attempt = match crate::llm::resolve(&self.cfg, &self.keys, &role) {
+            let attempt = match self.target(&role).await {
                 Ok(t) => crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, p["effort"].as_str()).await,
                 Err(e) => Err(e),
             };
@@ -395,7 +395,7 @@ impl Broker {
                 "running": self.store.one("SELECT count(*) n FROM tasks WHERE status='running'", params![]).map(|r| r["n"].clone()),
                 "pending_approvals": self.store.q("SELECT id,tool,reason FROM approvals WHERE status='pending'", params![]),
                 "providers": self.cfg.get("providers").map(|p| p.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>())),
-                "keys_present": self.keys.keys().cloned().collect::<Vec<_>>(), "roles": self.cfg.get("roles")}),
+                "keys_present": self.keys.read().unwrap().keys().cloned().collect::<Vec<_>>(), "roles": self.cfg.get("roles")}),
             "tools.list" => {
                 let ns: Vec<String> = p["ns"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 json!(tools::specs().into_iter().filter(|s| ns.is_empty() || ns.iter().any(|n| n == s.ns))

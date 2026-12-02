@@ -28,6 +28,7 @@ One Rust binary, `/usr/bin/agentd` (aarch64, built from `agentd/`). `/usr/bin/ag
 |---|---|---|
 | `/etc/piagent/agent.toml` | root:root 0644 | config overrides (see `agentd config`) |
 | `/etc/piagent/keys.env` | root:root 0600 | `AI_GATEWAY_API_KEY=`, `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=` |
+| `/etc/piagent/accounts.json` | root 0600 | connected accounts with tokens (written by the broker only); `host-id` beside it is this device's stable ID for ChatGPT sign-in |
 | `/etc/piagent/secrets.toml` | root:root 0600 | Sentinel secrets: `[NAME] value="..." tools=["http_request"] hosts=["github.com"]` |
 | `/var/lib/piagent/` | root:root 0755 | state dir |
 | `/var/lib/piagent/state.db` | root 0600 | SQLite state |
@@ -108,3 +109,15 @@ Called as `python3 /usr/lib/piagent/a11y.py '<json>'` inside the target user's s
 ## Model roles (defaults)
 
 `watcher` local Ollama `qwen3:4b` (falls back to `operator`), `operator` `openai/gpt-6.2-sol`, `researcher` + `reviewer` + `coder` `openai/gpt-6.2-astra`, `hard` `anthropic/claude-opus-5.5`, `hardest` `anthropic/claude-fable-5.2`, all via Vercel AI Gateway (`https://ai-gateway.vercel.sh/v1`, key `AI_GATEWAY_API_KEY`).
+
+## Accounts, providers, text drafts
+
+Human-only RPC unless noted. No method ever returns a key, token or password.
+
+- `account.list` (agent too) `[{id,title,kind,who,status,methods:[{name,description,writes,changed,permission}]}]`; kinds `mcp`, `gmail`, `outlook`, `imap`, `chatgpt`
+- `account.presets`; `account.connect {preset | url,title, client_id?,client_secret?, origin}` -> `{auth_url}` or `{connected}`; `account.finish {url}`; `account.add_mail {email,password,imap_host?,smtp_host?}`; `account.permission {id,method,permission}`; `account.review {id}`; `account.remove {id}`
+- `GET /oauth/callback` finishes a sign-in. Not token-gated: the random single-use `state` (15 minutes) binds it to `account.connect`
+- The agent calls accounts with the `connector` tool: `{service: account id, method, params}`. Mail reading defaults to `allow`, everything else to `ask`. A remote tool whose definition changed is blocked until `account.review`
+- `provider.list|key|models|add|remove`, `role.list`, `role.set {id,provider,model}` (empty provider = default)
+- `item.add {kind:"text_draft", title, body, data:{to}}`; status `new|sent|dismissed`, set by the human only
+- SSE: `accounts` `{}`

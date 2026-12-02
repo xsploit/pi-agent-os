@@ -64,6 +64,9 @@ with sync_playwright() as pw:
         page.get_by_text('Start a side chat',exact=True).wait_for()
         page.get_by_role('button',name='☰ Chats',exact=True).click()
         page.get_by_role('button',name='Main chat',exact=True).click()
+        assert page.get_by_role('link',name='Open in Messages').get_attribute('href') == 'sms:+15550109999?body=On%20my%20way%2C%2010%20minutes.'
+        page.get_by_role('button',name='Discard',exact=True).click()
+        page.get_by_text('Text for Sam').wait_for(state='detached')
         page.get_by_text('Exact frozen payload',exact=True).first.click()
         page.get_by_text('"day": "Friday"',exact=False).wait_for()
         assert not page.get_by_role('button',name='Always allow',exact=True).count()
@@ -75,6 +78,17 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Settings',exact=True).click()
         page.get_by_role('heading',name='forecast_demo',exact=True).wait_for()
         assert not page.get_by_text('invented-value',exact=True).count()
+        page.get_by_role('heading',name='Demo notes').wait_for()
+        page.get_by_text('CHANGED, blocked until you review').wait_for(state='attached')
+        page.get_by_role('button',name='Gmail',exact=True).click()
+        page.get_by_label('Client ID').fill('abc')
+        page.get_by_role('button',name='Continue',exact=True).click()
+        assert page.get_by_role('link',name='Open sign-in page at example.invalid').get_attribute('rel') == 'noopener noreferrer'
+        page.get_by_role('button',name='Close',exact=True).click()
+        page.get_by_role('button',name='Change',exact=True).click()
+        page.get_by_role('button',name='Load model list',exact=True).click()
+        page.locator('#model-options option').nth(1).wait_for(state='attached')
+        page.get_by_role('button',name='Close',exact=True).click()
         page.get_by_role('heading',name='Demo service').wait_for()
         page.locator('article.card',has_text='Demo service').get_by_text('Permissions').click()
         assert page.get_by_label('send note').input_value() == 'ask'

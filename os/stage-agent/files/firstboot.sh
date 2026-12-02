@@ -87,6 +87,11 @@ PY
 
 # shellcheck source=/dev/null
 source /etc/piagent/firstboot.conf
+if [ "${MUSE:-0}" = 1 ] && ! as_agent test -x /home/agent/.local/bin/muse; then
+	echo "piagent-firstboot: installing Muse Code."
+	as_agent bash -c 'set -o pipefail; curl -fsSL --max-time 120 https://dev.meta.ai/install.sh | timeout 300 bash' </dev/null \
+		|| echo "piagent-firstboot: Muse Code could not be installed on this device."
+fi
 if [ "${OLLAMA}" = 1 ]; then
 	echo "piagent-firstboot: installing Ollama and pulling ${OLLAMA_MODEL}."
 	install_ollama

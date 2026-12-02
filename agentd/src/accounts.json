@@ -1,4 +1,6 @@
 [
+  {"id": "chatgpt", "title": "ChatGPT plan", "kind": "chatgpt", "auth_url": "https://auth.openai.com/api/accounts/authorize", "token_url": "https://auth.openai.com/api/accounts/oauth/token", "resource": "https://api.openai.com/v1",
+   "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct", "help": "Uses your own ChatGPT plan for GPT models. After signing in, pick 'chatgpt' for a role under Models."},
   {"id": "gmail", "title": "Gmail", "kind": "gmail", "auth_url": "https://accounts.google.com/o/oauth2/v2/auth", "token_url": "https://oauth2.googleapis.com/token", "scope": "https://www.googleapis.com/auth/gmail.modify",
    "help": "One-time setup: in console.cloud.google.com create a project, enable the Gmail API, then under Google Auth Platform choose personal use (not Testing: those logins expire after 7 days) and create an OAuth client of type Desktop app. Paste its client ID and secret here. Simpler: use Mail with an app password instead."},
   {"id": "outlook", "title": "Outlook", "kind": "outlook", "auth_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token", "scope": "offline_access User.Read Mail.ReadWrite Mail.Send",

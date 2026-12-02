@@ -30,8 +30,8 @@ fn team_tools(depth: u32) -> Vec<Value> {
     let mut v = vec![
         f("browse", "Give the browser agent a self-contained web assignment (outcome wanted, constraints, sites, what to return). It drives your own Chromium and returns a report or a question. Use this for anything on a website.",
           json!({"type": "object", "properties": {"assignment": {"type": "string"}, "start_url": {"type": "string"}}, "required": ["assignment"]})),
-        f("run_coding_engine", "Hand a coding job to a coding agent CLI working in a folder: 'codex' (GPT) or 'claude' (Claude Code). Use for multi-file code changes.",
-          json!({"type": "object", "properties": {"engine": {"type": "string", "enum": ["codex", "claude"]}, "task": {"type": "string"}, "cwd": {"type": "string"}}, "required": ["engine", "task", "cwd"]})),
+        f("run_coding_engine", "Hand a coding job to a coding agent working in a folder: 'codex' (OpenAI Codex), 'claude' (Claude Code, the Claude Agent SDK's engine) or 'muse' (Meta Muse Code). Use for multi-file code changes. continue=true goes on with that folder's last codex or claude session.",
+          json!({"type": "object", "properties": {"engine": {"type": "string", "enum": ["codex", "claude", "muse"]}, "task": {"type": "string"}, "cwd": {"type": "string"}, "continue": {"type": "boolean"}}, "required": ["engine", "task", "cwd"]})),
         f("memory", "Save or delete a durable fact about the human or this computer (you see all saved facts every turn). Newer facts supersede older ones.",
           json!({"type": "object", "properties": {"action": {"type": "string", "enum": ["set", "delete"]}, "key": {"type": "string"}, "value": {"type": "string"}}, "required": ["action", "key"]})),
         f("goal", "Manage background goals that run on a schedule (read-only unless the human enables actions).",
@@ -326,12 +326,7 @@ impl Run {
                 "run_coding_engine" => {
                     let task = args["task"].as_str().unwrap_or("");
                     let cwd = args["cwd"].as_str().unwrap_or("/home/agent/work");
-                    let q = shell_quote(task);
-                    let cmd = if args["engine"] == "claude" {
-                        format!("mkdir -p {d} && cd {d} && claude -p {q} --permission-mode acceptEdits --output-format text", d = shell_quote(cwd))
-                    } else {
-                        format!("mkdir -p {d} && cd {d} && codex exec --full-auto --skip-git-repo-check {q}", d = shell_quote(cwd))
-                    };
+                    let cmd = engine_command(args["engine"].as_str().unwrap_or("codex"), task, cwd, args["continue"] == true);
                     self.os_call("shell", json!({"command": cmd, "yield_s": 1700, "timeout_s": 1800})).await
                 }
                 n if depth == 0 && life_tools().iter().any(|t| t["function"]["name"] == n) =>
@@ -478,6 +473,18 @@ impl Run {
     }
 }
 
+/// Each engine runs headless with its own edit permissions, as the unprivileged agent user.
+fn engine_command(engine: &str, task: &str, cwd: &str, go_on: bool) -> String {
+    let q = shell_quote(task);
+    let run = match (engine, go_on) {
+        ("claude", c) => format!("claude -p {q} --permission-mode acceptEdits --output-format text{}", if c { " --continue" } else { "" }),
+        ("muse", _) => format!("muse exec --disable-approval {q}"), // its own sandbox stays on
+        (_, true) => format!("codex exec resume --last --skip-git-repo-check {q}"),
+        _ => format!("codex exec --sandbox workspace-write --skip-git-repo-check {q}"),
+    };
+    format!("mkdir -p {d} && cd {d} && {run}", d = shell_quote(cwd))
+}
+
 /// Put a library file into ~/library (as the agent user) and return its path.
 fn save_to_library(file: &Value) -> anyhow::Result<String> {
     let dir = format!("{}/library", home());
@@ -555,6 +562,12 @@ async fn work(cfg: &Arc<Config>, user: &str, background: bool, slots: usize) -> 
 mod tests {
     use super::*;
     #[test] fn quoting() { assert_eq!(shell_quote("it's"), "'it'\\''s'"); }
+    #[test] fn engine_tasks_are_quoted() {
+        let task = "x'; rm -rf ~; '";
+        for e in ["codex", "claude", "muse"] {
+            for c in [false, true] { assert!(engine_command(e, task, "/home/agent/work", c).contains(&shell_quote(task)), "{e}"); }
+        }
+    }
     #[test] fn team_depth() {
         assert!(team_tools(0).iter().any(|t| t["function"]["name"] == "spawn_agent"));
         // only the lead may start background agents

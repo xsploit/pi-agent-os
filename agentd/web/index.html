@@ -112,6 +112,8 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .tabsrow button[aria-pressed=true]{background:#48484b}
 .perm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center} .perm select{padding:4px 8px}
 @media(max-width:720px){header{padding:16px 14px 4px} nav .icon-button svg{width:21px;height:21px} #composer{padding-bottom:8px} .big{width:112px;height:112px}}
+a.button{display:inline-block;padding:8px 14px;border-radius:999px;background:#0074e8;color:#fff;text-decoration:none}
+.perm{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -514,10 +516,10 @@ async function loadChat() {
   const version = ++state.chatVersion;
   const chat = state.chat;
   const settle = await Promise.allSettled([
-    rpc('chat.messages', {chat, limit: 60}), rpc('approval.list'), rpc('item.list', {kind:'secret_request'})
+    rpc('chat.messages', {chat, limit: 60}), rpc('approval.list'), rpc('item.list', {kind:'secret_request'}), rpc('item.list', {kind:'text_draft'})
   ]);
   if (version !== state.chatVersion || state.page !== 'Chat' || chat !== state.chat) return;
-  const [messages, approvals, requests] = settle;
+  const [messages, approvals, requests, drafts] = settle;
   const target = $('content');
   const page = $('page');
   const nearEnd = page.scrollHeight - page.scrollTop - page.clientHeight < 100;
@@ -541,6 +543,7 @@ async function loadChat() {
       if (item.status === 'new' && (item.data?.chat || 'main') === chat) target.append(secureCards.get(String(item.id)) || secureEntry(item));
     }
   } else notice(target, requests.reason);
+  if (drafts.status === 'fulfilled' && chat === 'main') target.append(...drafts.value.filter(item => item.status === 'new').map(textDraft));
   if (nearEnd) page.scrollTop = page.scrollHeight;
 }
 function taskTurn(task, open) {
@@ -650,6 +653,17 @@ function secureEntry(item) {
       await refreshPage();
     }, 'primary'));
   node.dataset.secretRequest = item.id;
+  return node;
+}
+/** A text message the agent prepared. Only the human's own phone can send it. */
+function textDraft(item) {
+  const open = el('a', 'button', 'Open in Messages');
+  open.href = 'sms:' + asText(item.data?.to).replace(/[^+\d]/g, '') + '?body=' + encodeURIComponent(item.body);
+  const set = status => () => change('item.set', {id:item.id, status});
+  const node = card(el('h3', '', 'Text for ' + item.title), el('p', 'small muted', asText(item.data?.to)), el('p', 'copy', item.body),
+    row(open, button('Copy', () => navigator.clipboard.writeText(item.body)), button('I sent it', set('sent')), button('Discard', set('dismissed'), 'danger')),
+    el('p', 'small muted', 'Not sent. Open this page on your phone, tap Open in Messages, then press send.'));
+  node.classList.add('approval');
   return node;
 }
 function fileButton(file) {
@@ -982,19 +996,123 @@ function jobCard(job, controls = false) {
       button('Run now', () => change('job.run', {id:job.id}, refreshLive))] : []});
   return node;
 }
-function connectorCard(connector) {
-  const permissions = connector.methods.map(method => {
-    const line = el('label', 'perm', method.name.replaceAll('_', ' ') + (method.writes ? ' · can change things' : ''));
-    const select = el('select');
-    for (const [value, label] of [['allow', 'Allow'], ['ask', 'Ask me'], ['deny', 'Never']]) select.append(new Option(label, value));
-    select.value = method.permission;
-    select.onchange = async () => {
-      try { await rpc('connector.set', {id:connector.id, method:method.name, permission:select.value}); method.permission = select.value; }
-      catch (error) { select.value = method.permission; notice(node, error); }
-    };
-    line.append(select);
-    return line;
+function permissionRow(method, save, node) {
+  const line = el('label', 'perm', asText(method.name).replaceAll('_', ' ') + (method.writes ? ' · can change things' : '') + (method.changed ? ' · CHANGED, blocked until you review' : ''));
+  const select = el('select');
+  for (const [value, label] of [['allow', 'Allow'], ['ask', 'Ask me'], ['deny', 'Never']]) select.append(new Option(label, value));
+  select.value = method.permission;
+  select.onchange = async () => {
+    try { await save(select.value); method.permission = select.value; }
+    catch (error) { select.value = method.permission; notice(node(), error); }
+  };
+  line.append(select);
+  return line;
+}
+function accountCard(account) {
+  const actions = row();
+  if (account.methods.some(method => method.changed) || account.kind === 'mcp') actions.append(button('Review tools', () => {
+    const tools = account.methods.map(method => card(el('h3', '', method.name + (method.changed ? ' · changed' : '')), el('p', 'copy small', method.description)));
+    dialog('Review ' + account.title, el('p', 'muted', 'These descriptions come from the service. Accepting loads its current tools; changed ones will ask you again.'),
+      button('Accept current tools', async () => { await rpc('account.review', {id:account.id}); $('dialog').close(); await refreshPage(); }, 'primary'), ...tools);
+  }));
+  actions.append(remove('Disconnect ' + account.title, 'account.remove', {id:account.id}));
+  const node = card(el('h3', account.status === 'connected' ? 'connected' : 'notice', account.title), el('p', 'small muted', [account.who, account.status === 'connected' ? '' : 'Sign in again: connect it once more below'].filter(Boolean).join(' · ')), actions);
+  if (account.methods.length) node.append(disclosure('Permissions', ...account.methods.map(method =>
+    permissionRow(method, permission => rpc('account.permission', {id:account.id, method:method.name, permission}), () => node))));
+  return node;
+}
+/** Open the service's sign-in page; the paste box covers a browser on another device. */
+async function signIn(params) {
+  const result = await rpc('account.connect', {...params, origin:location.origin});
+  if (result.connected) { $('dialog').close(); return refreshPage(); }
+  const url = new URL(result.auth_url);
+  if (url.protocol !== 'https:') throw new Error('The sign-in address is not secure.');
+  const open = el('a', 'button primary', 'Open sign-in page at ' + url.hostname);
+  open.href = url.href;
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  const back = field('If the last page does not load, copy its whole address and paste it here');
+  dialog('Sign in', open, back.wrapper, button('Finish', async () => {
+    await rpc('account.finish', {url:back.input.value});
+    $('dialog').close();
+    await refreshPage();
+  }));
+}
+function connectDialog(preset) {
+  const inputs = {};
+  const add = (key, label, type = 'text') => {
+    inputs[key] = field(label, '', type);
+    if (type === 'password') inputs[key].input.autocomplete = 'new-password';
+    return inputs[key].wrapper;
+  };
+  const values = () => Object.fromEntries(Object.entries(inputs).map(([key, entry]) => [key, entry.input.value]));
+  const help = el('p', 'muted copy', preset.help || 'You sign in on the service\'s own page. Every action asks you first until you change its permission.');
+  if (preset.kind === 'imap') {
+    return dialog(preset.title, help, add('email', 'Email address', 'email'), add('password', 'App password', 'password'),
+      disclosure('Other mail provider', add('imap_host', 'IMAP server'), add('smtp_host', 'SMTP server')), button('Connect', async () => {
+        await rpc('account.add_mail', values());
+        inputs.password.input.value = '';
+        $('dialog').close();
+        await refreshPage();
+      }, 'primary'));
+  }
+  const fields = [];
+  if (preset.kind === 'custom') fields.push(add('title', 'Name'), add('url', 'MCP server address (https://…)', 'url'));
+  if (['gmail', 'outlook'].includes(preset.kind)) fields.push(add('client_id', 'Client ID'));
+  if (preset.kind === 'gmail') fields.push(add('client_secret', 'Client secret', 'password'));
+  if (preset.kind === 'custom') fields.push(disclosure('My own app', add('client_id', 'Client ID'), add('client_secret', 'Client secret', 'password')));
+  return dialog(preset.title, help, ...fields, button('Continue', () => signIn({preset:preset.kind === 'custom' ? '' : preset.id, ...values()}), 'primary'));
+}
+function drawAccounts(target) {
+  const connected = el('div', 'stack');
+  const available = row();
+  target.append(connected, el('h3', '', 'Connect'), available);
+  return Promise.all([
+    section(connected, 'account.list', {}, rows => list(connected, rows, 'Nothing connected yet.', accountCard)),
+    section(available, 'account.presets', {}, rows => available.append(...[...rows, {id:'custom', kind:'custom', title:'Other MCP service'}]
+      .map(preset => button(preset.title, () => connectDialog(preset)))))
+  ]);
+}
+function drawModels(target) {
+  const roles = el('div', 'stack');
+  const providers = el('div', 'stack');
+  target.append(roles, el('h3', '', 'Providers'), providers);
+  return section(roles, 'provider.list', {}, async all => {
+    list(providers, all, 'No providers.', provider => {
+      const acts = [];
+      if (provider.needs_key) acts.push(button(provider.ready ? 'Replace key' : 'Add key', () => editor(provider.id + ' key', {key:['API key (stored on this device, never shown again)', '', 'password']},
+        values => change('provider.key', {id:provider.id, ...values}))));
+      if (provider.own) acts.push(remove('Remove ' + provider.id, 'provider.remove', {id:provider.id}));
+      return entryRow({icon:glyph(provider.ready ? 'Done' : 'Clock'), chip:'chip round', title:provider.id, sub:provider.kind === 'chatgpt' && !provider.ready ? 'Sign in under Accounts' : provider.base_url, acts});
+    });
+    providers.append(button('Add a provider', () => editor('Add a provider', {name:['Name', ''], base_url:['Address, e.g. https://api.example.com/v1', ''], key:['API key (optional)', '', 'password']},
+      values => change('provider.add', {...values, kind:'openai'}))));
+    await section(roles, 'role.list', {}, rows => list(roles, rows, 'No roles.', role => entryRow({icon:glyph('Identity'), chip:'chip round', title:role.id, sub:role.about + '\n' + role.provider + ' · ' + role.model,
+      acts:[button('Change', () => roleDialog(role, all)), ...(role.custom ? [button('Use default', () => change('role.set', {id:role.id, provider:''}))] : [])]})));
   });
+}
+function roleDialog(role, providers) {
+  const provider = el('select');
+  for (const entry of providers) provider.append(new Option(entry.id + (entry.ready ? '' : ' (not set up)'), entry.id));
+  provider.value = role.provider;
+  const model = field('Model', role.model);
+  const options = el('datalist');
+  options.id = 'model-options';
+  model.input.setAttribute('list', options.id);
+  const label = el('label', '', 'Provider');
+  label.append(provider);
+  dialog('Model for ' + role.id, label, model.wrapper, options, row(button('Load model list', async () => {
+    options.replaceChildren(...(await rpc('provider.models', {id:provider.value})).map(id => new Option(id, id)));
+    model.input.value = '';
+    model.input.focus();
+  }), button('Save', async () => {
+    await rpc('role.set', {id:role.id, provider:provider.value, model:model.input.value});
+    $('dialog').close();
+    await refreshPage();
+  }, 'primary')));
+}
+function connectorCard(connector) {
+  const permissions = connector.methods.map(method => permissionRow(method, permission => rpc('connector.set', {id:connector.id, method:method.name, permission}), () => node));
   const connect = button(connector.connected ? 'Replace token' : 'Connect', () => {
     const token = field('Token', '', 'password');
     token.input.autocomplete = 'new-password';
@@ -1012,16 +1130,19 @@ function connectorCard(connector) {
   return node;
 }
 function drawSettings(target) {
+  const accounts = group(target, 'Accounts');
+  const roles = group(target, 'Models');
   const permissions = group(target, 'Permissions');
   const secrets = group(target, 'Secrets');
   const jobs = group(target, 'Background jobs');
-  const connectors = group(target, 'Connectors');
-  const models = group(target, 'Models and status');
+  const connectors = group(target, 'Token connectors');
+  const models = group(target, 'Status');
   const audit = group(target, 'Audit log');
   const events = group(target, 'OS events');
   events.id = 'os-events';
   drawOsEvents();
   return Promise.all([
+    drawAccounts(accounts), drawModels(roles),
     section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
       card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
         remove('Remove rule', 'rules.delete', {id:rule.id})))),
@@ -1036,8 +1157,7 @@ function drawSettings(target) {
     section(jobs, 'job.list', {}, entries => list(jobs, entries, 'No background jobs.', job => jobCard(job, true))),
     section(connectors, 'connector.list', {}, rows => list(connectors, rows, 'No connectors installed.', connectorCard)),
     section(models, 'status', {}, status => {
-      const facts = [status.version, status.autonomy, status.providers?.length ? 'Providers · ' + status.providers.join(', ') : '', ...Object.entries(status.roles || {}).map(([role, model]) =>
-        role + ' · ' + (typeof model === 'object' && model ? [model.provider, model.model].filter(Boolean).join(' / ') : asText(model)))];
+      const facts = ['Version ' + status.version, 'Autonomy: ' + status.autonomy, status.queued + ' queued, ' + status.running + ' running'];
       models.append(card(...facts.filter(Boolean).map(fact => el('p', 'copy', fact))));
     }),
     section(audit, 'audit.tail', {limit:50}, entries => list(audit, entries, 'No audit entries.', entry =>
@@ -1097,7 +1217,7 @@ function drawActivity(target) {
         if (!current.length) continue;
         list(group(tasks, label), current, '', task => entryRow({
           icon:glyph(task.status === 'done' ? 'Done' : task.status === 'failed' ? 'Problem' : 'Clock'), chip:'chip',
-          title:firstLine(task.title || task.prompt || 'Scheduled task', 70),
+          title:(task.parent ? 'Background agent: ' : '') + firstLine(task.title || task.prompt || 'Scheduled task', 70),
           sub:[firstLine(stripExternal(task.result), 110) || task.status, time(task.created)].filter(Boolean).join('\n')}));
       }
       if (!entries.length) tasks.append(el('p', 'muted', 'No recent tasks.'));
@@ -1338,6 +1458,7 @@ function handleEvent(entry) {
       if (entry.kind === 'space') loadPins();
       if (({Feed:'feed', Ideas:'idea', Library:kinds[state.library], Chat:'secret_request'})[state.page] === entry.kind) refreshPage();
       return;
+    case 'accounts': return state.page === 'Settings' ? refreshPage() : undefined;
     case 'chats':
       if (state.chatDrawer?.isConnected && $('dialog').open) state.refreshChatDrawer();
       return;

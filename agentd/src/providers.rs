@@ -1,0 +1,184 @@
+//! Model providers the human can configure in Settings: keys, own
+//! OpenAI-compatible endpoints, and which model each role uses.
+//! Keys go in, never out; only the broker uses them.
+use crate::broker::Broker;
+use crate::config;
+use anyhow::{bail, Context};
+use rusqlite::params;
+use serde_json::{json, Map, Value};
+use std::time::Duration;
+
+fn s<'a>(p: &'a Value, k: &str) -> &'a str { p[k].as_str().unwrap_or("") }
+
+/// https anywhere, plain http only on this device (local models).
+fn base_url(u: &str) -> anyhow::Result<String> {
+    let url = reqwest::Url::parse(u.trim()).context("not a web address")?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !(url.scheme() == "https" || url.scheme() == "http" && local) || !url.username().is_empty() || url.query().is_some() {
+        bail!("use an https:// address (http:// only for this device)");
+    }
+    Ok(url.as_str().trim_end_matches('/').into())
+}
+
+impl Broker {
+    fn own_providers(&self) -> Map<String, Value> { serde_json::from_str(&self.setting("providers")).unwrap_or_default() }
+
+    /// Providers from the config file plus the human's own.
+    fn providers(&self) -> Map<String, Value> {
+        let mut all = self.cfg.get("providers").and_then(|p| p.as_object()).cloned().unwrap_or_default();
+        for (k, v) in self.own_providers() { all.entry(k).or_insert(v); }
+        all
+    }
+
+    fn role_choice(&self, role: &str) -> Option<(String, String)> {
+        let v: Value = serde_json::from_str(&self.setting(&format!("role:{role}"))).ok()?;
+        Some((v["provider"].as_str()?.into(), v["model"].as_str()?.into()))
+    }
+
+    /// The endpoint, model and key a role uses right now.
+    pub async fn target(&self, role: &str) -> anyhow::Result<crate::llm::Target> {
+        let mut cfg = self.cfg.clone();
+        cfg.v["providers"] = Value::Object(self.providers());
+        let keys = self.keys.read().unwrap().clone();
+        let mut t = crate::llm::resolve(&cfg, &keys, role, &|r| self.role_choice(r))?;
+        if t.kind == "chatgpt" { t.key = self.accounts.chatgpt_token().await?; }
+        Ok(t)
+    }
+
+    fn ready(&self, p: &Value) -> bool {
+        if p["kind"] == "chatgpt" { return self.accounts.has_chatgpt(); }
+        s(p, "key_env").is_empty() || self.keys.read().unwrap().get(s(p, "key_env")).map(|k| !k.is_empty()).unwrap_or(false)
+    }
+
+    /// Change one key in keys.env, leaving the other lines as they are.
+    fn save_key(&self, name: &str, value: &str) -> anyhow::Result<()> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        if name.is_empty() { bail!("this provider needs no key"); }
+        if value.len() > 4000 || value.chars().any(|c| c.is_control() || c.is_whitespace() || "\"'#".contains(c)) { bail!("that does not look like a key"); }
+        let mut keys = self.keys.write().unwrap();
+        let path = config::etc().join("keys.env");
+        let old = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let mut lines: Vec<String> = old.lines().filter(|l| l.split('=').next().map(str::trim) != Some(name)).map(String::from).collect();
+        if !value.is_empty() { lines.push(format!("{name}={value}")); }
+        std::fs::create_dir_all(config::etc())?;
+        let tmp = path.with_extension("new");
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(format!("{}\n", lines.join("\n")).as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        if value.is_empty() { keys.remove(name); } else { keys.insert(name.into(), value.into()); }
+        Ok(())
+    }
+
+    async fn models(&self, id: &str, v: &Value) -> anyhow::Result<Value> {
+        let key = if v["kind"] == "chatgpt" { self.accounts.chatgpt_token().await? } else { self.keys.read().unwrap().get(s(v, "key_env")).cloned().unwrap_or_default() };
+        let mut rq = if v["kind"] == "anthropic" {
+            self.ctx.http_no_redirect.get(format!("{}/v1/models", s(v, "base_url"))).header("x-api-key", &key).header("anthropic-version", "2023-06-01")
+        } else {
+            self.ctx.http_no_redirect.get(format!("{}/models", s(v, "base_url")))
+        };
+        if v["kind"] != "anthropic" && !key.is_empty() { rq = rq.bearer_auth(&key); }
+        let r = rq.timeout(Duration::from_secs(20)).send().await.map_err(|e| e.without_url())?;
+        if !r.status().is_success() { bail!("{id} answered {}", r.status().as_u16()); }
+        let v: Value = r.json().await?;
+        let rows = v["data"].as_array().or(v["models"].as_array()).cloned().unwrap_or_default();
+        Ok(json!(rows.iter().filter(|m| m["visibility"].is_null() || m["visibility"] == "list")
+            .filter_map(|m| m["id"].as_str().or(m["slug"].as_str())).take(1000).collect::<Vec<_>>()))
+    }
+
+    /// Human-only RPC (checked by the caller).
+    pub async fn handle_providers(&self, method: &str, p: &Value) -> anyhow::Result<Value> {
+        let id = s(p, "id");
+        let all = self.providers();
+        let find = || all.get(id).with_context(|| format!("no provider '{id}'"));
+        Ok(match method {
+            "provider.list" => json!(all.iter().map(|(k, v)| json!({"id": k, "kind": v["kind"], "base_url": v["base_url"],
+                "needs_key": !s(v, "key_env").is_empty(), "ready": self.ready(v), "own": v["own"] == true})).collect::<Vec<_>>()),
+            "provider.key" => { self.save_key(s(find()?, "key_env"), s(p, "key").trim())?; json!({"ok": true}) }
+            "provider.models" => self.models(id, find()?).await?,
+            "provider.add" => {
+                let name: String = s(p, "name").to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+                if name.is_empty() || all.contains_key(&name) { bail!("choose another name"); }
+                if !["openai", "anthropic"].contains(&s(p, "kind")) { bail!("kind must be openai or anthropic"); }
+                let base = base_url(s(p, "base_url"))?;
+                let key = s(p, "key").trim();
+                let key_env = if key.is_empty() { String::new() } else { format!("CUSTOM_{}_KEY", name.to_uppercase()) };
+                if !key.is_empty() { self.save_key(&key_env, key)?; }
+                let mut own = self.own_providers();
+                own.insert(name.clone(), json!({"kind": p["kind"], "base_url": base, "key_env": key_env, "own": true}));
+                self.set_setting("providers", &Value::Object(own).to_string());
+                json!({"id": name})
+            }
+            "provider.remove" => {
+                let v = find()?;
+                if v["own"] != true { bail!("built-in providers cannot be removed"); }
+                if !s(v, "key_env").is_empty() { self.save_key(s(v, "key_env"), "")?; }
+                let mut own = self.own_providers();
+                own.remove(id);
+                self.set_setting("providers", &Value::Object(own).to_string());
+                json!({"ok": true})
+            }
+            "role.list" => json!(self.cfg.get("roles").and_then(|r| r.as_object()).into_iter().flatten().map(|(k, v)| {
+                let choice = self.role_choice(k);
+                let custom = choice.is_some();
+                let (provider, model) = choice.unwrap_or((s(v, "provider").into(), s(v, "model").into()));
+                json!({"id": k, "about": v["about"], "provider": provider, "model": model, "custom": custom, "fallback": v["fallback"]})
+            }).collect::<Vec<_>>()),
+            "role.set" => {
+                if id.contains('.') || self.cfg.get(&format!("roles.{id}")).is_none() { bail!("no such role"); }
+                // an empty provider goes back to the default
+                if s(p, "provider").is_empty() {
+                    self.store.exec("DELETE FROM settings WHERE key=?", params![format!("role:{id}")]);
+                    return Ok(json!({"ok": true}));
+                }
+                if !all.contains_key(s(p, "provider")) { bail!("no such provider"); }
+                let model = s(p, "model").trim();
+                if model.is_empty() || model.len() > 200 { bail!("choose a model"); }
+                self.set_setting(&format!("role:{id}"), &json!({"provider": p["provider"], "model": model}).to_string());
+                json!({"ok": true})
+            }
+            _ => bail!("unknown method {method}"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{test_broker, Caller};
+    fn pi() -> Caller { Caller::Human("pi".into()) }
+
+    #[tokio::test] async fn the_human_picks_providers_and_models() {
+        let b = test_broker();
+        assert!(b.target("operator").await.is_err()); // no key yet
+        b.handle(&pi(), "role.set", json!({"id": "operator", "provider": "local", "model": "qwen3:4b"})).await.unwrap();
+        assert_eq!(b.target("operator").await.unwrap().model, "qwen3:4b");
+        b.handle(&pi(), "role.set", json!({"id": "operator", "provider": "chatgpt", "model": "gpt-6.2-sol"})).await.unwrap();
+        assert!(b.target("operator").await.err().unwrap().to_string().contains("ChatGPT"));
+        b.handle(&pi(), "role.set", json!({"id": "operator", "provider": ""})).await.unwrap();
+        assert!(b.handle(&pi(), "role.set", json!({"id": "nope", "provider": "local", "model": "x"})).await.is_err());
+        assert!(b.handle(&Caller::Brain, "role.set", json!({"id": "operator", "provider": "local", "model": "x"})).await.is_err());
+    }
+
+    #[tokio::test] async fn own_endpoints_keep_their_keys_private() {
+        let b = test_broker();
+        for bad in ["http://example.com/v1", "ftp://x", "https://u:p@x.io", "https://x.io/?a=1"] { assert!(base_url(bad).is_err(), "{bad}"); }
+        // removing the only key must not touch anyone else's, so keep this test's keys.env in memory terms only
+        let add = json!({"name": "My Box", "kind": "openai", "base_url": "https://llm.example/v1/", "key": "topsecretkey"});
+        assert_eq!(b.handle(&pi(), "provider.add", add).await.unwrap()["id"], "mybox");
+        assert!(!b.handle(&pi(), "provider.list", json!({})).await.unwrap().to_string().contains("topsecret"));
+        b.handle(&pi(), "role.set", json!({"id": "coder", "provider": "mybox", "model": "m"})).await.unwrap();
+        let t = b.target("coder").await.unwrap();
+        assert_eq!((t.base.as_str(), t.key.as_str()), ("https://llm.example/v1", "topsecretkey"));
+        assert!(b.handle(&pi(), "provider.key", json!({"id": "meta", "key": "a\nOTHER=b"})).await.is_err());
+        assert!(b.handle(&pi(), "provider.remove", json!({"id": "vercel"})).await.is_err());
+        b.handle(&pi(), "provider.remove", json!({"id": "mybox"})).await.unwrap();
+        assert!(b.target("coder").await.is_err());
+        assert!(b.handle(&Caller::Brain, "provider.key", json!({"id": "meta", "key": "x"})).await.is_err());
+    }
+}

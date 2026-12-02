@@ -90,7 +90,7 @@ impl Broker {
     pub fn setting(&self, key: &str) -> String {
         self.store.one("SELECT value FROM settings WHERE key=?", params![key]).map(|r| s(&r, "value").to_string()).unwrap_or_default()
     }
-    fn set_setting(&self, key: &str, value: &str) {
+    pub fn set_setting(&self, key: &str, value: &str) {
         self.store.exec("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value]);
     }
 
@@ -317,6 +317,9 @@ impl Broker {
                 self.emit(json!({"event": "accounts"}));
                 r
             }
+
+            // ---- model providers and which model each role uses (providers.rs)
+            m if m.starts_with("provider.") || m.starts_with("role.") => { need_human()?; self.handle_providers(m, p).await? }
 
             // ---- connectors (a token is saved with secret.set, tool "connector")
             "connector.list" => crate::connectors::list(&|k| self.setting(k), &|n| self.policy.sentinel.has(n)),

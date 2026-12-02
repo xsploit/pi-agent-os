@@ -94,6 +94,7 @@ impl Accounts {
     // ------------------------------------------------------------ what exists
     fn methods(a: &Value) -> Vec<Value> {
         let perm = |name: &str, default: &str| a["permissions"][name].as_str().unwrap_or(default).to_string();
+        if s(a, "kind") == "chatgpt" { return vec![]; } // pays for model calls; the agent has nothing to call on it
         if s(a, "kind") == "mcp" {
             return a["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "schema": t["schema"],
                 "writes": t["read_only"] != true, "changed": t["changed"] == true, "permission": perm(s(t, "name"), "ask")})).collect();
@@ -127,6 +128,23 @@ impl Accounts {
             _ => bail!("{} is switched off by the human", s(args, "method")),
         })
     }
+
+    /// A stable name for this device, as OpenAI's sign-in asks.
+    fn host_id(&self) -> anyhow::Result<String> {
+        let p = self.path.with_file_name("host-id");
+        if let Ok(t) = std::fs::read_to_string(&p) { if t.starts_with("urn:uuid:") { return Ok(t.trim().into()); } }
+        let id = format!("urn:uuid:{}", uuid::Uuid::new_v4());
+        if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
+        std::fs::write(&p, &id)?;
+        Ok(id)
+    }
+
+    /// Access token of the signed-in ChatGPT account, for model calls inside the broker only.
+    pub async fn chatgpt_token(&self) -> anyhow::Result<String> {
+        let id = self.all.lock().unwrap().iter().find(|(_, a)| a["kind"] == "chatgpt").map(|(k, _)| k.clone());
+        self.token(&id.context("nobody signed in with ChatGPT yet (Settings > Accounts)")?, false).await
+    }
+    pub fn has_chatgpt(&self) -> bool { self.all.lock().unwrap().values().any(|a| a["kind"] == "chatgpt") }
 
     // ------------------------------------------------------------ calls
     pub async fn call(&self, args: &Value) -> anyhow::Result<String> {
@@ -259,12 +277,22 @@ impl Accounts {
         let mut a = json!({"kind": kind, "title": preset["title"], "permissions": {}, "status": "connected", "tools": [], "client_id": s(p, "client_id").trim(), "client_secret": s(p, "client_secret").trim()});
         let mut extra: Vec<(&str, &str)> = vec![];
         let mut host = "127.0.0.1";
+        let (host_id, nonce);
         let issuer;
         match kind {
             "gmail" | "outlook" => {
                 if s(&a, "client_id").is_empty() { bail!("enter the client ID of your own app first"); }
                 for k in ["auth_url", "token_url", "scope"] { a[k] = preset[k].clone(); }
                 if kind == "gmail" { extra = vec![("access_type", "offline"), ("prompt", "consent")]; } else { host = "localhost"; }
+                issuer = String::new();
+            }
+            // OpenAI's flow for open-source, locally hosted apps: the callback issues this device its own client ID
+            "chatgpt" => {
+                for k in ["auth_url", "token_url", "scope", "resource"] { a[k] = preset[k].clone(); }
+                (host_id, nonce) = (self.host_id()?, random());
+                a["client_id"] = json!("dynamic_agent_client");
+                a["nonce"] = json!(nonce);
+                extra = vec![("agent_name_hint", "Pi Agent OS"), ("ext_agent_host_id", &host_id), ("nonce", &nonce)];
                 issuer = String::new();
             }
             "mcp" => {
@@ -308,15 +336,25 @@ impl Accounts {
         let u = reqwest::Url::parse(url).or_else(|_| reqwest::Url::parse("http://127.0.0.1").unwrap().join(url)).context("paste the whole address")?;
         let q: HashMap<String, String> = u.query_pairs().into_owned().collect();
         let g = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
-        let p = self.pending.lock().unwrap().remove(g("state")).filter(|p| now() - p.created < PENDING_S).context("this sign-in expired or was already used; start again")?;
+        let mut p = self.pending.lock().unwrap().remove(g("state")).filter(|p| now() - p.created < PENDING_S).context("this sign-in expired or was already used; start again")?;
         if !g("iss").is_empty() && !p.issuer.is_empty() && g("iss").trim_end_matches('/') != p.issuer.trim_end_matches('/') { bail!("the answer came from a different sign-in service"); }
         if !g("error").is_empty() { bail!("sign-in was not completed: {}", g("error").chars().take(100).collect::<String>()); }
         if g("code").is_empty() { bail!("the address has no sign-in code"); }
+        if s(&p.account, "kind") == "chatgpt" {
+            if ["", "dynamic_agent_client"].contains(&g("client_id")) { bail!("OpenAI did not register this device; start again"); }
+            p.account["client_id"] = json!(g("client_id"));
+        }
         let mut form = vec![("grant_type", "authorization_code".to_string()), ("code", g("code").into()), ("redirect_uri", p.redirect.clone()), ("code_verifier", p.verifier.clone())];
         if !s(&p.account, "resource").is_empty() { form.push(("resource", s(&p.account, "resource").into())); }
         let t = self.token_request(&p.account, form).await?;
         let mut a = p.account;
         store_tokens(&mut a, &t);
+        if s(&a, "kind") == "chatgpt" {
+            if !s(&t, "scope").split(' ').any(|x| x == "chatgpt.tokens.use.direct") { bail!("signed in, but use of the ChatGPT plan was not allowed; start again and allow it"); }
+            let keys = self.get_json("https://auth.openai.com/.well-known/jwks.json").await.context("cannot check OpenAI's signature right now")?;
+            let who = id_token(s(&t, "id_token"), &keys, s(&a, "client_id"), s(&a, "nonce"), now())?;
+            a["who"] = json!(who["email"].as_str().or(who["sub"].as_str()).unwrap_or("ChatGPT"));
+        }
         self.add(a).await
     }
 
@@ -324,6 +362,7 @@ impl Accounts {
     async fn add(&self, mut a: Value) -> anyhow::Result<Value> {
         match s(&a, "kind") {
             "mcp" => { let (url, tok) = (s(&a, "url").to_string(), s(&a, "access").to_string()); a["tools"] = json!(Session::open(&self.http, &url, &tok).await?.tools().await?); }
+            "chatgpt" => {}
             "imap" => { mail::call(&imap_account(&a)?, "check", &json!({})).await.map_err(|e| anyhow!(format!("{e:#}").replace(s(&a, "password"), "[hidden]")))?; }
             k => a["who"] = json!(email_api::whoami(&self.http, k, s(&a, "access")).await?),
         }
@@ -385,6 +424,22 @@ impl Accounts {
             _ => bail!("unknown method {method}"),
         })
     }
+}
+
+/// Verify OpenAI's ID token (RS256) and return its claims.
+fn id_token(token: &str, jwks: &Value, aud: &str, nonce: &str, t: f64) -> anyhow::Result<Value> {
+    let parts: Vec<&str> = token.split('.').collect();
+    let [h, c, sig] = parts[..] else { bail!("bad ID token") };
+    let dec = |x: &str| URL_SAFE_NO_PAD.decode(x).map_err(|_| anyhow!("bad ID token"));
+    let head: Value = serde_json::from_slice(&dec(h)?)?;
+    if head["alg"] != "RS256" { bail!("unexpected ID token signature type"); }
+    let key = jwks["keys"].as_array().into_iter().flatten().find(|k| k["kid"] == head["kid"] && k["kty"] == "RSA").context("unknown signing key")?;
+    ring::signature::RsaPublicKeyComponents { n: dec(s(key, "n"))?, e: dec(s(key, "e"))? }
+        .verify(&ring::signature::RSA_PKCS1_2048_8192_SHA256, format!("{h}.{c}").as_bytes(), &dec(sig)?).map_err(|_| anyhow!("the ID token's signature is wrong"))?;
+    let v: Value = serde_json::from_slice(&dec(c)?)?;
+    let aud_ok = v["aud"] == aud || v["aud"].as_array().map(|a| a.iter().any(|x| x == aud)).unwrap_or(false);
+    if v["iss"] != "https://auth.openai.com" || !aud_ok || v["nonce"] != nonce || v["exp"].as_f64().unwrap_or(0.0) < t - 60.0 { bail!("the ID token is not for this sign-in"); }
+    Ok(v)
 }
 
 /// The agent's next step differs per kind of failure, so name it first.
@@ -509,6 +564,27 @@ mod tests {
         let r = accounts().connect(&json!({"preset": "gmail", "client_id": "abc", "client_secret": "x", "origin": "http://127.0.0.1:47800"})).await.unwrap();
         let u = r["auth_url"].as_str().unwrap();
         assert!(u.starts_with("https://accounts.google.com/") && u.contains("access_type=offline") && !u.contains("client_secret"));
+    }
+
+    #[tokio::test] async fn chatgpt_sign_in_follows_openais_open_source_flow() {
+        let a = accounts();
+        let r = a.connect(&json!({"preset": "chatgpt", "origin": "http://127.0.0.1:47900"})).await.unwrap();
+        let q: HashMap<String, String> = reqwest::Url::parse(s(&r, "auth_url")).unwrap().query_pairs().into_owned().collect();
+        assert_eq!((q["client_id"].as_str(), q["redirect_uri"].as_str(), q["resource"].as_str()), ("dynamic_agent_client", "http://127.0.0.1:47900/oauth/callback", "https://api.openai.com/v1"));
+        assert!(q["scope"].contains("chatgpt.tokens.use.direct") && q["ext_agent_host_id"].starts_with("urn:uuid:") && q["nonce"].len() > 30);
+        assert_eq!(a.host_id().unwrap(), q["ext_agent_host_id"]);
+        // a callback without an issued client ID is not a registration
+        assert!(a.finish(&format!("/oauth/callback?code=c&state={}", q["state"])).await.unwrap_err().to_string().contains("did not register"));
+        assert!(a.chatgpt_token().await.is_err());
+    }
+
+    #[test] fn forged_id_tokens_are_refused() {
+        let enc = |v: Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let claims = enc(json!({"iss": "https://auth.openai.com", "aud": "me", "nonce": "n", "exp": 9e9, "sub": "x"}));
+        let keys = json!({"keys": [{"kid": "1", "kty": "RSA", "n": URL_SAFE_NO_PAD.encode([0xc5u8; 256]), "e": "AQAB"}]});
+        for (alg, sig) in [("RS256", "AAAA"), ("none", ""), ("HS256", "AAAA")] {
+            assert!(id_token(&format!("{}.{claims}.{sig}", enc(json!({"alg": alg, "kid": "1"}))), &keys, "me", "n", 0.0).is_err(), "{alg}");
+        }
     }
 
     #[test] fn presets_are_valid() {

@@ -37,6 +37,18 @@ kind = "openai"
 base_url = "https://api.openai.com/v1"
 key_env = "OPENAI_API_KEY"
 
+# Meta's model API (Muse models), OpenAI-compatible.
+[providers.meta]
+kind = "openai"
+base_url = "https://api.meta.ai/v1"
+key_env = "MODEL_API_KEY"
+
+# The human's own ChatGPT plan, after they sign in under Settings.
+[providers.chatgpt]
+kind = "chatgpt"
+base_url = "https://api.openai.com/v1"
+key_env = ""
+
 [providers.local]
 kind = "openai"
 base_url = "http://127.0.0.1:11434/v1"

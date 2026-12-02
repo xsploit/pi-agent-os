@@ -51,13 +51,18 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 | Live agent screen | works in the VM through the web UI; takeover not tested |
 | Call / dictation | built on browser speech APIs; not tested with a microphone; browsers require HTTPS or localhost |
 | Connectors | framework + Slack, GitHub, Notion, Todoist; request building tested, no real account connected |
-| Gmail, Outlook, Messenger and other OAuth connectors | missing: need an OAuth app and sign-in flow |
+| Gmail and Outlook | built: sign-in with the human's own app registration, or app-password IMAP/SMTP (Gmail, iCloud); tests use fake servers, no real account connected |
+| Remote MCP services with click-to-sign-in | built: discovery, self-registration, PKCE, refresh, pinned tools; tested against a fake service, no real service connected |
+| Texting | built as draft cards the human sends from their phone; no reading of texts, no sending by the agent |
+| Messenger and other sites without an API | missing; browser only |
+| Model providers: Vercel, Anthropic, OpenAI, Meta, ChatGPT plan, local, own endpoints; per-role choice | built; ChatGPT sign-in follows OpenAI's open-source flow but was never run against a real account |
+| Coding engines: Codex, Claude Code (Agent SDK engine), Muse Code | commands built; no engine run on a Pi yet. Each needs its own sign-in as user `agent` |
 | Agent's own mailbox | missing: needs a mail domain/provider |
 | External side chats (agent talks to other people) with discretion rules | missing |
 | Wallet / checkout, one-time login codes, login agent | missing; payments stay blocked |
 | People and group memory pages, goal briefings, dated daily logs | missing (journal only) |
 | Documents, PDFs, decks, spreadsheets builders | missing as dedicated tools (shell + library only) |
 | Generated avatar | emoji or image only |
-| Background sub-agents with a handoff turn | built (broker and brain; unit and e2e tests on a fake model, never run against a real model); no dedicated UI yet |
+| Background sub-agents with a handoff turn | built (broker and brain; unit and e2e tests on a fake model, never run against a real model); marked in the Activity panel |
 | Pre-approval tokens, deferred tool loading | missing |
 | Chrome extension / phone app | missing (web UI works at phone width) |

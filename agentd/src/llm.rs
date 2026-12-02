@@ -12,10 +12,12 @@ use std::time::Duration;
 pub struct Target { pub provider: String, pub kind: String, pub base: String, pub key: String, pub model: String }
 
 /// Resolve a team role to an endpoint; walks `fallback` when the provider has no key.
-pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str) -> anyhow::Result<Target> {
+/// `chosen` is what the human picked for a role in Settings: (provider, model).
+pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str, chosen: &dyn Fn(&str) -> Option<(String, String)>) -> anyhow::Result<Target> {
     let mut role = role.to_string();
     for _ in 0..4 {
-        let r = cfg.get(&format!("roles.{role}")).with_context(|| format!("no role {role}"))?.clone();
+        let mut r = cfg.get(&format!("roles.{role}")).with_context(|| format!("no role {role}"))?.clone();
+        if let Some((p, m)) = chosen(&role) { r["provider"] = json!(p); r["model"] = json!(m); }
         let provider = r["provider"].as_str().unwrap_or("vercel").to_string();
         let p = cfg.get(&format!("providers.{provider}")).with_context(|| format!("no provider {provider}"))?.clone();
         let key_env = p["key_env"].as_str().unwrap_or("");
@@ -33,6 +35,7 @@ pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str) -> anyh
 
 pub async fn chat(http: &reqwest::Client, t: &Target, messages: &[Value], tools: &[Value], effort: Option<&str>) -> anyhow::Result<Value> {
     match t.kind.as_str() {
+        "chatgpt" => responses(http, t, messages, tools, effort).await,
         "anthropic" => anthropic(http, t, messages, tools, effort).await,
         _ => openai(http, t, messages, tools, effort).await,
     }
@@ -133,6 +136,89 @@ async fn anthropic(http: &reqwest::Client, t: &Target, messages: &[Value], tools
     Ok(json!({"message": msg, "usage": v["usage"], "model": model}))
 }
 
+/// Chat messages -> (instructions, Responses API input items).
+fn to_responses(messages: &[Value]) -> (String, Vec<Value>) {
+    let (mut sys, mut out) = (vec![], vec![]);
+    for m in messages {
+        match m["role"].as_str().unwrap_or("") {
+            "system" => sys.push(m["content"].as_str().unwrap_or("").to_string()),
+            "assistant" => {
+                if let Some(t) = m["content"].as_str().filter(|t| !t.is_empty()) {
+                    out.push(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": t}]}));
+                }
+                for c in m["tool_calls"].as_array().into_iter().flatten() {
+                    out.push(json!({"type": "function_call", "call_id": c["id"], "name": c["function"]["name"], "arguments": c["function"]["arguments"]}));
+                }
+            }
+            "tool" => out.push(json!({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})),
+            _ => {
+                let parts: Vec<Value> = match &m["content"] {
+                    Value::Array(p) => p.iter().map(|p| if p["type"] == "image_url" { json!({"type": "input_image", "image_url": p["image_url"]["url"]}) }
+                        else { json!({"type": "input_text", "text": p["text"]}) }).collect(),
+                    c => vec![json!({"type": "input_text", "text": c.as_str().unwrap_or("")})],
+                };
+                out.push(json!({"type": "message", "role": "user", "content": parts}));
+            }
+        }
+    }
+    (sys.join("\n\n"), out)
+}
+
+/// Collect a finished Responses event stream into one chat message.
+fn from_responses(sse: &str) -> anyhow::Result<Value> {
+    let (mut text, mut calls, mut usage) = (vec![], vec![], None);
+    for d in sse.lines().filter_map(|l| l.strip_prefix("data:")) {
+        let Ok(e) = serde_json::from_str::<Value>(d.trim()) else { continue };
+        match e["type"].as_str().unwrap_or("") {
+            "response.output_item.done" if e["item"]["type"] == "message" =>
+                text.extend(e["item"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str().or(c["refusal"].as_str()).map(String::from))),
+            "response.output_item.done" if e["item"]["type"] == "function_call" =>
+                calls.push(json!({"id": e["item"]["call_id"], "type": "function", "function": {"name": e["item"]["name"], "arguments": e["item"]["arguments"]}})),
+            "response.completed" => usage = Some(e["response"]["usage"].clone()),
+            "response.failed" | "response.incomplete" | "error" =>
+                bail!("ChatGPT: {}", explain(e["response"]["error"]["code"].as_str().or(e["code"].as_str()).unwrap_or("the answer was cut off"))),
+            _ => {}
+        }
+    }
+    let usage = usage.context("ChatGPT: the answer stopped before it was complete")?;
+    let mut msg = json!({"role": "assistant", "content": text.join("\n")});
+    if !calls.is_empty() { msg["tool_calls"] = json!(calls); }
+    Ok(json!({"message": msg, "usage": usage}))
+}
+
+fn explain(code: &str) -> &str {
+    match code {
+        "subscription_sharing_usage_limit_exceeded" => "the plan's usage limit for this app is reached; see chatgpt.com/settings/usage",
+        "subscription_sharing_user_not_eligible" => "plan use is not available for this ChatGPT account",
+        "subscription_sharing_invalid_user" => "the human must sign in with ChatGPT again",
+        c => c,
+    }
+}
+
+/// Responses API with the human's ChatGPT plan (it requires store=false and streaming).
+async fn responses(http: &reqwest::Client, t: &Target, messages: &[Value], tools: &[Value], effort: Option<&str>) -> anyhow::Result<Value> {
+    let (sys, input) = to_responses(messages);
+    let mut body = json!({"model": t.model, "input": input, "store": false, "stream": true});
+    if !sys.is_empty() { body["instructions"] = json!(sys); }
+    if !tools.is_empty() {
+        body["tools"] = json!(tools.iter().map(|x| json!({"type": "function", "name": x["function"]["name"], "description": x["function"]["description"],
+            "parameters": x["function"]["parameters"], "strict": false})).collect::<Vec<_>>());
+    }
+    if let Some(e) = effort { body["reasoning"] = json!({"effort": e}); }
+    let r = http.post(format!("{}/responses", t.base)).bearer_auth(&t.key).json(&body).timeout(Duration::from_secs(900)).send().await
+        .map_err(|e| e.without_url()).context("ChatGPT request failed")?;
+    let st = r.status();
+    let text = r.text().await.context("ChatGPT: the connection broke during the answer")?;
+    if !st.is_success() {
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let why = v["error"]["code"].as_str().map(explain).or(v["error"]["message"].as_str()).or(v["detail"].as_str()).unwrap_or("no reason given");
+        bail!("ChatGPT {}: {}", st.as_u16(), why.chars().take(400).collect::<String>());
+    }
+    let mut out = from_responses(&text)?;
+    out["model"] = json!(t.model);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,10 +239,32 @@ mod tests {
         let cfg = Config::from_str("").unwrap();
         let mut keys = HashMap::new();
         keys.insert("AI_GATEWAY_API_KEY".to_string(), "k".to_string());
-        let t = resolve(&cfg, &keys, "watcher").unwrap(); // local needs no key
+        let t = resolve(&cfg, &keys, "watcher", &|_| None).unwrap(); // local needs no key
         assert_eq!(t.provider, "local");
-        let t = resolve(&cfg, &keys, "hardest").unwrap();
+        let t = resolve(&cfg, &keys, "hardest", &|_| None).unwrap();
         assert_eq!(t.model, "anthropic/claude-fable-5.2");
-        assert!(resolve(&cfg, &HashMap::new(), "operator").is_err());
+        assert!(resolve(&cfg, &HashMap::new(), "operator", &|_| None).is_err());
+        let t = resolve(&cfg, &HashMap::new(), "operator", &|_| Some(("local".into(), "qwen3:4b".into()))).unwrap();
+        assert_eq!((t.provider.as_str(), t.model.as_str()), ("local", "qwen3:4b"));
+    }
+    #[test] fn responses_translation() {
+        let m = vec![json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}]}),
+            json!({"role": "assistant", "content": "ok", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "ls", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "out"})];
+        let (s, i) = to_responses(&m);
+        assert_eq!(s, "sys");
+        assert_eq!(i.iter().map(|x| x["type"].as_str().unwrap()).collect::<Vec<_>>(), ["message", "message", "function_call", "function_call_output"]);
+        assert_eq!(i[0]["content"][1]["type"], "input_image");
+    }
+    #[test] fn responses_stream_must_complete() {
+        let ev = |v: Value| format!("event: x\ndata: {v}\n\n");
+        let body = ev(json!({"type": "response.output_item.done", "item": {"type": "message", "content": [{"type": "output_text", "text": "hi"}]}}))
+            + &ev(json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c2", "name": "ls", "arguments": "{}"}}));
+        assert!(from_responses(&body).is_err());
+        let r = from_responses(&(body + &ev(json!({"type": "response.completed", "response": {"usage": {"input_tokens": 3}}})))).unwrap();
+        assert_eq!((r["message"]["content"].as_str(), r["message"]["tool_calls"][0]["id"].as_str()), (Some("hi"), Some("c2")));
+        let e = from_responses(&ev(json!({"type": "response.failed", "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded"}}}))).unwrap_err();
+        assert!(e.to_string().contains("usage limit"));
     }
 }
