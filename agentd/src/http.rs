@@ -42,7 +42,9 @@ fn token_eq(a: &str, b: &str) -> bool {
 /// website starts. Those name their own origin; only our own page may use the identity.
 fn same_site(h: &HeaderMap) -> bool {
     let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let origin_ok = match get("origin") { "" => true, o => o.split_once("://").map(|(_, host)| host == get("host")).unwrap_or(false) };
+    // tailscale serve replaces Host for a socket and puts the real one here (always its own value)
+    let own = match get("x-forwarded-host") { "" => get("host"), f => f };
+    let origin_ok = match get("origin") { "" => true, o => o.split_once("://").map(|(_, host)| host == own).unwrap_or(false) };
     origin_ok && ["", "same-origin", "none"].contains(&get("sec-fetch-site"))
 }
 
@@ -220,7 +222,8 @@ mod tests {
         let h = |kv: &[(&'static str, &'static str)]| { let mut m = HeaderMap::new(); for (k, v) in kv { m.insert(*k, v.parse().unwrap()); } m };
         assert!(same_site(&h(&[("host", "pi.ts.net")])));
         assert!(same_site(&h(&[("host", "pi.ts.net"), ("origin", "https://pi.ts.net"), ("sec-fetch-site", "same-origin")])));
-        for bad in [&[("host", "pi.ts.net"), ("origin", "https://evil.example")][..], &[("host", "pi.ts.net"), ("origin", "null")], &[("host", "pi.ts.net"), ("sec-fetch-site", "cross-site")],
+        assert!(same_site(&h(&[("host", "localhost"), ("x-forwarded-host", "pi.ts.net"), ("origin", "https://pi.ts.net")])));
+        for bad in [&[("host", "pi.ts.net"), ("origin", "https://evil.example")][..], &[("host", "localhost"), ("x-forwarded-host", "pi.ts.net"), ("origin", "https://localhost")], &[("host", "pi.ts.net"), ("origin", "null")], &[("host", "pi.ts.net"), ("sec-fetch-site", "cross-site")],
                     &[("host", "pi.ts.net"), ("origin", "https://pi.ts.net.evil.example")]] { assert!(!same_site(&h(bad)), "{bad:?}"); }
     }
 
