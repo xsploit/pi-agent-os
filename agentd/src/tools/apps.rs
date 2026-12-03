@@ -4,7 +4,7 @@
 use super::{sys, Ctx, ToolOut};
 use anyhow::{bail, Context};
 use serde_json::{json, Value};
-use std::{io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::Stdio, time::Duration};
+use std::{io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}, path::PathBuf, process::Stdio, time::Duration};
 use tokio::process::Command;
 
 const T: Duration = Duration::from_secs(60);
@@ -38,6 +38,8 @@ fn write(path: &std::path::Path, text: &str, mode: u32) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
     f.write_all(text.as_bytes())?;
+    // the broker runs with umask 077, which would hide the start script from the app
+    f.set_permissions(std::fs::Permissions::from_mode(mode))?;
     f.sync_all()?;
     Ok(std::fs::rename(&tmp, path)?)
 }
@@ -82,6 +84,7 @@ pub async fn app(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
             if cmd.is_empty() || cmd.len() > 2000 || cmd.contains('\n') { bail!("command must be one line"); }
             let env = env_file(&a["env"])?;
             std::fs::create_dir_all(conf())?;
+            std::fs::set_permissions(conf(), std::fs::Permissions::from_mode(0o711))?;
             let _ = sys::run({ let mut c = Command::new("systemctl"); c.args(["stop", &u]); c }, T).await;
             sh("install", &["-d", "-o", "root", "-g", "root", "-m0755", "/var/lib/piagent-apps", &base]).await?;
             sh("rm", &["-rf", "--one-file-system", "--", &format!("{base}/code")]).await?;
@@ -136,6 +139,13 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn file_modes_do_not_depend_on_the_umask() {
+        let p = std::env::temp_dir().join(crate::store::new_id("mode"));
+        for mode in [0o644, 0o600] {
+            write(&p, "x", mode).unwrap();
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, mode);
+        }
+    }
     #[test] fn names_and_environment_are_strict() {
         assert!(name_ok("discord-bot") && !name_ok("../x") && !name_ok("A") && !name_ok("") && !name_ok("-x") && !name_ok("a b"));
         assert_eq!(env_file(&json!({"TOKEN": "a\"b\\c $X"})).unwrap(), "TOKEN=\"a\\\"b\\\\c $X\"\n");
