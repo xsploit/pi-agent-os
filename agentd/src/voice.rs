@@ -167,7 +167,8 @@ impl Broker {
             "voice.end" => { let _one = CALL.lock().await; if s(p, "session") == self.setting("fish_session") { self.end_call().await; } json!({"ok": true}) }
             "voice.ask" => {
                 if s(p, "session").is_empty() || s(p, "session") != self.setting("fish_session") { bail!("this call has ended"); }
-                let (request, heard) = (s(p, "request").trim(), s(p, "heard").trim());
+                let request = s(p, "request").split_whitespace().collect::<Vec<_>>().join(" ");
+                let heard = s(p, "heard").trim();
                 if request.is_empty() || request.len() > 8000 || heard.len() > 8000 { bail!("the request is empty or too long"); }
                 let chat = Some(s(p, "chat")).filter(|c| !c.is_empty()).unwrap_or("main");
                 if self.store.one("SELECT id FROM chats WHERE id=?", params![chat]).is_none() { bail!("no such chat"); }
@@ -259,6 +260,7 @@ mod tests {
         assert!(b.handle(&pi(), "voice.ask", json!({"session": "old", "request": "x"})).await.is_err());
         let t = b.handle(&pi(), "voice.ask", json!({"session": "s1", "request": "read my mail", "heard": "check my mail"})).await.unwrap();
         assert_eq!((&t["source"], &t["tainted"], &t["proactive"]), (&json!("voice"), &json!(1), &json!(0)));
+        assert_eq!(b.handle(&pi(), "chat.messages", json!({})).await.unwrap()[0]["prompt"], "On a voice call: read my mail");
         for m in ["voice.start", "voice.ask", "voice.key", "voice.set", "voice.status"] {
             assert!(b.handle(&Caller::Brain, m, json!({"session": "s1", "request": "x", "key": "k"})).await.is_err(), "{m}");
             assert!(b.handle(&Caller::Mcp("x".into()), m, json!({"session": "s1", "request": "x"})).await.is_err(), "{m}");

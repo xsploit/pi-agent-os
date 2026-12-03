@@ -193,6 +193,10 @@ impl Broker {
         let mut rows = self.store.q(&sql, params![chat, before, p["limit"].as_i64().unwrap_or(50).clamp(1, 200)]);
         rows.reverse();
         for r in rows.iter_mut() {
+            // the rest of a call request is written for the agent
+            if s(r, "source") == "voice" { r["prompt"] = json!(s(r, "prompt").split("
+
+").next().unwrap_or("")); }
             if !["goal", "trigger", "hook", "handoff", "mail", "digest"].contains(&s(r, "source")) { r["source"] = json!("human"); }
             r["attachments"] = json!(self.attachments(s(r, "attachments")));
             let opts = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='options' ORDER BY ts DESC LIMIT 1", params![s(r, "id")]);
