@@ -7,7 +7,7 @@ KEY="${KEY:-~/piagent-build/update-key.pem}"; HOST="${HOST:-piagent}"; BIN="${1:
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; mkdir "$T/files"
 date +%s > "$T/VERSION"
 cp "$BIN" "$T/files/agentd"
-for f in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh; do tr -d '\r' < "os/stage-agent/files/$f" > "$T/files/$f"; done
+for f in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh wifi-check.sh; do tr -d '\r' < "os/stage-agent/files/$f" > "$T/files/$f"; done
 tar -C "$T" -cf "$T/u.tar" VERSION files
 openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$T/u.tar" -out "$T/u.tar.sig"
 n="update-$(cat "$T/VERSION")"

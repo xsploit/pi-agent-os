@@ -1,0 +1,6 @@
+[Unit]
+Description=Reconnect Wi-Fi when nothing gets through
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/piagent/wifi-check.sh

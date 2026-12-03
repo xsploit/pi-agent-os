@@ -5,7 +5,7 @@ files="${STAGE_DIR}/files"
 install -Dm0755 "${files}/agentd" "${ROOTFS_DIR}/usr/bin/agentd"
 ln -sfn agentd "${ROOTFS_DIR}/usr/bin/agent"
 
-for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh; do
+for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh wifi-check.sh; do
 	install -Dm0755 "${files}/${script}" "${ROOTFS_DIR}/usr/lib/piagent/${script}"
 done
 for unit in piagent-broker piagent-brain piagent-browser piagent-desktop piagent-firstboot piagent-ollama; do
@@ -16,6 +16,16 @@ install -Dm0644 "${files}/org.piagent.Agent1.conf" \
 install -Dm0644 "${files}/update.pub" "${ROOTFS_DIR}/usr/lib/piagent/update.pub"
 install -Dm0644 "${files}/piagent-update.service" "${ROOTFS_DIR}/etc/systemd/system/piagent-update.service"
 install -Dm0644 "${files}/piagent-update.timer" "${ROOTFS_DIR}/etc/systemd/system/piagent-update.timer"
+install -Dm0644 "${files}/piagent-wifi.service" "${ROOTFS_DIR}/etc/systemd/system/piagent-wifi.service"
+install -Dm0644 "${files}/piagent-wifi.timer" "${ROOTFS_DIR}/etc/systemd/system/piagent-wifi.timer"
+install -d "${ROOTFS_DIR}/etc/NetworkManager/conf.d" "${ROOTFS_DIR}/etc/systemd/journald.conf.d"
+printf "[connection]
+wifi.powersave=2
+" > "${ROOTFS_DIR}/etc/NetworkManager/conf.d/piagent.conf"
+printf "[Journal]
+Storage=persistent
+SystemMaxUse=100M
+" > "${ROOTFS_DIR}/etc/systemd/journald.conf.d/piagent.conf"
 install -Dm0644 "${files}/browser.nft" "${ROOTFS_DIR}/usr/lib/piagent/browser.nft"
 install -Dm0644 "${files}/piagent.sysusers" "${ROOTFS_DIR}/usr/lib/sysusers.d/piagent.conf"
 install -Dm0644 "${files}/piagent.tmpfiles" "${ROOTFS_DIR}/usr/lib/tmpfiles.d/piagent.conf"
@@ -64,5 +74,5 @@ printf '[Unit]\nRequires=user@%s.service\nAfter=user@%s.service\n' "${uid}" "${u
 	> /etc/systemd/system/piagent-desktop.service.d/user-session.conf
 
 systemctl enable piagent-broker.service piagent-brain.service \
-	piagent-desktop.service piagent-browser.service piagent-firstboot.service piagent-update.timer
+	piagent-desktop.service piagent-browser.service piagent-firstboot.service piagent-update.timer piagent-wifi.timer
 EOF
