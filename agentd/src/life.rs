@@ -432,7 +432,8 @@ impl Broker {
             m if m.starts_with("account.") => {
                 need_human()?;
                 let r = self.accounts.handle(m, p).await?;
-                if m != "account.presets" { self.emit(json!({"event": "accounts"})); } // reading the list changes nothing
+                // reading the list, or a sign-in still waiting for its code, changes nothing
+                if m != "account.presets" && !(m == "account.device_poll" && r["pending"] == true) { self.emit(json!({"event": "accounts"})); }
                 if let Some(req) = r["request"].as_str() { self.card_done(req, "connected the account on the card"); }
                 r
             }

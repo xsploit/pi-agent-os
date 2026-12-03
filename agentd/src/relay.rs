@@ -20,7 +20,7 @@ async fn upstream(b: &Broker, family: &str, path: &str) -> Option<Up> {
             key("ANTHROPIC_API_KEY").map(|key| Up { url: format!("https://api.anthropic.com/v1/{path}"), key, api_key_header: true }),
         ("openai", "responses") => {
             let openai = |key| Up { url: "https://api.openai.com/v1/responses".into(), key, api_key_header: false };
-            if b.accounts.has_chatgpt() { return b.accounts.chatgpt_token().await.ok().map(openai); }
+            if b.accounts.has_app_chatgpt() { return b.accounts.chatgpt_token().await.ok().map(openai); }
             key("OPENAI_API_KEY").map(openai)
         }
         _ => None,

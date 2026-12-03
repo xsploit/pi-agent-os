@@ -41,7 +41,7 @@ impl Broker {
         cfg.v["providers"] = Value::Object(self.providers());
         let keys = self.keys.read().unwrap().clone();
         let mut t = crate::llm::resolve(&cfg, &keys, role, &|r| self.role_choice(r))?;
-        if t.kind == "chatgpt" { t.key = self.accounts.chatgpt_token().await?; }
+        if t.kind == "chatgpt" { self.plan_credentials(&mut t).await?; }
         Ok(t)
     }
 
@@ -49,7 +49,16 @@ impl Broker {
     pub async fn plan_target(&self, model: &str) -> anyhow::Result<crate::llm::Target> {
         let all = self.providers();
         let base = s(all.get("chatgpt").context("no chatgpt provider")?, "base_url").trim_end_matches('/').to_string();
-        Ok(crate::llm::Target { provider: "chatgpt".into(), kind: "chatgpt".into(), base, key: self.accounts.chatgpt_token().await?, model: model.into() })
+        let mut t = crate::llm::Target { provider: "chatgpt".into(), kind: "chatgpt".into(), base, key: String::new(), model: model.into(), account: String::new() };
+        self.plan_credentials(&mut t).await?;
+        Ok(t)
+    }
+
+    /// The ChatGPT plan's token, and for a sign-in by code ChatGPT's Codex endpoint and account.
+    async fn plan_credentials(&self, t: &mut crate::llm::Target) -> anyhow::Result<()> {
+        t.key = self.accounts.chatgpt_token().await?;
+        if let Some(account) = self.accounts.codex_backend() { t.kind = "codex".into(); t.base = crate::accounts::CODEX_BASE.into(); t.account = account; }
+        Ok(())
     }
 
     pub fn provider_ready(&self, id: &str) -> bool { self.providers().get(id).map(|v| self.ready(v)).unwrap_or(false) }
@@ -85,6 +94,10 @@ impl Broker {
     }
 
     async fn models(&self, id: &str, v: &Value) -> anyhow::Result<Value> {
+        // the Codex endpoint lists no models; these are the plan's (Codex's own list)
+        if v["kind"] == "chatgpt" && self.accounts.codex_backend().is_some() {
+            return Ok(json!(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"]));
+        }
         let key = if v["kind"] == "chatgpt" { self.accounts.chatgpt_token().await? } else { self.keys.read().unwrap().get(s(v, "key_env")).cloned().unwrap_or_default() };
         let mut rq = if v["kind"] == "anthropic" {
             self.ctx.http_no_redirect.get(format!("{}/v1/models", s(v, "base_url"))).header("x-api-key", &key).header("anthropic-version", "2023-06-01")

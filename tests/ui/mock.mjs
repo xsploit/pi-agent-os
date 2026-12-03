@@ -123,6 +123,8 @@ function rpc(method, p) {
     case 'prefs.set': return {ok:true};
     case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];
     case 'account.presets': return [{id:'gmail', kind:'gmail', title:'Gmail', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
+    case 'account.device_start': return {id:'d1', code:'ABCD-1234', url:'https://auth.example.invalid/codex/device', interval:1};
+    case 'account.device_poll': return {pending:true};
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
     case 'account.finish': case 'account.add_mail': case 'account.permission': case 'account.review': case 'account.remove': case 'role.set': case 'provider.key': return {ok:true};
     case 'provider.list': return [{id:'demo-ai', kind:'openai', base_url:'https://example.invalid/v1', needs_key:true, ready:false, own:false}];

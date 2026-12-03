@@ -1059,6 +1059,7 @@ function connectEntry(item) {
       const presets = await rpc('account.presets');
       const preset = presets.find(entry => entry.id === target);
       if (!preset) throw new Error('This service is no longer offered.');
+      if (preset.kind === 'chatgpt') return deviceSignIn(item.id);
       if (preset.kind === 'imap' || ['gmail', 'outlook'].includes(preset.kind)) return connectDialog(preset, item.id);
       await signIn({preset:preset.id, request:item.id});
     }, 'primary'), button('Not now', () => change('item.delete', {id:item.id}), 'danger')));
@@ -1098,6 +1099,32 @@ function waitForConnect(request) {
     if (item && item.status !== 'new') { clearInterval(look); $('dialog').close(); await refreshPage(); }
   }, 2000);
 }
+/** The ChatGPT plan: a short code typed at OpenAI. Works from a phone; nothing to copy back. */
+async function deviceSignIn(request) {
+  const start = await rpc('account.device_start', request ? {request} : {});
+  const open = el('a', 'button primary', 'Open ' + new URL(start.url).hostname);
+  open.href = start.url;
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  const settings = el('a', '', 'ChatGPT Settings > Security');
+  settings.href = 'https://chatgpt.com/#settings/Security';
+  settings.target = '_blank';
+  settings.rel = 'noopener noreferrer';
+  const first = el('p', 'small muted');
+  first.append('First time only: in ', settings, ', turn on device code sign-in for Codex.');
+  const code = el('h2', 'device-code', start.code);
+  const status = el('p', 'small muted', 'Waiting for you to enter the code…');
+  dialog('Sign in with ChatGPT', el('p', 'copy', 'Open the page, sign in with your ChatGPT account and enter this code:'), code, open, first, status);
+  const until = Date.now() + 15 * 60 * 1000;
+  while ($('dialog').open && Date.now() < until) {
+    await new Promise(done => setTimeout(done, Math.max(5, start.interval || 5) * 1000));
+    if (!$('dialog').open) return;
+    const result = await rpc('account.device_poll', {id:start.id}).catch(error => ({error}));
+    if (result.error) { status.textContent = 'Not connected: ' + (result.error.message || result.error); return; }
+    if (result.connected) { $('dialog').close(); return refreshPage(); }
+  }
+  if ($('dialog').open) status.textContent = 'The code expired. Close this and start again.';
+}
 function connectDialog(preset, request) {
   const inputs = {};
   const add = (key, label, type = 'text') => {
@@ -1107,6 +1134,7 @@ function connectDialog(preset, request) {
   };
   const values = () => Object.fromEntries(Object.entries(inputs).map(([key, entry]) => [key, entry.input.value]));
   const help = el('p', 'muted copy', preset.help || 'You sign in on the service\'s own page. Every action asks you first until you change its permission.');
+  if (preset.kind === 'chatgpt') return dialog(preset.title, help, button('Continue', () => deviceSignIn(request), 'primary'));
   if (preset.kind === 'imap') {
     return dialog(preset.title, help, add('email', 'Email address', 'email'), add('password', 'App password', 'password'),
       disclosure('Other mail provider', add('imap_host', 'IMAP server'), add('smtp_host', 'SMTP server')), button('Connect', async () => {
@@ -1201,7 +1229,9 @@ function drawVoice(target) {
       settings.href = 'https://chatgpt.com/#settings/Security';
       settings.target = '_blank';
       settings.rel = 'noopener noreferrer';
-      dialog('Sign in to Codex', el('p', 'copy', 'First time only: in ', settings, ' turn on device code sign-in for Codex (free, one switch). Then open this page, sign in with ChatGPT and type the code. The code works for 15 minutes.'), link, el('h3', '', login.code));
+      const hint = el('p', 'copy');
+      hint.append('First time only: in ', settings, ', turn on device code sign-in for Codex (free, one switch). Then open this page, sign in with ChatGPT and type the code. The code works for 15 minutes.');
+      dialog('Sign in to Codex', hint, link, el('h3', '', login.code));
     });
     const chosen = voice.engine === 'codex' ? voice.codex_voice : voice.voice_id;
     target.append(card(el('p', '', voice.ready ? 'Live calls through ' + voiceNames[voice.engine] : voiceNames[voice.engine] + ' is not set up; calls use the browser’s own voice where possible'),

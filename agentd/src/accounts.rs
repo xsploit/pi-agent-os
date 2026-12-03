@@ -26,6 +26,21 @@ const CALLBACK: &str = "/oauth/callback";
 const PENDING_S: f64 = 900.0;
 
 struct Pending { created: f64, verifier: String, redirect: String, issuer: String, account: Value, request: String }
+/// A ChatGPT sign-in by code: the human types the code on OpenAI's page, we ask until it is done.
+struct Device { created: f64, auth_id: String, code: String, request: String }
+
+/// The ChatGPT plan by device code, the way Codex and other open-source agents sign in: the
+/// human enters a short code at OpenAI, then calls go to ChatGPT's Codex endpoint with their plan.
+const CODEX_CLIENT: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
+fn openai_auth() -> String {
+    if cfg!(test) { if let Ok(u) = std::env::var("PIAGENT_TEST_OPENAI_AUTH") { return u; } }
+    "https://auth.openai.com".into()
+}
+/// The claims of a token we just received over TLS from the issuer (not a check of its signature).
+fn jwt_claims(token: &str) -> Value {
+    token.split('.').nth(1).and_then(|p| URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+}
 
 pub struct Accounts {
     http: reqwest::Client,
@@ -34,6 +49,7 @@ pub struct Accounts {
     /// held while saving, so `all` is only locked for an instant
     saving: Mutex<()>,
     pending: Mutex<HashMap<String, Pending>>,
+    devices: Mutex<HashMap<String, Device>>,
     /// one refresh at a time: many services invalidate a refresh token once used
     refreshing: tokio::sync::Mutex<()>,
 }
@@ -117,7 +133,7 @@ impl Accounts {
     pub fn load(path: PathBuf) -> anyhow::Result<Self> {
         let all = std::fs::read_to_string(&path).ok().map(|t| serde_json::from_str(&t).context("accounts file is damaged")).transpose()?.unwrap_or_default();
         Ok(Accounts { http: reqwest::Client::builder().user_agent("pi-agent-os").redirect(reqwest::redirect::Policy::none()).no_proxy().dns_resolver(std::sync::Arc::new(PublicOnly)).build()?,
-                      path, all: Mutex::new(all), saving: Default::default(), pending: Default::default(), refreshing: Default::default() })
+                      path, all: Mutex::new(all), saving: Default::default(), pending: Default::default(), devices: Default::default(), refreshing: Default::default() })
     }
 
     /// Change the account list: written to a 0600 file first, then switched over.
@@ -212,6 +228,12 @@ impl Accounts {
         self.token(&id.context("nobody signed in with ChatGPT yet (Settings > Accounts)")?, false).await
     }
     #[cfg(test)] pub fn test_add_chatgpt(&self) { self.all.lock().unwrap().insert("c".into(), json!({"kind": "chatgpt"})); }
+    /// For a plan signed in by code: ChatGPT's Codex endpoint and the account to bill.
+    pub fn codex_backend(&self) -> Option<String> {
+        self.all.lock().unwrap().values().find(|a| a["kind"] == "chatgpt").filter(|a| a["backend"] == "codex").map(|a| s(a, "account_id").to_string())
+    }
+    /// Signed in the official app way (tokens for api.openai.com), which coding engines can use too.
+    pub fn has_app_chatgpt(&self) -> bool { self.all.lock().unwrap().values().any(|a| a["kind"] == "chatgpt" && a["backend"] != "codex") }
     pub fn has_chatgpt(&self) -> bool { self.all.lock().unwrap().values().any(|a| a["kind"] == "chatgpt") }
 
     /// Working mailboxes whose owner lets the agent list mail: (id, address).
@@ -490,6 +512,55 @@ impl Accounts {
         })
     }
 
+    async fn device_start(&self, p: &Value) -> anyhow::Result<Value> {
+        let r = self.http.post(format!("{}/api/accounts/deviceauth/usercode", openai_auth())).json(&json!({"client_id": CODEX_CLIENT})).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.without_url())?;
+        if r.status().as_u16() == 404 { bail!("OpenAI does not offer sign-in by code right now"); }
+        if !r.status().is_success() { bail!("OpenAI answered {} to the sign-in request", r.status().as_u16()); }
+        let v = small_json(r).await.unwrap_or_default();
+        let (auth_id, code) = (s(&v, "device_auth_id").to_string(), s(&v, "user_code").to_string());
+        if auth_id.is_empty() || code.is_empty() { bail!("OpenAI sent no sign-in code"); }
+        let interval = v["interval"].as_u64().or_else(|| s(&v, "interval").trim().parse().ok()).unwrap_or(5).clamp(2, 30);
+        let id = random();
+        let mut d = self.devices.lock().unwrap();
+        d.retain(|_, x| now() - x.created < PENDING_S);
+        if d.len() >= 5 { bail!("too many unfinished sign-ins; try again in a few minutes"); }
+        d.insert(id.clone(), Device { created: now(), auth_id, code: code.clone(), request: s(p, "request").chars().take(64).collect() });
+        Ok(json!({"id": id, "code": code, "url": format!("{}/codex/device", openai_auth()), "interval": interval}))
+    }
+
+    /// One look whether the human entered the code yet; connects the plan when they did.
+    async fn device_poll(&self, id: &str) -> anyhow::Result<Value> {
+        let (auth_id, code, request) = {
+            let d = self.devices.lock().unwrap();
+            let x = d.get(id).filter(|x| now() - x.created < PENDING_S).context("this sign-in expired; start again")?;
+            (x.auth_id.clone(), x.code.clone(), x.request.clone())
+        };
+        let auth = openai_auth();
+        let r = self.http.post(format!("{auth}/api/accounts/deviceauth/token")).json(&json!({"device_auth_id": auth_id, "user_code": code})).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.without_url())?;
+        let st = r.status().as_u16();
+        let v = small_json(r).await.unwrap_or_default();
+        let err = v["error"]["code"].as_str().or(v["error"].as_str()).unwrap_or("");
+        if [403, 404].contains(&st) || ["deviceauth_authorization_pending", "slow_down"].contains(&err) { return Ok(json!({"pending": true})); }
+        if !(200..300).contains(&st) || s(&v, "authorization_code").is_empty() { self.devices.lock().unwrap().remove(id); bail!("sign-in did not finish (OpenAI answered {st})"); }
+        // single use from here on
+        self.devices.lock().unwrap().remove(id);
+        let mut a = json!({"kind": "chatgpt", "backend": "codex", "title": "ChatGPT plan", "client_id": CODEX_CLIENT, "token_url": format!("{auth}/oauth/token"), "permissions": {}, "tools": []});
+        let t = self.token_request(&a, vec![("grant_type", "authorization_code".into()), ("code", s(&v, "authorization_code").into()),
+            ("code_verifier", s(&v, "code_verifier").into()), ("redirect_uri", format!("{auth}/deviceauth/callback"))]).await?;
+        store_tokens(&mut a, &t);
+        let claims = jwt_claims(s(&t, "access_token"));
+        let account = s(&claims["https://api.openai.com/auth"], "chatgpt_account_id");
+        if account.is_empty() { bail!("signed in, but OpenAI named no ChatGPT account"); }
+        a["account_id"] = json!(account);
+        let who = jwt_claims(s(&t, "id_token"));
+        a["who"] = json!(who["email"].as_str().unwrap_or("ChatGPT"));
+        // one plan sign-in at a time
+        self.change(|m| { m.retain(|_, x| x["kind"] != "chatgpt"); Ok(()) })?;
+        let mut r = self.add(a).await?;
+        if !request.is_empty() { r["request"] = json!(request); }
+        Ok(r)
+    }
+
     /// RPC for the human's settings page.
     pub async fn handle(&self, method: &str, p: &Value) -> anyhow::Result<Value> {
         let id = s(p, "id");
@@ -497,6 +568,8 @@ impl Accounts {
             "account.presets" => Self::presets(),
             "account.connect" => self.connect(p).await?,
             "account.finish" => self.finish(s(p, "url").trim()).await?,
+            "account.device_start" => self.device_start(p).await?,
+            "account.device_poll" => self.device_poll(s(p, "id")).await?,
             "account.add_mail" => {
                 let email = s(p, "email").trim();
                 let (ih, ip, sh, sp) = match mail::preset(email) { Some((a, b, c, d)) => (a.to_string(), b, c.to_string(), d),
@@ -637,6 +710,39 @@ mod tests {
         (a, f, id)
     }
 
+    #[tokio::test] async fn chatgpt_plan_by_code() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let polls = Arc::new(Mutex::new(0));
+        let p2 = polls.clone();
+        let tok = |claims: Value| format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let (access, id) = (tok(json!({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}})), tok(json!({"email": "me@x.io"})));
+        let app = Router::new()
+            .route("/api/accounts/deviceauth/usercode", post(|Json(r): Json<Value>| async move { assert_eq!(r["client_id"], CODEX_CLIENT); Json(json!({"device_auth_id": "dev1", "user_code": "ABCD-1234", "interval": "5"})) }))
+            .route("/api/accounts/deviceauth/token", post(move |Json(r): Json<Value>| { let p2 = p2.clone(); async move {
+                assert_eq!((r["device_auth_id"].as_str(), r["user_code"].as_str()), (Some("dev1"), Some("ABCD-1234")));
+                let mut n = p2.lock().unwrap(); *n += 1;
+                if *n < 2 { (axum::http::StatusCode::FORBIDDEN, Json(json!({"error": {"code": "deviceauth_authorization_pending"}}))).into_response() }
+                else { Json(json!({"authorization_code": "code1", "code_verifier": "ver1"})).into_response() } } }))
+            .route("/oauth/token", post(move |Form(f): Form<HashMap<String, String>>| async move {
+                assert_eq!((f["client_id"].as_str(), f["code"].as_str(), f["code_verifier"].as_str()), (CODEX_CLIENT, "code1", "ver1"));
+                assert!(f["redirect_uri"].ends_with("/deviceauth/callback"));
+                Json(json!({"access_token": access, "id_token": id, "refresh_token": "r1", "expires_in": 3600})) }));
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        std::env::set_var("PIAGENT_TEST_OPENAI_AUTH", &base);
+        let a = accounts();
+        let start = a.handle("account.device_start", &json!({"request": "item_9"})).await.unwrap();
+        assert_eq!((start["code"].as_str(), start["interval"].as_u64()), (Some("ABCD-1234"), Some(5)));
+        let id = s(&start, "id").to_string();
+        assert_eq!(a.handle("account.device_poll", &json!({"id": id})).await.unwrap()["pending"], true);
+        let done = a.handle("account.device_poll", &json!({"id": id})).await.unwrap();
+        assert_eq!((done["request"].as_str(), done["connected"].is_string()), (Some("item_9"), true));
+        assert_eq!(a.codex_backend().as_deref(), Some("acct-1"));
+        assert!(a.has_chatgpt() && !a.has_app_chatgpt());
+        assert!(a.handle("account.device_poll", &json!({"id": id})).await.is_err(), "a code works once");
+        assert!(a.handle("account.device_poll", &json!({"id": "guess"})).await.is_err());
+        assert!(!a.list().to_string().contains("r1"), "tokens never leave");
+    }
     #[tokio::test] async fn a_card_sign_in_from_the_phone_comes_back_by_itself() {
         let ((f, base), a) = (fake().await, accounts());
         let r = a.handle("account.connect", &json!({"url": format!("{base}/mcp"), "title": "Demo", "origin": "https://pi.tail1.ts.net", "request": "item_7"})).await.unwrap();

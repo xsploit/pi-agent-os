@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub struct Target { pub provider: String, pub kind: String, pub base: String, pub key: String, pub model: String }
+pub struct Target { pub provider: String, pub kind: String, pub base: String, pub key: String, pub model: String, pub account: String }
 
 /// Resolve a team role to an endpoint; walks `fallback` when the provider has no key.
 /// `chosen` is what the human picked for a role in Settings: (provider, model).
@@ -38,14 +38,14 @@ pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str, chosen:
         }
         return Ok(Target { provider, kind: p["kind"].as_str().unwrap_or("openai").into(),
             base: p["base_url"].as_str().unwrap_or("").trim_end_matches('/').into(), key,
-            model: r["model"].as_str().unwrap_or("").into() });
+            model: r["model"].as_str().unwrap_or("").into(), account: String::new() });
     }
     bail!("fallback loop for role {role}")
 }
 
 pub async fn chat(http: &reqwest::Client, t: &Target, messages: &[Value], tools: &[Value], effort: Option<&str>) -> anyhow::Result<Value> {
     match t.kind.as_str() {
-        "chatgpt" => responses(http, t, messages, tools, effort).await,
+        "chatgpt" | "codex" => responses(http, t, messages, tools, effort).await,
         "anthropic" => anthropic(http, t, messages, tools, effort).await,
         _ => openai(http, t, messages, tools, effort).await,
     }
@@ -215,7 +215,12 @@ async fn responses(http: &reqwest::Client, t: &Target, messages: &[Value], tools
             "parameters": x["function"]["parameters"], "strict": false})).collect::<Vec<_>>());
     }
     if let Some(e) = effort { body["reasoning"] = json!({"effort": e}); }
-    let r = http.post(format!("{}/responses", t.base)).bearer_auth(&t.key).json(&body).timeout(Duration::from_secs(900)).send().await
+    let mut rq = http.post(format!("{}/responses", t.base)).bearer_auth(&t.key);
+    if t.kind == "codex" {
+        // the plan signed in by code: ChatGPT's Codex endpoint wants the account and these headers
+        rq = rq.header("chatgpt-account-id", &t.account).header("OpenAI-Beta", "responses=experimental").header("originator", "pi_agent_os").header("accept", "text/event-stream");
+    }
+    let r = rq.json(&body).timeout(Duration::from_secs(900)).send().await
         .map_err(|e| e.without_url()).context("ChatGPT request failed")?;
     let st = r.status();
     let text = r.text().await.context("ChatGPT: the connection broke during the answer")?;
