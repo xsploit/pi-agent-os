@@ -64,7 +64,8 @@ pub async fn scheduler(b: Arc<Broker>) {
                 if busy.is_some() { continue; }
                 let prompt = format!("Scheduled run of goal {}: {}\nCheck what changed since last time. If nothing needs the human, finish quietly with 'nothing new'.",
                                      g["id"].as_str().unwrap_or(""), g["text"].as_str().unwrap_or(""));
-                b.submit(&prompt, "goal", "", true, g["allow_actions"].as_i64() == Some(1), g["id"].as_str().unwrap_or(""), "");
+                // routine checks use the research model, not the (often dearer) one the human talks to
+                b.submit(&prompt, "goal", "researcher", true, g["allow_actions"].as_i64() == Some(1), g["id"].as_str().unwrap_or(""), "");
             }
         }
         // triage the inbox every 5 minutes if anything new arrived
