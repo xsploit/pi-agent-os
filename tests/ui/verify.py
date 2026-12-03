@@ -4,12 +4,12 @@
 """
 import sys
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 errors = []
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(channel='msedge', headless=True)
+    browser = pw.chromium.launch(channel='msedge', headless=True, args=['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'])
     for width, height in [(390,844),(1440,900)]:
         page = browser.new_page(viewport={'width':width,'height':height},accept_downloads=True)
         page.on('pageerror', lambda e: errors.append(str(e)))
@@ -20,6 +20,24 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='↧ workshop-notes.txt',exact=True).wait_for()
         page.locator('#page').evaluate('(node) => node.scrollTop = 0')
         page.screenshot(path=out / f'{width}-Chat.png')
+        # voice message: trash drops it, stop edits, the arrow sends
+        record = page.get_by_role('button',name='Record a voice message')
+        record.click()
+        page.locator('#recorder time',has_text='0:02').wait_for()
+        assert page.locator('#recorder .wave i').count() > 12
+        page.screenshot(path=out / f'{width}-Recorder.png')
+        page.get_by_role('button',name='Delete the recording').click()
+        assert page.locator('#recorder').count() == 0 and page.locator('#message').input_value() == ''
+        record.click()
+        page.wait_for_timeout(1300)
+        page.get_by_role('button',name='Stop and edit the text').click()
+        expect(page.locator('#message')).to_have_value('Remind me to label the bins.')
+        page.locator('#message').fill('')
+        record.click()
+        page.wait_for_timeout(1300)
+        page.get_by_role('button',name='Send the voice message').click()
+        page.locator('#content').get_by_text('Remind me to label the bins.').first.wait_for()
+        assert page.locator('#message').input_value() == ''
         if width == 390:
             page.locator('.approval').first.evaluate('(node) => node.scrollIntoView({block:"center"})')
             page.screenshot(path=out / f'{width}-Chat-approval.png')

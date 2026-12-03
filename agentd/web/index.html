@@ -33,6 +33,10 @@ header{padding:14px clamp(14px,3vw,32px);border-bottom:1px solid var(--line)}
 #page{flex:1;min-height:0;overflow:auto;padding:24px clamp(14px,4vw,44px)}
 .content{max-width:760px;margin:auto;display:grid;gap:16px}
 .pill{border-radius:999px}
+#recorder{flex:1;grid-column:1/-1;display:flex;align-items:center;gap:12px;min-width:0} #recorder time{color:var(--muted,#9a9a9e);min-width:36px;font-variant-numeric:tabular-nums}
+#recorder .wave{flex:1;min-width:0;height:32px;display:flex;align-items:center;justify-content:flex-end;gap:3px;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 8%,#000 94%,transparent)} #recorder .wave i{flex:0 0 3px;height:4px;border-radius:2px;background:#5aa7ff}
+#recorder button{flex:0 0 auto;border-radius:999px;width:36px;height:36px;padding:0;display:grid;place-items:center;background:#4a4a4c;border:0} #recorder button svg{width:18px;height:18px} #recorder .go{background:#0a9dff}
+#recorder .stop::before{content:'';width:13px;height:13px;border-radius:3px;background:#eee}
 #composer{border-top:1px solid var(--line);padding:12px clamp(14px,4vw,44px)}
 #composer .content{gap:7px}
 .compose{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px;background:#222224;padding:5px}
@@ -300,6 +304,7 @@ const paths = {
   Feed:'M4 5h16v14H4zM8 9h8M8 14h8', Ideas:'M9 18h6m-5 3h4M8 15a6 6 0 1 1 8 0l-1 2H9z',
   Goals:'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 12l3 3 5-6',
   Library:'M7 3l4 4-4 4-4-4zM17 3l4 7h-8zM11 17a4 4 0 1 1-8 0 4 4 0 0 1 8 0M14 14h6v6h-6z', Settings:'M4 8h16M4 16h16',
+  Trash:'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6',
   Call:'M8 3l3 5-3 3a12 12 0 0 0 5 5l3-3 5 3c0 3-2 5-5 5A17 17 0 0 1 3 8c0-3 2-5 5-5z',
   'Create a space':'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8v8m-4-4h8',
   Activity:'M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01', Approvals:'M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6zM9 12l2 2 4-4',
@@ -690,9 +695,9 @@ function drawComposer() {
   $('send').replaceChildren(glyph(sending ? 'Send' : 'Mic'));
   $('send').classList.toggle('ready', sending);
   $('attach').replaceChildren(glyph('Attach'));
-  $('send').setAttribute('aria-label', sending ? 'Send' : 'Dictate');
-  $('send').disabled = state.busy || state.uploads > 0 || (!sending && !Recognition);
-  $('send').title = !sending && !Recognition ? 'Dictation is unavailable in this browser.' : '';
+  $('send').setAttribute('aria-label', sending ? 'Send' : 'Record a voice message');
+  $('send').disabled = state.busy || state.uploads > 0 || (!sending && !Recognition && !canRecord());
+  $('send').title = !sending && !Recognition && !canRecord() ? 'Dictation is unavailable in this browser.' : '';
 }
 async function upload(files, attach = true) {
   const chat = state.chat;
@@ -1413,6 +1418,99 @@ function recognize(result, ended, failed) {
   try { recognition.start(); }
   catch (error) { state.recognition = null; failed(error.message); }
 }
+function canRecord() { return Boolean(navigator.mediaDevices && window.MediaRecorder); }
+// A voice message: the bar shows time and loudness. Trash drops it, stop puts the words in the
+// message box, the arrow sends them. Speech goes to Fish Audio (agentd/src/voice.rs).
+async function recordVoice() {
+  const voice = canRecord() ? await rpc('voice.status').catch(() => ({})) : {};
+  if (!voice.fish) {
+    if (Recognition) return dictate();
+    throw new Error('Add a Fish Audio key under Settings > Voice to record voice messages.');
+  }
+  if ($('recorder')) return;
+  const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}});
+  const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(kind => MediaRecorder.isTypeSupported(kind));
+  const recorder = new MediaRecorder(stream, type ? {mimeType:type, audioBitsPerSecond:32000} : undefined);
+  const parts = [];
+  recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
+  const context = new AudioContext();
+  const meter = context.createAnalyser();
+  context.createMediaStreamSource(stream).connect(meter);
+  const samples = new Float32Array(meter.fftSize);
+  const bar = el('div');
+  bar.id = 'recorder';
+  const clock = el('time', '', '0:00');
+  const wave = el('div', 'wave');
+  for (let index = 0; index < 160; index++) wave.append(el('i'));
+  const parent = $('message').parentElement;
+  const others = [...parent.children];
+  const hidden = others.map(node => node.hidden);
+  const began = Date.now();
+  const limit = 300;
+  const timer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - began) / 1000);
+    clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    meter.getFloatTimeDomainData(samples);
+    const loud = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+    const tick = el('i');
+    tick.style.height = Math.min(30, 4 + loud * 160) + 'px';
+    wave.append(tick);
+    while (wave.children.length > 160) wave.firstChild.remove();
+    if (seconds >= limit) finish(false);
+  }, 90);
+  const close = () => {
+    clearInterval(timer);
+    stream.getTracks().forEach(track => track.stop());
+    context.close().catch(() => {});
+    bar.remove();
+    others.forEach((node, index) => { node.hidden = hidden[index]; });
+    removeEventListener('keydown', keys, true);
+    drawComposer();
+  };
+  let ended = false;
+  const finish = async send => {
+    if (ended) return;
+    ended = true;
+    clearInterval(timer);
+    bar.querySelectorAll('button').forEach(node => { node.disabled = true; });
+    clock.textContent = '…';
+    try {
+      await new Promise(done => { recorder.onstop = done; recorder.stop(); });
+      const blob = new Blob(parts, {type:recorder.mimeType});
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      const {text} = await rpc('voice.transcribe', {data, mime:blob.type});
+      const message = $('message');
+      message.value = [message.value, text].filter(Boolean).join(' ');
+      close();
+      if (send) await submitDraft();
+      else message.focus();
+    } catch (error) { close(); notice($('composer'), error); }
+  };
+  const cancel = () => { if (!ended) { ended = true; recorder.stop(); close(); } };
+  const keys = event => {
+    if (event.key === 'Escape') { event.preventDefault(); cancel(); }
+    if (event.key === 'Enter' && !event.target.closest?.('#recorder')) { event.preventDefault(); event.stopPropagation(); finish(true); }
+  };
+  const control = (name, label, action, content) => {
+    const node = el('button', name);
+    node.type = 'button';
+    node.setAttribute('aria-label', label);
+    node.onclick = action;
+    if (content) node.append(content);
+    return node;
+  };
+  bar.append(control('', 'Delete the recording', cancel, glyph('Trash')), clock, wave,
+    control('stop', 'Stop and edit the text', () => finish(false)), control('go', 'Send the voice message', () => finish(true), glyph('Send')));
+  others.forEach(node => { node.hidden = true; });
+  parent.append(bar);
+  addEventListener('keydown', keys, true);
+  recorder.start(1000);
+}
 function dictate() {
   recognize(text => {
     const message = $('message');
@@ -1757,7 +1855,7 @@ function bind() {
   };
   $('send').onclick = () => {
     if (message.value.trim() || state.attachments.length) $('composer').requestSubmit();
-    else dictate();
+    else recordVoice().catch(error => notice($('composer'), error));
   };
   function accept(event, files) {
     if (!files?.length || state.page !== 'Chat') return;

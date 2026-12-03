@@ -5,6 +5,7 @@
 //! for is not proof of what the human said, so those tasks start tainted and are never
 //! read by memory upkeep.
 use crate::broker::Broker;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::sync::Arc;
 use anyhow::{bail, Context};
 use rusqlite::params;
@@ -75,6 +76,26 @@ impl Broker {
         Ok(v)
     }
 
+    /// Speech to text for a voice message the human recorded in the chat.
+    async fn transcribe(&self, audio: &[u8], mime: &str) -> anyhow::Result<String> {
+        let key = self.keys.read().unwrap().get(KEY).cloned().filter(|k| !k.is_empty()).context("add a Fish Audio key in Settings > Voice first")?;
+        if audio.is_empty() || audio.len() > 16 << 20 { bail!("the recording is empty or too long"); }
+        let (mime, end) = match mime.split(';').next().unwrap_or("") { "audio/mp4" => ("audio/mp4", "m4a"), "audio/ogg" => ("audio/ogg", "ogg"), "audio/wav" => ("audio/wav", "wav"), _ => ("audio/webm", "webm") };
+        let cut = format!("piagent{}", uuid::Uuid::new_v4().simple());
+        let mut body = format!("--{cut}\r\nContent-Disposition: form-data; name=\"ignore_timestamps\"\r\n\r\ntrue\r\n--{cut}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"voice.{end}\"\r\nContent-Type: {mime}\r\n\r\n").into_bytes();
+        body.extend_from_slice(audio);
+        body.extend_from_slice(format!("\r\n--{cut}--\r\n").as_bytes());
+        let r = self.ctx.http_no_redirect.post(format!("{}/v1/asr", self.fish_base())).bearer_auth(key).header("model", "transcribe-1")
+            .header("content-type", format!("multipart/form-data; boundary={cut}")).body(body).timeout(Duration::from_secs(60)).send().await.map_err(|e| e.without_url())?;
+        if !r.status().is_success() { bail!("Fish Audio answered {} to the recording", r.status().as_u16()); }
+        let v: Value = r.json().await?;
+        // the recognizer may add cues like [laughs]
+        static CUE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let t = CUE.get_or_init(|| regex::Regex::new(r"\[[^\]]{1,48}\]").unwrap()).replace_all(s(&v, "text"), " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if t.is_empty() { bail!("no speech was heard"); }
+        Ok(t)
+    }
+
     /// All rows of a paged list.
     async fn fish_rows(&self, path: &str, field: &str) -> anyhow::Result<Vec<Value>> {
         let (mut rows, mut cursor) = (vec![], String::new());
@@ -139,6 +160,10 @@ impl Broker {
                 let engine = Some(self.setting("voice_engine")).filter(|e| !e.is_empty()).unwrap_or_else(|| "drama-3".into());
                 let codex = self.codex_signed_in();
                 json!({"ready": if engine == "codex" { codex } else { fish }, "fish": fish, "codex": codex, "engine": engine, "voice_id": self.setting("voice_id"), "codex_voice": self.setting("codex_voice")})
+            }
+            "voice.transcribe" => {
+                let audio = B64.decode(s(p, "data")).map_err(|_| anyhow::anyhow!("data must be base64"))?;
+                json!({"text": self.transcribe(&audio, s(p, "mime")).await?})
             }
             "voice.codex_login" => self.codex_login().await?,
             "voice.key" => { self.save_key(KEY, s(p, "key").trim())?; self.set_setting("fish_agent", ""); json!({"ok": true}) }
@@ -220,6 +245,7 @@ mod tests {
             let made = |p: &str| log.iter().any(|(c, _)| c == p);
             let sessions = log.iter().filter(|(c, _)| c == "POST /v1/agent/sessions").count();
             let out = match call.as_str() {
+                "POST /v1/asr" => json!({"text": if body.contains("name=\"audio\"") && body.contains("OggS-sound") { "[laughs] buy  milk" } else { "" }}),
                 "GET /v1/agent/tools" => json!({"tools": if made("POST /v1/agent/tools") { json!([{"name": TOOL, "tool_type": "client", "tool_id": "t1"}]) } else { json!([]) }}),
                 "POST /v1/agent/tools" => json!({"tool_id": "t1"}),
                 "GET /v1/agent/agents" => json!({"agents": if made("POST /v1/agent/agents") { json!([{"name": AGENT, "description": ABOUT, "agent_id": "a1"}]) } else { json!([{"name": "Hikari", "agent_id": "other"}]) }}),
@@ -269,6 +295,19 @@ mod tests {
         b.handle(&pi(), "voice.end", json!({"session": "s3"})).await.unwrap();
         assert_eq!(count("POST /v1/agent/sessions/s3/end"), 1);
         assert!(seen.lock().unwrap().iter().all(|(c, _)| !c.contains("other")), "other agents stay untouched");
+    }
+
+    #[tokio::test] async fn voice_messages_become_text() {
+        let b = test_broker();
+        let (url, _) = fake().await;
+        b.set_setting("test_fish", &url);
+        let rec = |t: &str| json!({"data": B64.encode(t), "mime": "audio/webm;codecs=opus"});
+        assert!(b.handle(&pi(), "voice.transcribe", rec("OggS-sound")).await.unwrap_err().to_string().contains("Fish Audio key"));
+        b.keys.write().unwrap().insert(KEY.into(), "fishkey123".into());
+        assert_eq!(b.handle(&pi(), "voice.transcribe", rec("OggS-sound")).await.unwrap()["text"], "buy milk");
+        assert!(b.handle(&pi(), "voice.transcribe", rec("silence")).await.unwrap_err().to_string().contains("no speech"));
+        assert!(b.handle(&pi(), "voice.transcribe", rec("")).await.is_err());
+        assert!(b.handle(&Caller::Brain, "voice.transcribe", rec("OggS-sound")).await.is_err());
     }
 
     #[tokio::test] async fn call_requests_are_untrusted_and_only_the_human_calls() {
