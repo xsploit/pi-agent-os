@@ -42,9 +42,9 @@ pub fn specs() -> Vec<Spec> {
     vec![
         // ---- core
         Spec { name: "shell", ns: "core", risk: Act, taints: false,
-            desc: "Run a bash command. Runs as the agent user unless run_as is 'root' or 'user'. Commands longer than yield_s keep running in the background and return a job id; use `job` to read them.",
+            desc: "Run a bash command. It has NO network (no internet, no local servers) unless network=true. Runs as the agent user unless run_as is 'root' or 'user'. Commands longer than yield_s keep running in the background and return a job id; use `job` to read them.",
             schema: obj(json!({"command": s("bash command"), "run_as": {"type": "string", "enum": ["agent", "root", "user"]},
-                "cwd": s("working directory"), "yield_s": i("seconds to wait before backgrounding (default 10)"),
+                "network": b("give this command network access; set it for downloads, installs, git, curl or servers"), "cwd": s("working directory"), "yield_s": i("seconds to wait before backgrounding (default 10)"),
                 "timeout_s": i("hard limit, default 1800")}), &["command"]) },
         Spec { name: "job", ns: "core", risk: Read, taints: false, desc: "Read the status and output of a background shell job.",
             schema: obj(json!({"id": s("job id"), "kill": b("stop the job")}), &["id"]) },

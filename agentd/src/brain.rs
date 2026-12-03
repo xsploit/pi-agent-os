@@ -357,7 +357,7 @@ impl Run {
                     let task = args["task"].as_str().unwrap_or("");
                     let cwd = args["cwd"].as_str().unwrap_or("/home/agent/work");
                     let cmd = engine_command(args["engine"].as_str().unwrap_or("codex"), task, cwd, args["session"].as_str().unwrap_or(""));
-                    self.os_call("shell", json!({"command": cmd, "yield_s": 1700, "timeout_s": 1800})).await
+                    self.os_call("shell", json!({"command": cmd, "network": true, "yield_s": 1700, "timeout_s": 1800})).await
                 }
                 n if depth == 0 && life_tools().iter().any(|t| t["function"]["name"] == n) =>
                     text(match self.life_call(n, &args).await { Ok(t) => t, Err(e) => format!("ERROR: {e:#}") }),

@@ -1,0 +1,8 @@
+[Unit]
+Description=Install a signed Pi Agent OS update
+After=network-online.target piagent-broker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/piagent/update.sh
+TimeoutStartSec=2h

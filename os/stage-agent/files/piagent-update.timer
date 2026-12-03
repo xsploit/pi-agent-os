@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for a Pi Agent OS update
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=10s
+
+[Install]
+WantedBy=timers.target

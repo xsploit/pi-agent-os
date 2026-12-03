@@ -5,7 +5,7 @@ files="${STAGE_DIR}/files"
 install -Dm0755 "${files}/agentd" "${ROOTFS_DIR}/usr/bin/agentd"
 ln -sfn agentd "${ROOTFS_DIR}/usr/bin/agent"
 
-for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh; do
+for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh; do
 	install -Dm0755 "${files}/${script}" "${ROOTFS_DIR}/usr/lib/piagent/${script}"
 done
 for unit in piagent-broker piagent-brain piagent-browser piagent-desktop piagent-firstboot piagent-ollama; do
@@ -13,6 +13,9 @@ for unit in piagent-broker piagent-brain piagent-browser piagent-desktop piagent
 done
 install -Dm0644 "${files}/org.piagent.Agent1.conf" \
 	"${ROOTFS_DIR}/usr/share/dbus-1/system.d/org.piagent.Agent1.conf"
+install -Dm0644 "${files}/update.pub" "${ROOTFS_DIR}/usr/lib/piagent/update.pub"
+install -Dm0644 "${files}/piagent-update.service" "${ROOTFS_DIR}/etc/systemd/system/piagent-update.service"
+install -Dm0644 "${files}/piagent-update.timer" "${ROOTFS_DIR}/etc/systemd/system/piagent-update.timer"
 install -Dm0644 "${files}/browser.nft" "${ROOTFS_DIR}/usr/lib/piagent/browser.nft"
 install -Dm0644 "${files}/piagent.sysusers" "${ROOTFS_DIR}/usr/lib/sysusers.d/piagent.conf"
 install -Dm0644 "${files}/piagent.tmpfiles" "${ROOTFS_DIR}/usr/lib/tmpfiles.d/piagent.conf"
@@ -49,6 +52,8 @@ install -d -o root -g root -m0755 /var/lib/piagent /var/lib/systemd/linger
 install -d -o agent -g agent -m0755 /home/agent/work
 # hooks are root-owned: only the human can add them; they run as agent
 install -d -o root -g root -m0755 /etc/piagent/hooks.d
+# signed updates are dropped here by the human
+install -d -o "${FIRST_USER_NAME}" -g "${FIRST_USER_NAME}" -m0700 /var/lib/piagent-updates
 install -m0644 /dev/null /var/lib/systemd/linger/agent
 
 # logind's user manager owns the runtime directory and session bus used by
@@ -59,5 +64,5 @@ printf '[Unit]\nRequires=user@%s.service\nAfter=user@%s.service\n' "${uid}" "${u
 	> /etc/systemd/system/piagent-desktop.service.d/user-session.conf
 
 systemctl enable piagent-broker.service piagent-brain.service \
-	piagent-desktop.service piagent-browser.service piagent-firstboot.service
+	piagent-desktop.service piagent-browser.service piagent-firstboot.service piagent-update.timer
 EOF

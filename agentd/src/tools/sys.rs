@@ -51,12 +51,25 @@ pub fn session_env(uid: u32, home: &str, name: &str) -> Vec<(String, String)> {
 
 /// A command that runs as `who` with that user's session environment. When
 /// the broker is not root (development), it runs as the current user.
-pub fn user_cmd(ctx: &Ctx, who: &str, program: &str, args: &[&str]) -> Command {
+pub fn user_cmd(ctx: &Ctx, who: &str, program: &str, args: &[&str]) -> Command { user_cmd_net(ctx, who, program, args, Net::On) }
+
+/// How much a command can reach. Off: its own empty network. Sealed: also no session or system
+/// bus, because through them it could start another program outside. Both need a booted systemd
+/// device; development containers run without this box.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Net { On, Off, Sealed }
+const OFF: &[&str] = &["unshare", "-n", "--", "sh", "-c", "ip link set lo up 2>/dev/null; exec \"$@\"", "offline"];
+const SEALED: &[&str] = &["unshare", "-n", "-m", "--", "sh", "-c",
+    "ip link set lo up 2>/dev/null; for d in /run/user/*; do [ ! -d \"$d\" ] || mount -t tmpfs tmpfs \"$d\" || exit 126; done; mount --bind /dev/null /run/dbus/system_bus_socket 2>/dev/null || [ ! -e /run/dbus/system_bus_socket ] || exit 126; exec \"$@\"", "offline"];
+
+pub fn user_cmd_net(ctx: &Ctx, who: &str, program: &str, args: &[&str], net: Net) -> Command {
+    let boxed: &[&str] = match net { Net::On => &[], Net::Off => OFF, Net::Sealed => SEALED };
     let name = who_name(ctx, who);
     if !is_root() || name == "root" {
         let mut c = if is_root() && std::path::Path::new("/run/systemd/system").exists() {
             let mut c = Command::new("systemd-run");
-            c.args(["--scope", "--quiet", "--collect", "--slice=piagent-tools.slice", "--", program]);
+            c.args(["--scope", "--quiet", "--collect", "--slice=piagent-tools.slice", "--"]);
+            c.args(boxed).arg(program);
             c
         } else { Command::new(program) };
         c.args(args);
@@ -74,7 +87,8 @@ pub fn user_cmd(ctx: &Ctx, who: &str, program: &str, args: &[&str]) -> Command {
     // even after setsid), so they can never act as the human on its APIs.
     let mut c = if std::path::Path::new("/run/systemd/system").exists() {
         let mut c = Command::new("systemd-run");
-        c.args(["--scope", "--quiet", "--collect", "--slice=piagent-tools.slice", "--", "setpriv"]);
+        c.args(["--scope", "--quiet", "--collect", "--slice=piagent-tools.slice", "--"]);
+        c.args(boxed).arg("setpriv");
         c
     } else { Command::new("setpriv") };
     c.arg(format!("--reuid={uid}")).arg(format!("--regid={gid}")).arg("--init-groups").arg("--").arg(program).args(args);
@@ -134,7 +148,7 @@ pub struct Jobs(pub Arc<Mutex<HashMap<String, Arc<Mutex<JobState>>>>>);
 pub async fn shell(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let cmd = a["command"].as_str().context("command required")?;
     let who = a["run_as"].as_str().unwrap_or("agent");
-    let mut c = user_cmd(ctx, who, "bash", &["-lc", cmd]);
+    let mut c = user_cmd_net(ctx, who, "bash", &["-lc", cmd], match a["_net"].as_str() { Some("off") => Net::Off, Some("sealed") => Net::Sealed, _ => Net::On });
     if let Some(d) = a["cwd"].as_str() { c.current_dir(d); }
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().context("spawn bash")?;
@@ -391,7 +405,8 @@ pub fn taints(name: &str, a: &Value) -> bool {
     match name {
         "read_file" | "list_dir" | "find_files" => a["run_as"].is_string() && a["run_as"] != "agent"
             || ["path", "root"].iter().any(|k| a[*k].as_str().map(private_path).unwrap_or(false)),
-        "shell" => a["command"].as_str().map(|c| c.contains("/home/") || c.contains("~/") || c.contains("$HOME")).unwrap_or(false),
+        // the agent's own home is not private to the human, and it cannot read theirs as itself
+        "shell" => a["run_as"].is_string() && a["run_as"] != "agent" || a["command"].as_str().map(|c| c.replace("/home/agent", "").contains("/home/")).unwrap_or(false),
         _ => super::spec(name).map(|s| s.taints).unwrap_or(false),
     }
 }

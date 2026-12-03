@@ -84,6 +84,12 @@ pub fn fence(text: &str) -> String {
 /// The agent's way of saying it has nothing to tell the human.
 pub fn nothing(result: &str) -> bool { result.trim().is_empty() || result.trim_start().to_lowercase().starts_with("nothing") }
 
+/// Does this output look like a command that missed the network?
+fn no_network(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["could not resolve", "couldn't resolve", "name resolution", "network is unreachable", "enotfound", "eai_again", "getaddrinfo", "failed to connect", "connection refused", "no address associated", "name or service not known"].iter().any(|w| t.contains(w))
+}
+
 fn handoff_prompt(rows: &[Value]) -> String {
     let each = 60_000 / rows.len().max(1);
     let reports: Vec<String> = rows.iter().map(|r| {
@@ -310,11 +316,14 @@ impl Broker {
         let call = if name == "connector" && !account {
             match crate::connectors::build(&args) { Ok(c) => c, Err(e) => return Ok(json!({"text": format!("ERROR: {e:#}"), "ok": false})) }
         } else { args.clone() };
-        let real = match self.policy.sentinel.inject(name, &call) {
+        let private = name == "shell" && self.policy.shell_private(&args, &t);
+        let offline = name == "shell" && args["network"] != true;
+        let mut real = match self.policy.sentinel.inject(name, &call) {
             Ok(a) => a,
             Err(e) => { self.store.audit(task_id, &caller.name(), name, &args, "secret-denied", false, &e);
                         return Ok(json!({"text": format!("BLOCKED by Sentinel: {e}")})); }
         };
+        if offline { real["_net"] = json!(if private { "sealed" } else { "off" }); }
         self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "args": args, "decision": decision, "risk": v.risk}));
         // the human may have cancelled the task while this waited for their approval
         if *caller == Caller::Brain && !self.running.lock().unwrap().contains(task_id) { bail!("the task was cancelled; the action was NOT done"); }
@@ -327,6 +336,7 @@ impl Broker {
         }
         let mut text = self.policy.sentinel.redact(&out.text);
         if out.external { text = format!("{EXT_OPEN}\n{text}\n{EXT_CLOSE}"); }
+        if offline && no_network(&text) { text.push_str("\n[This command ran without any network. If it needs one (internet or a local server), run it again with network=true. The human is asked when the task touched private data.]"); }
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
         self.emit(json!({"event": "tool_done", "task_id": task_id, "tool": name, "ok": ok, "preview": text.chars().take(400).collect::<String>()}));
         let mut r = json!({"text": text, "ok": ok});
