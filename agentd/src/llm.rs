@@ -13,6 +13,13 @@ pub struct Target { pub provider: String, pub kind: String, pub base: String, pu
 
 /// Resolve a team role to an endpoint; walks `fallback` when the provider has no key.
 /// `chosen` is what the human picked for a role in Settings: (provider, model).
+/// GPT and Claude never go through a paid gateway: GPT runs on the human's ChatGPT plan (or
+/// their own OpenAI key), Claude straight at Anthropic. The gateway is for the other models.
+pub fn gateway_forbidden(base: &str, model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    base.contains("ai-gateway.vercel.sh") && (m.starts_with("openai/") || m.starts_with("anthropic/") || m.contains("gpt-") || m.contains("claude"))
+}
+
 pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str, chosen: &dyn Fn(&str) -> Option<(String, String)>) -> anyhow::Result<Target> {
     let mut role = role.to_string();
     for _ in 0..4 {
@@ -20,6 +27,9 @@ pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str, chosen:
         if let Some((p, m)) = chosen(&role) { r["provider"] = json!(p); r["model"] = json!(m); }
         let provider = r["provider"].as_str().unwrap_or("vercel").to_string();
         let p = cfg.get(&format!("providers.{provider}")).with_context(|| format!("no provider {provider}"))?.clone();
+        if gateway_forbidden(p["base_url"].as_str().unwrap_or(""), r["model"].as_str().unwrap_or("")) {
+            bail!("role {role}: {} is a GPT or Claude model; it runs on the ChatGPT plan or straight at Anthropic, never through the gateway", r["model"].as_str().unwrap_or(""));
+        }
         let key_env = p["key_env"].as_str().unwrap_or("");
         let key = if key_env.is_empty() { String::new() } else { keys.get(key_env).cloned().unwrap_or_default() };
         if !key_env.is_empty() && key.is_empty() {
@@ -242,7 +252,12 @@ mod tests {
         let t = resolve(&cfg, &keys, "watcher", &|_| None).unwrap(); // local needs no key
         assert_eq!(t.provider, "local");
         let t = resolve(&cfg, &keys, "hardest", &|_| None).unwrap();
-        assert_eq!(t.model, "anthropic/claude-fable-5.2");
+        assert_eq!(t.model, "deepseek/deepseek-v4.1-flash-1017");
+        // GPT or Claude through the gateway is refused, whoever asks for it
+        for m in ["openai/gpt-6.2-sol", "anthropic/claude-opus-5.5", "gpt-6.2-sol", "Claude-Opus"] {
+            assert!(resolve(&cfg, &keys, "operator", &|_| Some(("vercel".into(), m.into()))).is_err(), "{m}");
+        }
+        assert!(resolve(&cfg, &keys, "operator", &|_| Some(("vercel".into(), "google/gemini-4-neon".into()))).is_ok());
         assert!(resolve(&cfg, &HashMap::new(), "operator", &|_| None).is_err());
         let t = resolve(&cfg, &HashMap::new(), "operator", &|_| Some(("local".into(), "qwen3:4b".into()))).unwrap();
         assert_eq!((t.provider.as_str(), t.model.as_str()), ("local", "qwen3:4b"));

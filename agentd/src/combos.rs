@@ -16,16 +16,22 @@ const REST_S: f64 = 1800.0;
 /// Built-in combos: (id, title, about). Their roles come from `builtin`.
 const BUILTIN: &[(&str, &str, &str)] = &[
     ("deepseek", "DeepSeek only", "Cheapest. DeepSeek Flash does every job."),
-    ("mixed", "DeepSeek + Claude for hard jobs", "DeepSeek does the work; Claude steps in when a job is clearly hard."),
-    ("best", "Best models", "GPT and Claude for everything. Costs the most."),
+    ("mixed", "DeepSeek + ChatGPT plan for hard jobs", "DeepSeek does the work; GPT on your ChatGPT plan steps in when a job is clearly hard."),
+    ("plan", "ChatGPT plan", "GPT on your own ChatGPT plan for every job; background triage stays on DeepSeek."),
 ];
+/// The plan's models (Codex's list for this plan).
+const PLAN_BIG: &str = "gpt-6.2-sol";
+const PLAN_SMALL: &str = "gpt-6.2-astra";
 
-fn builtin(id: &str, role: &str, default: &Value) -> Value {
+fn builtin(id: &str, role: &str, _default: &Value) -> Value {
     let flash = json!({"provider": "vercel", "model": FLASH});
-    match id {
-        "deepseek" => flash,
-        "mixed" if !["hard", "hardest"].contains(&role) => flash,
-        _ => json!({"provider": default["provider"], "model": default["model"]}),
+    let plan = |m: &str| json!({"provider": "chatgpt", "model": m});
+    match (id, role) {
+        (_, "watcher") | ("deepseek", _) => flash,
+        ("mixed", "hard" | "hardest") => plan(PLAN_BIG),
+        ("mixed", _) => flash,
+        (_, "operator" | "hard" | "hardest") => plan(PLAN_BIG),
+        _ => plan(PLAN_SMALL),
     }
 }
 
@@ -101,6 +107,7 @@ impl Broker {
                 // check everything first: a half-applied combo would be worse than an error
                 for (role, r) in &roles {
                     if role != "watcher" && !self.provider_ready(s(r, "provider")) { bail!("set up {} first (Providers, or Accounts for chatgpt)", s(r, "provider")); }
+                    if crate::llm::gateway_forbidden(if s(r, "provider") == "vercel" { "https://ai-gateway.vercel.sh/v1" } else { "" }, s(r, "model")) { bail!("this combo sends GPT or Claude through Vercel; that is never allowed"); }
                 }
                 let known = self.default_roles();
                 for (role, r) in roles.iter().filter(|(k, _)| known.contains_key(*k)) { self.set_setting(&format!("role:{role}"), &r.to_string()); }
@@ -177,17 +184,25 @@ mod tests {
         assert!(b.roles_now().values().all(|r| r["model"] == FLASH));
         let active = |l: Value| l.as_array().unwrap().iter().filter(|c| c["active"] == true).map(|c| c["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(active(b.handle(&pi(), "combo.list", json!({})).await.unwrap()), ["DeepSeek only"]);
-        b.handle(&pi(), "combo.use", json!({"id": "mixed"})).await.unwrap();
-        assert_eq!((b.target("operator").await.unwrap().model.as_str(), b.target("hard").await.unwrap().model.starts_with("anthropic/")), (FLASH, true));
+        // the plan combos need the ChatGPT plan sign-in, and put GPT there, never on the gateway
+        assert!(b.handle(&pi(), "combo.use", json!({"id": "mixed"})).await.unwrap_err().to_string().contains("chatgpt"));
+        let r = b.combo_roles("plan").unwrap();
+        assert!(r.iter().all(|(k, v)| if k == "watcher" { v["provider"] == "vercel" } else { v["provider"] == "chatgpt" && v["model"].as_str().unwrap().starts_with("gpt-") }));
+        assert_eq!(b.combo_roles("mixed").unwrap()["hard"]["provider"], "chatgpt");
+        assert_eq!(b.combo_roles("mixed").unwrap()["coder"]["model"], FLASH);
+        // an own combo saved before this rule cannot bring GPT back onto the gateway
+        b.set_setting("combos", &json!({"old": {"title": "Old", "roles": {"operator": {"provider": "vercel", "model": "openai/gpt-6.2-sol"}}}}).to_string());
+        assert!(b.handle(&pi(), "combo.use", json!({"id": "old"})).await.is_err());
+        assert!(b.handle(&pi(), "role.set", json!({"id": "coder", "provider": "vercel", "model": "anthropic/claude-opus-5.5"})).await.is_err());
         // own combos
         b.handle(&pi(), "role.set", json!({"id": "coder", "provider": "vercel", "model": "x/y"})).await.unwrap();
         let mine = b.handle(&pi(), "combo.save", json!({"title": "Mine"})).await.unwrap();
-        b.handle(&pi(), "combo.use", json!({"id": "best"})).await.unwrap();
+        b.handle(&pi(), "combo.use", json!({"id": "deepseek"})).await.unwrap();
         b.handle(&pi(), "combo.use", mine.clone()).await.unwrap();
         assert_eq!(b.target("coder").await.unwrap().model, "x/y");
         b.handle(&pi(), "combo.remove", mine).await.unwrap();
-        assert!(b.handle(&pi(), "combo.remove", json!({"id": "best"})).await.is_err());
-        for m in ["combo.use", "combo.save", "smart.set", "usage.get"] { assert!(b.handle(&Caller::Brain, m, json!({"id": "best", "title": "t"})).await.is_err(), "{m}"); }
+        assert!(b.handle(&pi(), "combo.remove", json!({"id": "plan"})).await.is_err());
+        for m in ["combo.use", "combo.save", "smart.set", "usage.get"] { assert!(b.handle(&Caller::Brain, m, json!({"id": "plan", "title": "t"})).await.is_err(), "{m}"); }
     }
 
     #[tokio::test] async fn smart_mode_follows_the_quota() {

@@ -63,32 +63,32 @@ about = "cheap always-on triage of OS events; offline fallback"
 
 [roles.operator]
 provider = "vercel"
-model = "openai/gpt-6.2-sol"
+model = "deepseek/deepseek-v4.1-flash-1017"
 about = "lead agent and default doer: desktop, browser, files, system"
 
 [roles.researcher]
 provider = "vercel"
-model = "openai/gpt-6.2-astra"
+model = "deepseek/deepseek-v4.1-flash-1017"
 about = "web research and reading"
 
 [roles.reviewer]
 provider = "vercel"
-model = "openai/gpt-6.2-astra"
+model = "deepseek/deepseek-v4.1-flash-1017"
 about = "checks other agents' work against the goal"
 
 [roles.coder]
 provider = "vercel"
-model = "openai/gpt-6.2-astra"
+model = "deepseek/deepseek-v4.1-flash-1017"
 about = "everyday coding"
 
 [roles.hard]
 provider = "vercel"
-model = "anthropic/claude-opus-5.5"
+model = "deepseek/deepseek-v4.1-flash-1017"
 about = "hard coding and hard problems"
 
 [roles.hardest]
 provider = "vercel"
-model = "anthropic/claude-fable-5.2"
+model = "deepseek/deepseek-v4.1-flash-1017"
 about = "the hardest problems only"
 
 [team]

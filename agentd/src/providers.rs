@@ -148,6 +148,7 @@ impl Broker {
                 if !all.contains_key(s(p, "provider")) { bail!("no such provider"); }
                 let model = s(p, "model").trim();
                 if model.is_empty() || model.len() > 200 { bail!("choose a model"); }
+                if crate::llm::gateway_forbidden(s(&all[s(p, "provider")], "base_url"), model) { bail!("GPT and Claude models never go through Vercel: pick ChatGPT plan for GPT, or Anthropic for Claude"); }
                 self.set_setting(&format!("role:{id}"), &json!({"provider": p["provider"], "model": model}).to_string());
                 json!({"ok": true})
             }

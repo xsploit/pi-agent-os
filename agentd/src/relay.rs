@@ -10,18 +10,18 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Where a call goes and with which credential.
-struct Up { url: String, key: String, api_key_header: bool, gateway: bool }
+struct Up { url: String, key: String, api_key_header: bool }
 
 async fn upstream(b: &Broker, family: &str, path: &str) -> Option<Up> {
     let key = |n: &str| b.keys.read().unwrap().get(n).filter(|k| !k.is_empty()).cloned();
-    let gateway = || key("AI_GATEWAY_API_KEY").map(|key| Up { url: format!("https://ai-gateway.vercel.sh/v1/{path}"), key, api_key_header: false, gateway: true });
+    // Claude and GPT never go through the gateway: no direct credential, no relay
     match (family, path) {
         ("anthropic", "messages" | "messages/count_tokens") =>
-            key("ANTHROPIC_API_KEY").map(|key| Up { url: format!("https://api.anthropic.com/v1/{path}"), key, api_key_header: true, gateway: false }).or_else(gateway),
+            key("ANTHROPIC_API_KEY").map(|key| Up { url: format!("https://api.anthropic.com/v1/{path}"), key, api_key_header: true }),
         ("openai", "responses") => {
-            let openai = |key| Up { url: "https://api.openai.com/v1/responses".into(), key, api_key_header: false, gateway: false };
+            let openai = |key| Up { url: "https://api.openai.com/v1/responses".into(), key, api_key_header: false };
             if b.accounts.has_chatgpt() { return b.accounts.chatgpt_token().await.ok().map(openai); }
-            key("OPENAI_API_KEY").map(openai).or_else(gateway)
+            key("OPENAI_API_KEY").map(openai)
         }
         _ => None,
     }
@@ -32,17 +32,9 @@ pub async fn status(b: &Broker) -> Response {
     Json(json!({"anthropic": upstream(b, "anthropic", "messages").await.is_some(), "openai": upstream(b, "openai", "responses").await.is_some()})).into_response()
 }
 
-/// The gateway names models "vendor/model".
-fn gateway_body(body: &[u8], family: &str) -> Option<Vec<u8>> {
-    let mut v: Value = serde_json::from_slice(body).ok()?;
-    let m = v["model"].as_str()?.to_string();
-    if !m.contains('/') { v["model"] = json!(format!("{family}/{m}")); }
-    Some(v.to_string().into_bytes())
-}
-
 pub async fn forward(b: &Broker, family: &str, path: &str, h: &HeaderMap, body: Bytes) -> Response {
     let Some(up) = upstream(b, family, path).await else { return (StatusCode::NOT_FOUND, "no such relay, or no key or sign-in for it").into_response() };
-    let body = if up.gateway { match gateway_body(&body, family) { Some(x) => x, None => return (StatusCode::BAD_REQUEST, "model is missing").into_response() } } else { body.to_vec() };
+    let body = body.to_vec();
     let mut rq = b.ctx.http_no_redirect.post(&up.url).timeout(Duration::from_secs(1800)).header("content-type", "application/json").body(body);
     // only protocol headers pass through: never the local token, cookies or anything else
     for n in ["accept", "anthropic-version", "anthropic-beta", "openai-beta"] { if let Some(v) = h.get(n) { rq = rq.header(n, v.as_bytes()); } }
@@ -65,7 +57,8 @@ mod tests {
         let b = test_broker();
         assert!(upstream(&b, "anthropic", "messages").await.is_none());
         b.keys.write().unwrap().insert("AI_GATEWAY_API_KEY".into(), "gw".into());
-        assert!(upstream(&b, "anthropic", "messages").await.unwrap().gateway);
+        assert!(upstream(&b, "anthropic", "messages").await.is_none(), "Claude never through the gateway");
+        assert!(upstream(&b, "openai", "responses").await.is_none(), "GPT never through the gateway");
         b.keys.write().unwrap().insert("ANTHROPIC_API_KEY".into(), "ak".into());
         let u = upstream(&b, "anthropic", "messages").await.unwrap();
         assert!(u.url.starts_with("https://api.anthropic.com/") && u.api_key_header && u.key == "ak");
@@ -73,10 +66,4 @@ mod tests {
         assert!(upstream(&b, "openai", "files").await.is_none());
     }
 
-    #[test] fn gateway_model_names() {
-        let m = |x: &str| serde_json::from_slice::<Value>(&gateway_body(json!({"model": x}).to_string().as_bytes(), "openai").unwrap()).unwrap()["model"].clone();
-        assert_eq!(m("gpt-6.2-sol"), "openai/gpt-6.2-sol");
-        assert_eq!(m("openai/gpt-6.2-sol"), "openai/gpt-6.2-sol");
-        assert!(gateway_body(b"{}", "openai").is_none());
-    }
 }
