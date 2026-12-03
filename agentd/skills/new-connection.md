@@ -1,9 +1,10 @@
 Connecting a new service, API or MCP server
 
-1. `connectors` first: maybe it exists already. Then look for an official MCP server or API.
-2. An MCP server with sign-in: send the human to Settings > Accounts > Other MCP service with its address. They sign in, not you.
-3. An API with a key: use `request_secret` with exactly the tools and websites that need it. Use the placeholder in `http_request`; a key never goes into a file, a command or chat.
-4. Read the service's own documentation for limits and scopes. Ask for the smallest scope.
-5. Try one harmless read and show the result before anything that writes.
-6. Save what worked as a skill draft: address, calls, limits, mistakes to avoid.
+1. `connectors` first: maybe it exists already, or it is in the list that can be added.
+2. Something in that list, or a remote MCP server from the service's official docs: `connect_account` with its id or https address, then end your turn. The human taps the card and signs in on the service's own page; you are called again when it is connected. Never send them to Settings for this.
+3. Gmail, Google Calendar, Drive and most everyday apps without any setup: `connect_account` composio (zapier and pipedream work too). Say once that this company sits in between and sees what passes through.
+4. Connected but a call fails because the sign-in expired or lacks access: `connect_account` the same service again; it keeps the human's permissions. Do not repeat a write until they reconnected and you checked.
+5. An API with a key: use `request_secret` with exactly the tools and websites that need it. Use the placeholder in `http_request`; a key never goes into a file, a command or chat.
+6. After connecting, check with `connectors` and try one harmless read before anything that writes.
+7. Save what worked as a skill draft: address, calls, limits, mistakes to avoid.
 Community servers run other people's code. Say who makes it before suggesting it.

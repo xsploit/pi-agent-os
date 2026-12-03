@@ -1,27 +1,162 @@
 [
-  {"id": "chatgpt", "title": "ChatGPT plan", "kind": "chatgpt", "auth_url": "https://auth.openai.com/api/accounts/authorize", "token_url": "https://auth.openai.com/api/accounts/oauth/token", "resource": "https://api.openai.com/v1",
-   "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct", "help": "Uses your own ChatGPT plan for GPT models. After signing in, pick 'chatgpt' for a role under Models."},
-  {"id": "gmail", "title": "Gmail", "kind": "gmail", "auth_url": "https://accounts.google.com/o/oauth2/v2/auth", "token_url": "https://oauth2.googleapis.com/token", "scope": "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events",
-   "help": "One-time setup: in console.cloud.google.com create a project, enable the Gmail API and the Google Calendar API, then under Google Auth Platform choose personal use (not Testing: those logins expire after 7 days) and create an OAuth client of type Desktop app. Paste its client ID and secret here. Simpler: use Mail with an app password instead."},
-  {"id": "outlook", "title": "Outlook", "kind": "outlook", "auth_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token", "scope": "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite",
-   "help": "One-time setup: at entra.microsoft.com register an app that allows personal Microsoft accounts, add the platform 'Mobile and desktop applications' with the redirect http://localhost/oauth/callback, and turn on public client flows. Paste its Application (client) ID. No secret is needed."},
-  {"id": "imap", "title": "Mail (app password)", "kind": "imap", "help": "For Gmail or iCloud: turn on 2-step verification, create an app password, and enter it here. Outlook.com no longer accepts app passwords."},
-  {"id": "notion", "title": "Notion", "kind": "mcp", "url": "https://mcp.notion.com/mcp"},
-  {"id": "todoist", "title": "Todoist", "kind": "mcp", "url": "https://ai.todoist.net/mcp"},
-  {"id": "dropbox", "title": "Dropbox", "kind": "mcp", "url": "https://mcp.dropbox.com/mcp"},
-  {"id": "canva", "title": "Canva", "kind": "mcp", "url": "https://mcp.canva.com/mcp"},
-  {"id": "linear", "title": "Linear", "kind": "mcp", "url": "https://mcp.linear.app/mcp"},
-  {"id": "airtable", "title": "Airtable", "kind": "mcp", "url": "https://mcp.airtable.com/mcp"},
-  {"id": "clickup", "title": "ClickUp", "kind": "mcp", "url": "https://mcp.clickup.com/mcp"},
-  {"id": "monday", "title": "Monday", "kind": "mcp", "url": "https://mcp.monday.com/mcp"},
-  {"id": "atlassian", "title": "Jira and Confluence", "kind": "mcp", "url": "https://mcp.atlassian.com/v1/mcp"},
-  {"id": "sentry", "title": "Sentry", "kind": "mcp", "url": "https://mcp.sentry.dev/mcp"},
-  {"id": "supabase", "title": "Supabase", "kind": "mcp", "url": "https://mcp.supabase.com/mcp"},
-  {"id": "neon", "title": "Neon", "kind": "mcp", "url": "https://mcp.neon.tech/mcp"},
-  {"id": "huggingface", "title": "Hugging Face", "kind": "mcp", "url": "https://huggingface.co/mcp"},
-  {"id": "stripe", "title": "Stripe", "kind": "mcp", "url": "https://mcp.stripe.com"},
-  {"id": "paypal", "title": "PayPal", "kind": "mcp", "url": "https://mcp.paypal.com/mcp"},
-  {"id": "granola", "title": "Granola", "kind": "mcp", "url": "https://mcp.granola.ai/mcp"},
-  {"id": "readwise", "title": "Readwise", "kind": "mcp", "url": "https://mcp2.readwise.io/mcp"},
-  {"id": "exa", "title": "Exa web search", "kind": "mcp", "url": "https://mcp.exa.ai/mcp"}
+ {
+  "id": "chatgpt",
+  "title": "ChatGPT plan",
+  "kind": "chatgpt",
+  "auth_url": "https://auth.openai.com/api/accounts/authorize",
+  "token_url": "https://auth.openai.com/api/accounts/oauth/token",
+  "resource": "https://api.openai.com/v1",
+  "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+  "help": "Uses your own ChatGPT plan for GPT models. After signing in, pick 'chatgpt' for a role under Models."
+ },
+ {
+  "id": "gmail",
+  "title": "Gmail",
+  "kind": "gmail",
+  "auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
+  "token_url": "https://oauth2.googleapis.com/token",
+  "scope": "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events",
+  "help": "Needs your own Google Cloud app (client ID and secret). No setup at all: use Composio, Zapier or Pipedream above instead, or Mail with an app password."
+ },
+ {
+  "id": "outlook",
+  "title": "Outlook",
+  "kind": "outlook",
+  "auth_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+  "scope": "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite",
+  "help": "One-time setup: at entra.microsoft.com register an app that allows personal Microsoft accounts, add the platform 'Mobile and desktop applications' with the redirect http://localhost/oauth/callback, and turn on public client flows. Paste its Application (client) ID. No secret is needed."
+ },
+ {
+  "id": "imap",
+  "title": "Mail (app password)",
+  "kind": "imap",
+  "help": "For Gmail or iCloud: turn on 2-step verification, create an app password, and enter it here. Outlook.com no longer accepts app passwords."
+ },
+ {
+  "id": "composio",
+  "title": "Composio (Gmail, Calendar, Drive and 1000+ apps)",
+  "url": "https://connect.composio.dev/mcp",
+  "help": "One sign-in, no setup. Composio is a separate company: it holds the sign-ins to the apps you connect through it and sees what passes through. Connect Gmail and others inside it when it asks."
+ },
+ {
+  "id": "zapier",
+  "title": "Zapier (Gmail and 8000+ apps)",
+  "url": "https://mcp.zapier.com/api/mcp/mcp",
+  "help": "Sign in to Zapier; the apps you allow there (Gmail and others) become tools. Zapier sees what passes through, and its free plan limits how many actions run."
+ },
+ {
+  "id": "pipedream",
+  "title": "Pipedream (Gmail and 2000+ apps)",
+  "url": "https://mcp.pipedream.net/v2",
+  "help": "Sign in to Pipedream and connect apps there when it asks. Pipedream sees what passes through."
+ },
+ {
+  "id": "notion",
+  "title": "Notion",
+  "kind": "mcp",
+  "url": "https://mcp.notion.com/mcp"
+ },
+ {
+  "id": "todoist",
+  "title": "Todoist",
+  "kind": "mcp",
+  "url": "https://ai.todoist.net/mcp"
+ },
+ {
+  "id": "dropbox",
+  "title": "Dropbox",
+  "kind": "mcp",
+  "url": "https://mcp.dropbox.com/mcp"
+ },
+ {
+  "id": "canva",
+  "title": "Canva",
+  "kind": "mcp",
+  "url": "https://mcp.canva.com/mcp"
+ },
+ {
+  "id": "linear",
+  "title": "Linear",
+  "kind": "mcp",
+  "url": "https://mcp.linear.app/mcp"
+ },
+ {
+  "id": "airtable",
+  "title": "Airtable",
+  "kind": "mcp",
+  "url": "https://mcp.airtable.com/mcp"
+ },
+ {
+  "id": "clickup",
+  "title": "ClickUp",
+  "kind": "mcp",
+  "url": "https://mcp.clickup.com/mcp"
+ },
+ {
+  "id": "monday",
+  "title": "Monday",
+  "kind": "mcp",
+  "url": "https://mcp.monday.com/mcp"
+ },
+ {
+  "id": "atlassian",
+  "title": "Jira and Confluence",
+  "kind": "mcp",
+  "url": "https://mcp.atlassian.com/v1/mcp"
+ },
+ {
+  "id": "sentry",
+  "title": "Sentry",
+  "kind": "mcp",
+  "url": "https://mcp.sentry.dev/mcp"
+ },
+ {
+  "id": "supabase",
+  "title": "Supabase",
+  "kind": "mcp",
+  "url": "https://mcp.supabase.com/mcp"
+ },
+ {
+  "id": "neon",
+  "title": "Neon",
+  "kind": "mcp",
+  "url": "https://mcp.neon.tech/mcp"
+ },
+ {
+  "id": "huggingface",
+  "title": "Hugging Face",
+  "kind": "mcp",
+  "url": "https://huggingface.co/mcp"
+ },
+ {
+  "id": "stripe",
+  "title": "Stripe",
+  "kind": "mcp",
+  "url": "https://mcp.stripe.com"
+ },
+ {
+  "id": "paypal",
+  "title": "PayPal",
+  "kind": "mcp",
+  "url": "https://mcp.paypal.com/mcp"
+ },
+ {
+  "id": "granola",
+  "title": "Granola",
+  "kind": "mcp",
+  "url": "https://mcp.granola.ai/mcp"
+ },
+ {
+  "id": "readwise",
+  "title": "Readwise",
+  "kind": "mcp",
+  "url": "https://mcp2.readwise.io/mcp"
+ },
+ {
+  "id": "exa",
+  "title": "Exa web search",
+  "kind": "mcp",
+  "url": "https://mcp.exa.ai/mcp"
+ }
 ]

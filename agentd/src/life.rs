@@ -120,6 +120,18 @@ fn unpack(mut row: Value, with_body: bool) -> Value {
     row
 }
 
+impl Broker {
+    /// The human finished a card the agent put in a chat (a secret, a sign-in): close it once
+    /// and let the agent go on with the work that needed it.
+    pub fn card_done(&self, req: &str, what: &str) {
+        let Some(i) = self.item(req).filter(|i| i["kind"] == "secret_request" && i["status"] == "new") else { return };
+        if self.store.exec("UPDATE items SET status='done', updated=? WHERE id=? AND kind='secret_request' AND status='new'", params![now(), req]) != 1 { return; }
+        self.emit(json!({"event": "item", "id": req, "kind": "secret_request"}));
+        let chat = Some(s(&i["data"], "chat")).filter(|c| self.store.one("SELECT id FROM chats WHERE id=?", params![c]).is_some()).unwrap_or("main").to_string();
+        self.submit_in(&chat, "[]", &format!("(I {what}: {}. Go on with the work that needed it.)", s(&i, "title")), "card", "", false, false, "", "");
+    }
+}
+
 fn valid_status(kind: &str, st: &str) -> bool {
     match kind {
         "feed" => ["new", "liked"].contains(&st),
@@ -289,7 +301,8 @@ impl Broker {
                 }
                 if s(p, "body").len() > MAX_BODY || p["data"].to_string().len() > 8000 { bail!("item too large"); }
                 if kind == "text_draft" && (!valid_phone(s(&p["data"], "to")) || s(p, "body").trim().is_empty() || s(p, "body").len() > 1600) { bail!("a text needs a phone number and a short message"); }
-                if kind == "secret_request" && !valid_secret_name(s(&p["data"], "name")) { bail!("secret name must be letters, digits or _"); }
+                if kind == "secret_request" && p["data"]["connect"].is_null() && !valid_secret_name(s(&p["data"], "name")) { bail!("secret name must be letters, digits or _"); }
+                if kind == "secret_request" && !p["data"]["connect"].is_null() && !crate::accounts::connectable(s(&p["data"], "connect")) { bail!("connect must be a service id from Settings > Accounts or an https:// MCP address"); }
                 let status = match kind { "skill" if human => "enabled", "skill" => "draft", "space" => "active", _ => "new" };
                 let data = if p["data"].is_object() { p["data"].clone() } else { json!({}) };
                 json!({"id": self.add_item(kind, s(p, "title"), s(p, "body"), &data, status), "status": status})
@@ -407,16 +420,8 @@ impl Broker {
                 self.policy.sentinel.set(crate::policy::Secret { name: name.into(), value: value.into(), tools, hosts })?;
                 let req = s(p, "request");
                 if !req.is_empty() {
-                    let item = self.item(req).filter(|i| i["kind"] == "secret_request" && i["status"] == "new");
                     // a login card saves two values; the last one finishes it
-                    if p["more"] != true {
-                        self.store.exec("UPDATE items SET status='done', updated=? WHERE id=? AND kind='secret_request'", params![now(), req]);
-                        self.emit(json!({"event": "item", "id": req, "kind": "secret_request"}));
-                        if let Some(i) = item {
-                            let chat = Some(s(&i["data"], "chat")).filter(|c| self.store.one("SELECT id FROM chats WHERE id=?", params![c]).is_some()).unwrap_or("main").to_string();
-                            self.submit_in(&chat, "[]", &format!("(I filled in the secure card {}. Go on with the work that needed it.)", s(&i, "title")), "card", "", false, false, "", "");
-                        }
-                    }
+                    if p["more"] != true { self.card_done(req, "filled in the secure card"); }
                 }
                 ok
             }
@@ -428,6 +433,7 @@ impl Broker {
                 need_human()?;
                 let r = self.accounts.handle(m, p).await?;
                 if m != "account.presets" { self.emit(json!({"event": "accounts"})); } // reading the list changes nothing
+                if let Some(req) = r["request"].as_str() { self.card_done(req, "connected the account on the card"); }
                 r
             }
 
@@ -820,6 +826,19 @@ mod tests {
     fn broker() -> Arc<Broker> { crate::broker::test_broker() }
     fn pi() -> Caller { Caller::Human("pi".into()) }
 
+    #[tokio::test] async fn connect_cards_finish_once_and_the_task_goes_on() {
+        let b = broker();
+        for bad in ["javascript:alert(1)", "gmail", "imap"] { assert!(b.handle(&Caller::Brain, "item.add", json!({"kind": "secret_request", "title": "x", "data": {"name": "CONNECT", "connect": bad}})).await.is_err(), "{bad}"); }
+        let item = b.handle(&Caller::Brain, "item.add", json!({"kind": "secret_request", "title": "Composio", "data": {"name": "CONNECT", "connect": "composio", "reason": "read mail", "chat": "main"}})).await.unwrap();
+        let id = item["id"].as_str().unwrap().to_string();
+        let cards = || b.store.q("SELECT prompt FROM tasks WHERE source='card'", params![]).len();
+        b.card_done(&id, "connected the account on the card");
+        b.card_done(&id, "connected the account on the card");
+        assert_eq!(cards(), 1, "one continuation, however often the sign-in returns");
+        assert_eq!(b.item(&id).unwrap()["status"], "done");
+        b.card_done("nope", "x");
+        assert_eq!(cards(), 1);
+    }
     #[test] fn finds_json_in_prose() {
         assert_eq!(json_reply("Sure!\n```json\n{\"a\":1}\n```").unwrap()["a"], 1);
         assert!(json_reply("no json").is_none());

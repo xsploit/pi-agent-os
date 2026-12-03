@@ -48,6 +48,7 @@ addItem('person', 'Sam', 'Runs the **workshop** next door.', {relation:'neighbou
 addItem('day', '2026-12-01', 'Checked the stock.');
 addItem('briefing', 'Station letter', 'All checks were fine this week.', {goal:'g1'});
 addItem('text_draft', 'Sam', 'On my way, 10 minutes.', {to:'+1 555 010 9999'}, 'new');
+addItem('secret_request', 'Demo notes', '', {name:'CONNECT', connect:'demo', reason:'To read your workshop notes.', chat:'main'}, 'new');
 addItem('secret_request', 'Weather connector setup', '', {name:'forecast_demo', reason:'A demo key is needed to show the forecast.', tools:['weather.read'], hosts:['example.invalid']}, 'new');
 const task = {
   id:'welcome', chat_id:'main', source:'web', created:now()-240, updated:now()-220,

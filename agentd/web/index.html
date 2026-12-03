@@ -648,6 +648,7 @@ function approvalCard(entry, open = new Set()) {
   return node;
 }
 function secureEntry(item) {
+  if (item.data?.connect) return connectEntry(item);
   const name = asText(item.data?.name || item.title);
   const tools = item.data?.tools || [];
   const hosts = item.data?.hosts || [];
@@ -1048,10 +1049,28 @@ function accountCard(account) {
     permissionRow(method, permission => rpc('account.permission', {id:account.id, method:method.name, permission}), () => node))));
   return node;
 }
+/** The agent asks to connect a service: one tap opens its sign-in page. */
+function connectEntry(item) {
+  const node = card(el('h3', '', 'Connect ' + asText(item.title)), el('p', 'copy', asText(item.data?.reason)),
+    el('p', 'small muted', 'You sign in on their own page. ' + profileName() + ' never sees your password, and each action asks you first until you allow it.'),
+    row(button('Connect', async () => {
+      const target = String(item.data.connect);
+      if (target.startsWith('https://')) return signIn({preset:'', url:target, title:asText(item.title), request:item.id});
+      const presets = await rpc('account.presets');
+      const preset = presets.find(entry => entry.id === target);
+      if (!preset) throw new Error('This service is no longer offered.');
+      if (preset.kind === 'imap' || ['gmail', 'outlook'].includes(preset.kind)) return connectDialog(preset);
+      await signIn({preset:preset.id, request:item.id});
+    }, 'primary'), button('Not now', () => change('item.delete', {id:item.id}), 'danger')));
+  node.classList.add('approval');
+  node.dataset.secretRequest = item.id;
+  return node;
+}
 /** Open the service's sign-in page; the paste box covers a browser on another device. */
 async function signIn(params) {
   const result = await rpc('account.connect', {...params, origin:location.origin});
   if (result.connected) { $('dialog').close(); return refreshPage(); }
+  if (params.request) waitForConnect(params.request);
   const url = new URL(result.auth_url);
   if (url.protocol !== 'https:') throw new Error('The sign-in address is not secure.');
   const open = el('a', 'button primary', 'Open sign-in page at ' + url.hostname);
@@ -1059,11 +1078,25 @@ async function signIn(params) {
   open.target = '_blank';
   open.rel = 'noopener noreferrer';
   const back = field('If the last page does not load, copy its whole address and paste it here');
-  dialog('Sign in', open, back.wrapper, button('Finish', async () => {
+  const finish = button('Finish', async () => {
     await rpc('account.finish', {url:back.input.value});
     $('dialog').close();
     await refreshPage();
-  }));
+  });
+  // a sign-in that returns to this page over Tailscale finishes by itself
+  const returns = (url.searchParams.get('redirect_uri') || '').startsWith('https://');
+  if (returns) dialog('Sign in', open, el('p', 'small muted', 'You come back here by yourself when you are done.'), disclosure('Did not come back?', back.wrapper, finish));
+  else dialog('Sign in', open, back.wrapper, finish);
+}
+/** The sign-in finished in another tab: close the dialog by itself. */
+function waitForConnect(request) {
+  const started = Date.now();
+  const look = setInterval(async () => {
+    const items = await rpc('item.list', {kind:'secret_request'}).catch(() => null);
+    const item = items?.find(entry => String(entry.id) === String(request));
+    if (Date.now() - started > 15 * 60 * 1000 || !$('dialog').open) return clearInterval(look);
+    if (item && item.status !== 'new') { clearInterval(look); $('dialog').close(); await refreshPage(); }
+  }, 2000);
 }
 function connectDialog(preset) {
   const inputs = {};

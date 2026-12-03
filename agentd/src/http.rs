@@ -181,10 +181,18 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
 /// single-use random `state` in the address is what ties it to the human's request.
 async fn oauth_callback(State(w): State<Web>, uri: axum::http::Uri) -> Response {
     let text = match w.b.accounts.finish(&uri.to_string()).await {
-        Ok(_) => { w.b.emit(json!({"event": "accounts"})); "Connected. You can close this tab.".to_string() }
+        Ok(r) => {
+            w.b.emit(json!({"event": "accounts"}));
+            if let Some(req) = r["request"].as_str() { w.b.card_done(req, "connected the account on the card"); }
+            "Connected.".to_string()
+        }
         Err(e) => format!("Not connected: {e:#}"),
     };
-    ([("content-type", "text/plain; charset=utf-8"), ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"), ("cache-control", "no-store")], text).into_response()
+    let esc = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let page = format!("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Sign-in</title>\
+        <body style='font:18px system-ui;background:#111;color:#eee;padding:24px'><p>{esc}</p><p><a style='color:#5aa7ff' href='/'>Back to the chat</a></p>");
+    ([("content-type", "text/html; charset=utf-8"), ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'"), ("x-content-type-options", "nosniff"),
+      ("referrer-policy", "no-referrer"), ("cache-control", "no-store")], page).into_response()
 }
 
 /// Coding engines (agent user) reach models here with the local MCP token; see relay.rs.

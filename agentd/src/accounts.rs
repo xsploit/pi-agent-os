@@ -25,7 +25,7 @@ const PRESETS: &str = include_str!("accounts.json");
 const CALLBACK: &str = "/oauth/callback";
 const PENDING_S: f64 = 900.0;
 
-struct Pending { created: f64, verifier: String, redirect: String, issuer: String, account: Value }
+struct Pending { created: f64, verifier: String, redirect: String, issuer: String, account: Value, request: String }
 
 pub struct Accounts {
     http: reqwest::Client,
@@ -94,6 +94,24 @@ fn https(u: &str) -> anyhow::Result<reqwest::Url> {
 fn redirect_for(origin: &str, host: &str) -> String {
     let port = reqwest::Url::parse(origin).ok().filter(|u| u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))).and_then(|u| u.port()).unwrap_or(47800);
     format!("http://{host}:{port}{CALLBACK}")
+}
+
+/// What a connect card may offer: a preset, or a remote MCP server by its https address.
+/// Gmail and Outlook with the human's own cloud app, and mail with an app password, need setup
+/// first: the agent offers the services that need none.
+pub fn connectable(service: &str) -> bool {
+    Accounts::presets().as_array().into_iter().flatten().any(|x| x["id"] == service && !["gmail", "outlook", "imap"].contains(&s(x, "kind")))
+        || (service.len() < 500 && https(service).is_ok() && !service.chars().any(|c| c.is_whitespace() || c.is_control()))
+}
+
+/// The web page over Tailscale (https://NAME.TAILNET.ts.net): services that register themselves
+/// can send the browser straight back there, so a phone needs no copy and paste.
+fn tailnet_redirect(origin: &str) -> Option<String> {
+    let u = reqwest::Url::parse(origin).ok()?;
+    let host = u.host_str()?;
+    let ok = u.scheme() == "https" && u.port().is_none() && u.path() == "/" && host.ends_with(".ts.net") && host.split('.').count() >= 4
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then(|| format!("https://{host}{CALLBACK}"))
 }
 
 impl Accounts {
@@ -352,6 +370,7 @@ impl Accounts {
         let mut host = "127.0.0.1";
         let (host_id, nonce);
         let issuer;
+        let mut redirect = None;
         match kind {
             "gmail" | "outlook" => {
                 if s(&a, "client_id").is_empty() { bail!("enter the client ID of your own app first"); }
@@ -363,9 +382,12 @@ impl Accounts {
             "chatgpt" => {
                 for k in ["auth_url", "token_url", "scope", "resource"] { a[k] = preset[k].clone(); }
                 (host_id, nonce) = (self.host_id()?, random());
-                a["client_id"] = json!("dynamic_agent_client");
                 a["nonce"] = json!(nonce);
-                extra = vec![("agent_name_hint", "Pi Agent OS"), ("ext_agent_host_id", &host_id), ("nonce", &nonce)];
+                // the first sign-in registers this app; later ones reuse the client ID OpenAI issued
+                match self.chatgpt_client() {
+                    Some(id) => { a["client_id"] = json!(id); extra = vec![("ext_agent_host_id", &host_id), ("nonce", &nonce)]; }
+                    None => { a["client_id"] = json!("dynamic_agent_client"); extra = vec![("agent_name_hint", "Pi Agent OS"), ("ext_agent_host_id", &host_id), ("nonce", &nonce)]; }
+                }
                 issuer = String::new();
             }
             "mcp" => {
@@ -379,7 +401,8 @@ impl Accounts {
                 let d = self.discover(&url, &challenge).await?;
                 for k in ["auth_url", "token_url", "resource", "scope"] { a[k] = d[k].clone(); }
                 if s(&a, "client_id").is_empty() {
-                    let c = self.register(&d, &redirect_for(s(p, "origin"), host)).await?;
+                    redirect = tailnet_redirect(s(p, "origin"));
+                    let c = self.register(&d, &redirect.clone().unwrap_or_else(|| redirect_for(s(p, "origin"), host))).await?;
                     a["client_id"] = c["client_id"].clone();
                     a["client_secret"] = json!(s(&c, "client_secret"));
                     a["auth_method"] = c["token_endpoint_auth_method"].clone();
@@ -388,7 +411,7 @@ impl Accounts {
             }
             _ => bail!("this account type is added with an app password"),
         }
-        let (state, verifier, redirect) = (random(), random(), redirect_for(s(p, "origin"), host));
+        let (state, verifier, redirect) = (random(), random(), redirect.unwrap_or_else(|| redirect_for(s(p, "origin"), host)));
         let mut url = https(s(&a, "auth_url"))?;
         {
             let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -400,7 +423,7 @@ impl Accounts {
         let mut pend = self.pending.lock().unwrap();
         pend.retain(|_, x| now() - x.created < PENDING_S);
         if pend.len() >= 20 { bail!("too many unfinished sign-ins; try again in a few minutes"); }
-        pend.insert(state, Pending { created: now(), verifier, redirect, issuer, account: a });
+        pend.insert(state, Pending { created: now(), verifier, redirect, issuer, account: a, request: s(p, "request").chars().take(64).collect() });
         Ok(json!({"auth_url": url.as_str()}))
     }
 
@@ -414,8 +437,9 @@ impl Accounts {
         if !g("error").is_empty() { bail!("sign-in was not completed: {}", g("error").chars().take(100).collect::<String>()); }
         if g("code").is_empty() { bail!("the address has no sign-in code"); }
         if s(&p.account, "kind") == "chatgpt" {
-            if ["", "dynamic_agent_client"].contains(&g("client_id")) { bail!("OpenAI did not register this device; start again"); }
-            p.account["client_id"] = json!(g("client_id"));
+            let issued = if ["", "dynamic_agent_client"].contains(&g("client_id")) { s(&p.account, "client_id").to_string() } else { g("client_id").to_string() };
+            if issued == "dynamic_agent_client" { bail!("OpenAI did not register this device; start again"); }
+            p.account["client_id"] = json!(issued);
         }
         let mut form = vec![("grant_type", "authorization_code".to_string()), ("code", g("code").into()), ("redirect_uri", p.redirect.clone()), ("code_verifier", p.verifier.clone())];
         if !s(&p.account, "resource").is_empty() { form.push(("resource", s(&p.account, "resource").into())); }
@@ -427,8 +451,18 @@ impl Accounts {
             let keys = self.get_json("https://auth.openai.com/.well-known/jwks.json").await.context("cannot check OpenAI's signature right now")?;
             let who = id_token(s(&t, "id_token"), &keys, s(&a, "client_id"), s(&a, "nonce"), now())?;
             a["who"] = json!(who["email"].as_str().or(who["sub"].as_str()).unwrap_or("ChatGPT"));
+            let _ = std::fs::write(self.path.with_file_name("chatgpt-client-id"), s(&a, "client_id"));
         }
-        self.add(a).await
+        let mut r = self.add(a).await?;
+        // a connect card in the chat: the task that asked for it goes on
+        if !p.request.is_empty() { r["request"] = json!(p.request); }
+        Ok(r)
+    }
+
+    /// The client ID OpenAI issued at the first ChatGPT sign-in.
+    fn chatgpt_client(&self) -> Option<String> {
+        std::fs::read_to_string(self.path.with_file_name("chatgpt-client-id")).ok().map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty() && t != "dynamic_agent_client" && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
     }
 
     /// Check the new account works, then save it. Reconnecting keeps the human's permissions for unchanged tools.
@@ -583,7 +617,7 @@ mod tests {
             .route("/meta", get(move || async move { Json(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b]})) }))
             .route("/.well-known/oauth-authorization-server", get(move || async move { let i = f2.lock().unwrap().issuer.clone(); Json(json!({"issuer": if i.is_empty() { b2.clone() } else { i }, "authorization_endpoint": format!("{b2}/authorize"), "token_endpoint": format!("{b2}/token"),
                 "registration_endpoint": format!("{b2}/register"), "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"]})) }))
-            .route("/register", post(|Json(r): Json<Value>| async move { assert!(r["redirect_uris"][0].as_str().unwrap().starts_with("http://127.0.0.1:")); Json(json!({"client_id": "me"})) })).with_state(f.clone());
+            .route("/register", post(|Json(r): Json<Value>| async move { let back = r["redirect_uris"][0].as_str().unwrap(); assert!(back.starts_with("http://127.0.0.1:") || back == "https://pi.tail1.ts.net/oauth/callback"); Json(json!({"client_id": "me"})) })).with_state(f.clone());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         (f, base)
     }
@@ -603,6 +637,16 @@ mod tests {
         (a, f, id)
     }
 
+    #[tokio::test] async fn a_card_sign_in_from_the_phone_comes_back_by_itself() {
+        let ((f, base), a) = (fake().await, accounts());
+        let r = a.handle("account.connect", &json!({"url": format!("{base}/mcp"), "title": "Demo", "origin": "https://pi.tail1.ts.net", "request": "item_7"})).await.unwrap();
+        let q: HashMap<String, String> = reqwest::Url::parse(r["auth_url"].as_str().unwrap()).unwrap().query_pairs().into_owned().collect();
+        assert_eq!(q["redirect_uri"], "https://pi.tail1.ts.net/oauth/callback");
+        f.lock().unwrap().challenge = q["code_challenge"].clone();
+        let done = a.finish(&format!("https://pi.tail1.ts.net/oauth/callback?code=c&state={}", q["state"])).await.unwrap();
+        assert_eq!((done["request"].as_str(), done["connected"].is_string()), (Some("item_7"), true));
+        assert!(connectable("composio") && connectable("https://mcp.example.com/mcp") && !connectable("http://mcp.example.com") && !connectable("nope"));
+    }
     #[tokio::test] async fn sign_in_call_and_refresh() {
         let (a, f, id) = connected().await;
         let args = json!({"service": id, "method": "read", "params": {}});
@@ -639,6 +683,12 @@ mod tests {
         assert_eq!(redirect_for("https://evil.example:1", "127.0.0.1"), "http://127.0.0.1:47800/oauth/callback");
     }
 
+    #[test] fn only_this_tailnet_page_gets_the_browser_back() {
+        assert_eq!(tailnet_redirect("https://piagent.tail1234.ts.net").as_deref(), Some("https://piagent.tail1234.ts.net/oauth/callback"));
+        for bad in ["http://piagent.tail1234.ts.net", "https://evil.example", "https://ts.net", "https://a.ts.net", "https://piagent.tail1234.ts.net:444", "https://piagent.tail1234.ts.net.evil.example", "https://x.y.ts.net/path", ""] {
+            assert_eq!(tailnet_redirect(bad), None, "{bad}");
+        }
+    }
     #[tokio::test] async fn gmail_sign_in_uses_the_humans_own_app() {
         let r = accounts().connect(&json!({"preset": "gmail", "client_id": "abc", "client_secret": "x", "origin": "http://127.0.0.1:47800"})).await.unwrap();
         let u = r["auth_url"].as_str().unwrap();

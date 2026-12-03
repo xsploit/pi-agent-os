@@ -80,7 +80,9 @@ fn life_tools() -> Vec<Value> {
           obj(json!({"action": {"type": "string", "enum": ["list", "read", "save"]}, "id": st, "name": st, "description": st, "body": st}), &["action"])),
         f("library", "The human's files. 'fetch' copies a file to ~/library and returns the path; 'save' adds a file from your home so the human can download it.",
           obj(json!({"action": {"type": "string", "enum": ["list", "fetch", "save"]}, "id": st, "path": st}), &["action"])),
-        f("connectors", "Connected services and accounts (email, Slack, MCP services...). Without `service`: what is connected. With it: that service's methods, params and permissions. To connect one, ask the human to open Settings.", obj(json!({"service": st}), &[])),
+        f("connectors", "Connected services and accounts (email, Slack, MCP services...). Without `service`: what is connected. With it: that service's methods, params and permissions. To connect a new one use connect_account.", obj(json!({"service": st}), &[])),
+        f("connect_account", "Put a card in the chat that lets the human connect a service with one tap: they sign in on the service's own page, you never see a password, and you are called again once it is connected. For Gmail, Google Calendar, Drive and most other apps without any setup use composio (or zapier, pipedream). End your turn after calling it.",
+          obj(json!({"service": {"type": "string", "description": "id from the list connectors shows (composio, notion, todoist, chatgpt...) or a remote MCP server's https address from its official docs"}, "reason": st}), &["service", "reason"])),
         f("text_draft", "Prepare a text message (SMS). You cannot send texts: the human gets a card, opens it on their phone and presses send themselves. Never say it was sent.", obj(json!({"to": {"type": "string", "description": "phone number"}, "name": st, "body": st}), &["to", "body"])),
         f("document", "Make a Word (docx), PDF, PowerPoint (pptx) or Excel (xlsx) file and put it in the human's library. docx/pdf: title + markdown. pptx: title, subtitle, slides [{title, bullets, notes, table}]. xlsx: sheets [{name, columns, rows}] (a formula cell is {\"formula\": \"=SUM(A1:A3)\"}).",
           obj(json!({"format": {"type": "string", "enum": ["docx", "pdf", "pptx", "xlsx"]}, "name": {"type": "string", "description": "file name without ending"}, "title": st, "subtitle": st, "markdown": st,
@@ -483,8 +485,9 @@ impl Run {
                         "methods": x["methods"].as_array().into_iter().flatten().map(|m| m["name"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>())
                 } else { all.into_iter().find(|x| x["id"] == g("service")).context("no such service")? };
                 // what is not connected yet can still be added: the human signs in, never you
-                let addable = crate::accounts::Accounts::presets().as_array().into_iter().flatten().filter_map(|p| p["title"].as_str().map(String::from)).collect::<Vec<_>>().join(", ");
-                format!("{}\n{text}\n{}\nThe human can add any of these under Settings > Accounts and signs in there themselves: {addable}. Gmail works either through \"Mail (app password)\" (simplest: Google Account > Security > 2-Step Verification on > App passwords) or through \"Gmail\" with their own Google Cloud sign-in app.",
+                let addable = crate::accounts::Accounts::presets().as_array().into_iter().flatten().filter(|p| crate::accounts::connectable(p["id"].as_str().unwrap_or("")))
+                    .filter_map(|p| Some(format!("{} ({})", p["id"].as_str()?, p["title"].as_str()?))).collect::<Vec<_>>().join(", ");
+                format!("{}\n{text}\n{}\nNot connected yet but possible, with connect_account and the id: {addable}. For Gmail, Google Calendar or Drive use composio: there is no direct Google option that works without setup.",
                     crate::broker::EXT_OPEN, crate::broker::EXT_CLOSE)
             }
             "text_draft" => {
@@ -493,6 +496,15 @@ impl Run {
             }
             "document" => self.make_document(&mut c, a).await?,
             "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
+            "connect_account" => {
+                let id = g("service").trim();
+                if ["gmail", "outlook", "imap"].contains(&id) { anyhow::bail!("{id} needs setup by the human first; for mail without any setup use composio"); }
+                let preset = crate::accounts::Accounts::presets().as_array().into_iter().flatten().find(|x| x["id"] == id).cloned()
+                    .or_else(|| id.starts_with("https://").then(|| json!({"title": reqwest::Url::parse(id).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| id.into())})))
+                    .with_context(|| "unknown service; call connectors to see the ids that can be added, or give an MCP server's https address")?;
+                c.call("item.add", json!({"kind": "secret_request", "title": preset["title"], "data": {"name": "CONNECT", "connect": id, "reason": g("reason"), "chat": self.chat}})).await?;
+                format!("The human sees a card to connect {}. Once they sign in you are called again and its tools show up in connectors. End your turn now.", preset["title"].as_str().unwrap_or(id))
+            }
             "request_secret" => {
                 c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "login": a["login"] == true, "chat": self.chat, "tools": a["tools"], "hosts": a["hosts"]}})).await?;
                 let n = g("name");
