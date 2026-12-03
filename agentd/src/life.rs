@@ -415,7 +415,7 @@ impl Broker {
             m if m.starts_with("account.") => {
                 need_human()?;
                 let r = self.accounts.handle(m, p).await?;
-                self.emit(json!({"event": "accounts"}));
+                if m != "account.presets" { self.emit(json!({"event": "accounts"})); } // reading the list changes nothing
                 r
             }
 
@@ -820,6 +820,18 @@ mod tests {
         assert!(b.handle(&pi(), "chat.delete", json!({"id": "main"})).await.is_err());
         assert_eq!(b.handle(&pi(), "search", json!({"query": "side"})).await.unwrap()["messages"].as_array().unwrap().len(), 1);
         assert!(b.handle(&pi(), "search", json!({"query": "%"})).await.unwrap()["messages"].as_array().unwrap().is_empty());
+    }
+
+    /// The Settings page reloads on an "accounts" event, so a read that sends one makes it reload forever.
+    #[tokio::test] async fn reading_settings_announces_no_change() {
+        let b = broker();
+        let mut events = b.events.subscribe();
+        for m in ["account.list", "account.presets", "prefs.get", "provider.list", "rules.list", "secrets.catalog", "job.list", "connector.list", "status", "audit.tail"] {
+            b.handle(&pi(), m, json!({})).await.unwrap();
+            assert!(events.try_recv().is_err(), "{m} sent an event");
+        }
+        b.emit(json!({"event": "accounts"}));
+        assert!(events.try_recv().is_ok());
     }
 
     #[tokio::test] async fn agent_skills_need_a_human() {
