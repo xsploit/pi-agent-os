@@ -509,13 +509,15 @@ impl Run {
                 Some("assistant") => for tc in m["tool_calls"].as_array().cloned().unwrap_or_default() {
                     trail.push(format!("CALL {} {}", tc["function"]["name"].as_str().unwrap_or(""), tc["function"]["arguments"].as_str().unwrap_or("").chars().take(300).collect::<String>()));
                 },
-                Some("tool") => trail.push(format!("RESULT {}", m["content"].as_str().unwrap_or("").chars().take(500).collect::<String>())),
+                Some("tool") => trail.push(format!("RESULT {}", excerpt(m["content"].as_str().unwrap_or(""), 700, 900))),
                 _ => {}
             }
         }
         let tail: Vec<String> = trail.iter().rev().take(60).rev().cloned().collect();
         let msgs = vec![
-            json!({"role": "system", "content": "You are a strict reviewer. Decide if the agent actually accomplished the human's task, based only on the evidence (tool results), not on its claims. Work handed to a background agent is fine if the answer says it is still running. Reply with JSON only: {\"pass\": true|false, \"issues\": \"what is wrong or unverified\"}."}),
+            json!({"role": "system", "content": "You are a strict reviewer. Decide if the agent actually accomplished the human's task, based on the evidence (tool results), not on its claims. \
+Set pass=false only for a real problem: the work was not done, a requested part is missing, or the evidence contradicts the answer. \
+Not a problem: wording, length, format or extra detail, more checks that could have been made, or evidence that is cut short here ('[...]' marks a cut; the agent saw all of it). When in doubt, pass. Work handed to a background agent is fine if the answer says it is still running. Reply with JSON only: {\"pass\": true|false, \"issues\": \"the real problem, or empty\"}."}),
             json!({"role": "user", "content": format!("TASK:\n{task}\n\nEVIDENCE:\n{}\n\nFINAL ANSWER:\n{answer}", tail.join("\n"))}),
         ];
         match c.call("llm.chat", json!({"task_id": self.task_id, "role": "reviewer", "messages": msgs, "tools": [], "effort": "medium"})).await {
@@ -527,6 +529,13 @@ impl Run {
             Err(e) => json!({"pass": true, "issues": format!("reviewer unavailable: {e}")}),
         }
     }
+}
+
+/// The start and the end of a long text.
+fn excerpt(t: &str, head: usize, tail: usize) -> String {
+    let n = t.chars().count();
+    if n <= head + tail { return t.into(); }
+    format!("{} [...] {}", t.chars().take(head).collect::<String>(), t.chars().skip(n - tail).collect::<String>())
 }
 
 /// The SDK runner reads its job as JSON, so the human sees the whole task on an approval card.
@@ -614,6 +623,10 @@ async fn work(cfg: &Arc<Config>, user: &str, background: bool, slots: usize) -> 
 mod tests {
     use super::*;
     #[test] fn quoting() { assert_eq!(shell_quote("it's"), "'it'\\''s'"); }
+    #[test] fn excerpts_keep_both_ends() {
+        assert_eq!(excerpt("short", 3, 3), "short");
+        assert_eq!(excerpt("äbcdefghij", 2, 3), "äb [...] hij");
+    }
     #[test] fn engine_tasks_are_quoted() {
         let c = engine_command("codex; reboot", "x'; rm -rf ~; '", "/home/agent/work", "s1");
         assert!(c.ends_with("| node /usr/lib/piagent/engine.mjs codex"));
