@@ -38,13 +38,21 @@ fn token_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// The Tailscale identity comes with every request from the human's browser, also ones another
+/// website starts. Those name their own origin; only our own page may use the identity.
+fn same_site(h: &HeaderMap) -> bool {
+    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin_ok = match get("origin") { "" => true, o => o.split_once("://").map(|(_, host)| host == get("host")).unwrap_or(false) };
+    origin_ok && ["", "same-origin", "none"].contains(&get("sec-fetch-site"))
+}
+
 fn human(w: &Web, h: &HeaderMap, query_token: Option<&str>) -> Option<Caller> {
     let b = &w.b;
     let t = bearer(h);
     if (!t.is_empty() && token_eq(&t, &b.web_token)) || query_token.map(|q| token_eq(q, &b.web_token)).unwrap_or(false) { return Some(Caller::Human("web".into())); }
     // tailscale serve adds these headers; trusted only on the root-only unix
     // socket that tailscaled proxies to (a local process could forge them on TCP)
-    if !w.trust_tailscale { return None; }
+    if !w.trust_tailscale || !same_site(h) { return None; }
     if let Some(login) = h.get("tailscale-user-login").and_then(|v| v.to_str().ok()) {
         let allowed = b.cfg.get("general.tailscale_users").and_then(|v| v.as_array()).map(|a| a.iter().any(|x| x.as_str() == Some(login))).unwrap_or(false);
         if allowed { return Some(Caller::Human(format!("tailscale:{login}"))); }
@@ -207,6 +215,14 @@ pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn other_websites_cannot_use_the_tailscale_identity() {
+        let h = |kv: &[(&'static str, &'static str)]| { let mut m = HeaderMap::new(); for (k, v) in kv { m.insert(*k, v.parse().unwrap()); } m };
+        assert!(same_site(&h(&[("host", "pi.ts.net")])));
+        assert!(same_site(&h(&[("host", "pi.ts.net"), ("origin", "https://pi.ts.net"), ("sec-fetch-site", "same-origin")])));
+        for bad in [&[("host", "pi.ts.net"), ("origin", "https://evil.example")][..], &[("host", "pi.ts.net"), ("origin", "null")], &[("host", "pi.ts.net"), ("sec-fetch-site", "cross-site")],
+                    &[("host", "pi.ts.net"), ("origin", "https://pi.ts.net.evil.example")]] { assert!(!same_site(&h(bad)), "{bad:?}"); }
+    }
 
     #[test]
     fn novnc_paths_stay_inside_the_package() {

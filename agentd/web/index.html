@@ -1773,7 +1773,13 @@ function bind() {
 window.addEventListener('hashchange', () => {
   if (new URLSearchParams(location.hash.slice(1)).has('token')) location.reload();
 });
-if (state.token) {
+// On the tailnet address the sign-in is Tailscale's, so no key is needed (http.rs checks it).
+async function tailnetSignIn() {
+  if (state.token || !location.hostname.endsWith('.ts.net')) return;
+  const response = await fetch('/api/rpc', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({method:'profile.get', params:{}})}).catch(() => null);
+  if (response?.ok) state.token = 'tailnet';
+}
+function start() {
   $('app').hidden = false;
   bind();
   drawComposer();
@@ -1782,7 +1788,8 @@ if (state.token) {
   selectPage('Chat');
   setProfile(state.profileOpen);
   connect();
-} else $('auth').hidden = false;
+}
+tailnetSignIn().then(() => { if (state.token) start(); else $('auth').hidden = false; });
 </script>
 </body>
 </html>
