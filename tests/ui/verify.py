@@ -165,6 +165,14 @@ with sync_playwright() as pw:
         page.locator('#content').get_by_role('button',name='Search',exact=True).click()
         page.get_by_role('heading', name='Messages',exact=True).wait_for()
         page.close()
+    # a paired phone: only its saved key, no token in the address; the app opens, not the pairing screen
+    phone = browser.new_page(viewport={'width':390,'height':844})
+    phone.on('pageerror', lambda e: errors.append(str(e)))
+    phone.add_init_script("localStorage.setItem('piagent-device-key', 'ui-mock')")
+    phone.goto('http://127.0.0.1:47803/')
+    phone.locator('#app').wait_for(state='visible')
+    assert phone.get_by_text('Pair this phone').count() == 0
+    phone.close()
     browser.close()
 print(out)
 print('Console errors:', errors)

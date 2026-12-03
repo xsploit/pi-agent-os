@@ -152,6 +152,8 @@ a.button{display:inline-block;padding:8px 14px;border-radius:999px;background:#0
 <script>
 const $ = id => document.getElementById(id);
 const tokenKey = 'piagent.web.token';
+// defined before `state` reads the token, or the paired phone's key is never found
+const deviceKey = 'piagent-device-key';
 const state = {
   token: readToken(), stream: null, retry: 1000, connected: false,
   page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
@@ -167,7 +169,6 @@ function el(tag, className, value) {
   if (value != null) node.textContent = asText(value);
   return node;
 }
-const deviceKey = 'piagent-device-key';
 function readToken() {
   const params = new URLSearchParams(location.hash.slice(1));
   const incoming = params.get('token');
