@@ -49,7 +49,7 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 | Feed, Ideas, Goals with subgoals, Library (spaces, files, skills), profile panel, SOUL/MEMORY | built, UI tested on mock data |
 | Memory upkeep, ideas, dreaming, skill review, feed writer, heartbeat | built; output validation tested; never run against a real model |
 | Live agent screen | works in the VM through the web UI; takeover not tested |
-| Call / dictation | live calls through Fish Audio (Drama 3 or Live 3, `voice.rs`), tested with a real call from a recorded voice, including handing work to the agent; not tested with a real microphone or on a phone. Without a Fish key: browser speech APIs. Browsers require HTTPS or localhost |
+| Call / dictation | live calls through Fish Audio (Drama 3 or Live 3, `voice.rs`), tested with a real call from a recorded voice, including handing work to the agent; not tested with a real microphone or on a phone. Without a Fish key: browser speech APIs. Browsers require HTTPS or localhost. Second engine: Codex live voice (`codex_voice.rs`, experimental), proven against real Codex 0.172.0 on a PC with the same settings, not yet signed in on a Pi |
 | Connectors | framework + Slack, GitHub, Notion, Todoist; request building tested, no real account connected |
 | Gmail and Outlook | built: sign-in with the human's own app registration, or app-password IMAP/SMTP (Gmail, iCloud); tests use fake servers, no real account connected |
 | Remote MCP services with click-to-sign-in | built: discovery, self-registration, PKCE, refresh, pinned tools; tested against a fake service, no real service connected |

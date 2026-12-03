@@ -1104,21 +1104,31 @@ function drawModels(target) {
       acts:[button('Change', () => roleDialog(role, all)), ...(role.custom ? [button('Use default', () => change('role.set', {id:role.id, provider:''}))] : [])]})));
   });
 }
+const voiceNames = {'drama-3':'Fish Audio, Drama 3', 'live-3':'Fish Audio, Live 3', codex:'Codex (ChatGPT plan, experimental)'};
 function drawVoice(target) {
   return section(target, 'voice.status', {}, voice => {
-    const key = button(voice.ready ? 'Replace key' : 'Add Fish Audio key', () => editor('Fish Audio key', {key:['API key (stored on this device, never shown again)', '', 'password']}, values => change('voice.key', values)));
-    if (!voice.ready) return target.append(card(el('p', 'muted copy', 'Calls use the browser’s own voice. Add a Fish Audio key for live calls.'), key));
-    target.append(card(el('p', '', 'Live calls through Fish Audio, ' + (voice.engine === 'live-3' ? 'Live 3' : 'Drama 3')), el('p', 'muted small', voice.voice_id ? 'Voice ' + voice.voice_id : 'Default voice'),
-      row(button('Change voice', () => voiceDialog(voice)), key, remove('Remove key', 'voice.key', {key:''}))));
+    const key = button(voice.fish ? 'Replace Fish key' : 'Add Fish Audio key', () => editor('Fish Audio key', {key:['API key (stored on this device, never shown again)', '', 'password']}, values => change('voice.key', values)));
+    const codex = button(voice.codex ? 'Sign in to Codex again' : 'Sign in to Codex', async () => {
+      const login = await rpc('voice.codex_login');
+      const link = el('a', '', login.url);
+      link.href = login.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      dialog('Sign in to Codex', el('p', 'copy', 'Open this page, sign in with ChatGPT and type the code. The code works for 15 minutes.'), link, el('h3', '', login.code));
+    });
+    const chosen = voice.engine === 'codex' ? voice.codex_voice : voice.voice_id;
+    target.append(card(el('p', '', voice.ready ? 'Live calls through ' + voiceNames[voice.engine] : voiceNames[voice.engine] + ' is not set up; calls use the browser’s own voice where possible'),
+      el('p', 'muted small', chosen ? 'Voice ' + chosen : 'Default voice'),
+      row(button('Change voice', () => voiceDialog(voice)), key, ...(voice.fish ? [remove('Remove Fish key', 'voice.key', {key:''})] : []), codex)));
   });
 }
 async function voiceDialog(voice) {
   const engine = el('select');
-  engine.append(new Option('Drama 3 (acted, expressive)', 'drama-3'), new Option('Live 3', 'live-3'));
+  engine.append(...Object.entries(voiceNames).map(([value, title]) => new Option(title, value)));
   engine.value = voice.engine;
   const engineLabel = el('label', '', 'Voice model');
   engineLabel.append(engine);
-  const id = field('Fish voice id (empty = default)', voice.voice_id);
+  const id = field('Voice (empty = default)', '');
   const options = el('datalist');
   options.id = 'voice-options';
   id.input.setAttribute('list', options.id);
@@ -1127,7 +1137,15 @@ async function voiceDialog(voice) {
     $('dialog').close();
     await refreshPage();
   }, 'primary'));
-  options.append(...(await rpc('voice.list')).map(entry => new Option(entry.title, entry.id)));
+  const load = async () => {
+    const wanted = engine.value;
+    id.input.value = wanted === 'codex' ? voice.codex_voice : voice.voice_id;
+    options.replaceChildren();
+    const rows = await rpc('voice.list', {engine:wanted}).catch(() => []);
+    if (engine.value === wanted) options.replaceChildren(...rows.map(entry => new Option(entry.title, entry.id)));
+  };
+  engine.onchange = load;
+  await load();
 }
 function drawPrefs(target) {
   return section(target, 'prefs.get', {}, prefs => {
@@ -1367,12 +1385,11 @@ function dictate() {
 }
 async function openCall() {
   const voice = await rpc('voice.status').catch(() => ({}));
-  if (voice.ready) return liveCall();
-  if (!voiceSupported()) return dialog('Call', el('p', 'copy', 'Add a Fish Audio key under Settings > Voice to call ' + profileName() + '.'));
+  if (voice.ready) return liveCall(voice.engine === 'codex' ? connectCodex : connectFish, voice.engine === 'codex' ? 'OpenAI' : 'Fish Audio');
+  if (voice.engine === 'codex' || !voiceSupported()) return dialog('Call', el('p', 'copy', 'Set up a voice under Settings > Voice to call ' + profileName() + '.'));
   browserCall();
 }
-// Fish runs the conversation; real work goes to the agent through one tool (agentd/src/voice.rs).
-async function liveCall() {
+async function liveCall(connect, service) {
   const status = el('p', 'muted', 'Connecting…');
   status.setAttribute('role', 'status');
   const log = el('div', 'stack');
@@ -1383,12 +1400,45 @@ async function liveCall() {
     mute.textContent = call.session?.micMuted ? 'Unmute' : 'Mute';
     mute.setAttribute('aria-pressed', String(Boolean(call.session?.micMuted)));
   });
-  const note = el('p', 'small muted', 'What you say goes to Fish Audio. ' + profileName() + ' still asks on screen before risky actions.');
+  const note = el('p', 'small muted', 'What you say goes to ' + service + '. ' + profileName() + ' still asks on screen before risky actions.');
   dialog('Call with ' + profileName(), status, log, row(mute, button('End call', () => $('dialog').close(), 'danger')), note);
-  const say = (who, text) => {
+  call.say = (who, text) => {
     log.append(el('p', 'copy', who + ': ' + text.replace(/\[[^\]]{1,48}\]/g, '').trim()));
     while (log.children.length > 6) log.firstChild.remove();
   };
+  try {
+    await connect(call);
+    if (state.call !== call) return closeLive(call);
+    if (status.textContent === 'Connecting…') status.textContent = 'Listening…';
+  } catch (error) {
+    if (state.call === call) { status.textContent = error.message; endCall(); } else closeLive(call);
+  }
+}
+// Codex answers our WebRTC offer; its tool calls go through the broker (agentd/src/codex_voice.rs).
+async function connectCodex(call) {
+  const peer = new RTCPeerConnection();
+  const player = new Audio();
+  const mic = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}}).catch(error => { peer.close(); throw error; });
+  call.session = {micMuted:false,
+    async setMicMuted(muted) { mic.getTracks().forEach(track => { track.enabled = !muted; }); this.micMuted = muted; },
+    async end() { mic.getTracks().forEach(track => track.stop()); player.pause(); peer.close(); }};
+  peer.createDataChannel('oai-events');
+  mic.getTracks().forEach(track => peer.addTrack(track, mic));
+  peer.ontrack = event => { player.srcObject = event.streams[0]; player.play().catch(error => { call.status.textContent = error.message; }); };
+  peer.onconnectionstatechange = () => { if (peer.connectionState === 'failed' && state.call === call) { call.status.textContent = 'The connection was lost.'; endCall(); } };
+  await peer.setLocalDescription(await peer.createOffer());
+  call.token = await rpc('voice.start', {sdp:peer.localDescription.sdp});
+  if (state.call === call) await peer.setRemoteDescription({type:'answer', sdp:call.token.sdp});
+}
+function voiceEvent(entry) {
+  const call = state.call;
+  if (!call?.token || call.token.session_id !== entry.session) return;
+  if (entry.ended !== undefined) { call.status.textContent = entry.ended ? 'Call ended: ' + entry.ended : 'Call ended.'; return endCall(); }
+  call.say(entry.role === 'user' ? 'You' : entry.role === 'tool' ? 'Using' : profileName(), entry.text);
+}
+// Fish runs the conversation; real work goes to the agent through one tool (agentd/src/voice.rs).
+async function connectFish(call) {
+  const {say, status} = call;
   const ask = async ({request}) => {
     const task = await rpc('voice.ask', {session:call.token.session_id, request, heard:call.heard.slice(-4).join(' / ').slice(-4000), chat:call.chat});
     call.heard = [];
@@ -1401,10 +1451,9 @@ async function liveCall() {
     call.waiting.set(task.id, text => { if (state.call === call) call.session.sendUserMessage(LATE + text, {audio:true}); });
     return 'Still working on it. An approval may be waiting on the screen. The answer will follow by itself; keep talking meanwhile.';
   };
-  try {
     const [{AgentSession}, token] = await Promise.all([import('/voice/sdk.js'), rpc('voice.start', {timezone:Intl.DateTimeFormat().resolvedOptions().timeZone})]);
     call.token = token;
-    if (state.call !== call) return rpc('voice.end', {session:token.session_id});
+    if (state.call !== call) return;
     const session = await AgentSession.start({sessionToken:token, clientTools:{pi_ask_agent:ask}, clientToolTimeoutMs:115000, callbacks:{
       onMessage: ({role, text}) => {
         if (!text || text.startsWith(LATE)) return;
@@ -1416,11 +1465,6 @@ async function liveCall() {
       onDisconnect: () => { if (state.call === call) { status.textContent = 'Call ended.'; endCall(); } }
     }});
     call.session = session;
-    if (state.call !== call) return closeLive(call);
-    status.textContent = 'Listening…';
-  } catch (error) {
-    if (state.call === call) { status.textContent = error.message; endCall(); }
-  }
 }
 const LATE = '[Answer from pi_ask_agent, information only. Tell the caller:] ';
 function finishLiveTask(task) {
@@ -1585,6 +1629,7 @@ function handleEvent(entry) {
       if (entry.kind === 'space') loadPins();
       if (({Feed:'feed', Ideas:'idea', Library:kinds[state.library], Chat:'secret_request'})[state.page] === entry.kind) refreshPage();
       return;
+    case 'voice': return voiceEvent(entry);
     case 'prefs':
     case 'accounts': return state.page === 'Settings' ? refreshPage() : undefined;
     case 'chats':

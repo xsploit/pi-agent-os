@@ -50,7 +50,7 @@ fi
 
 if ! as_agent test -x /home/agent/.local/bin/claude || ! as_agent test -x /home/agent/.local/bin/codex; then
 	echo "piagent-firstboot: installing Claude Code and Codex."
-	as_agent npm install -g --prefix /home/agent/.local @anthropic-ai/claude-code @openai/codex
+	as_agent npm install -g --prefix /home/agent/.local @anthropic-ai/claude-code @openai/codex@0.172.0
 fi
 # The SDKs behind run_coding_engine (engine.mjs), pinned together with the code that uses them.
 if ! as_agent test -d /home/agent/.local/lib/engines/node_modules/@openai/codex-sdk; then

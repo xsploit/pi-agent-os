@@ -6,6 +6,7 @@
 mod accounts;
 mod brain;
 mod broker;
+mod codex_voice;
 mod config;
 mod connectors;
 mod ctl;
