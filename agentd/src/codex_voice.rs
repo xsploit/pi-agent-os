@@ -93,6 +93,14 @@ impl Broker {
         Ok(json!(r?["voices"]["v3"].as_array().into_iter().flatten().map(|v| json!({"id": v, "title": v})).collect::<Vec<_>>()))
     }
 
+    /// How much of the ChatGPT plan's Codex quota is used, as Codex reports it.
+    pub async fn codex_limits(&self) -> anyhow::Result<Value> {
+        let mut c = Server::start(self).await?;
+        let r = c.ask("account/rateLimits/read", json!({})).await;
+        c.end().await;
+        Ok(r?["rateLimits"].clone())
+    }
+
     /// Codex's device sign-in: the human opens the page and types the code.
     pub async fn codex_login(self: &Arc<Self>) -> anyhow::Result<Value> {
         self.codex_end("").await;

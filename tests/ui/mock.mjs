@@ -112,6 +112,10 @@ function submit(params) {
 }
 function rpc(method, p) {
   switch (method) {
+    case 'combo.list': return [{id:'deepseek', title:'DeepSeek only', about:'Cheapest.', own:false, active:true}, {id:'best', title:'Best models', about:'Costs the most.', own:false, active:false}];
+    case 'combo.use': return {ok:true};
+    case 'smart.get': return {on:false, model:'', keep:20, signed_in:true, using:false};
+    case 'usage.get': return {gateway:{left:17.225}, fish:{left:13.4}, plan:{left:62, limits:{}}, day:[{model:'m', calls:3, cost:0.0123}], month:[{model:'m', calls:40, cost:1.5}]};
     case 'voice.status': return {ready:true, fish:true, codex:false, engine:'drama-3', voice_id:'demo-voice', codex_voice:''};
     case 'prefs.get': return {quiet_from:'22:00', quiet_to:'08:00', daily_limit:3, notes:'', quiet_now:false, held:2};
     case 'prefs.set': return {ok:true};

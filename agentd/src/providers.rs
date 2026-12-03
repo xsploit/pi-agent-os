@@ -30,7 +30,7 @@ impl Broker {
         all
     }
 
-    fn role_choice(&self, role: &str) -> Option<(String, String)> {
+    pub fn role_choice(&self, role: &str) -> Option<(String, String)> {
         let v: Value = serde_json::from_str(&self.setting(&format!("role:{role}"))).ok()?;
         Some((v["provider"].as_str()?.into(), v["model"].as_str()?.into()))
     }
@@ -44,6 +44,15 @@ impl Broker {
         if t.kind == "chatgpt" { t.key = self.accounts.chatgpt_token().await?; }
         Ok(t)
     }
+
+    /// The ChatGPT plan with one given model (smart mode).
+    pub async fn plan_target(&self, model: &str) -> anyhow::Result<crate::llm::Target> {
+        let all = self.providers();
+        let base = s(all.get("chatgpt").context("no chatgpt provider")?, "base_url").trim_end_matches('/').to_string();
+        Ok(crate::llm::Target { provider: "chatgpt".into(), kind: "chatgpt".into(), base, key: self.accounts.chatgpt_token().await?, model: model.into() })
+    }
+
+    pub fn provider_ready(&self, id: &str) -> bool { self.providers().get(id).map(|v| self.ready(v)).unwrap_or(false) }
 
     fn ready(&self, p: &Value) -> bool {
         if p["kind"] == "chatgpt" { return self.accounts.has_chatgpt(); }

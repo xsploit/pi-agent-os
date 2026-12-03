@@ -1086,6 +1086,42 @@ function drawAccounts(target) {
       .map(preset => button(preset.title, () => connectDialog(preset)))))
   ]);
 }
+function drawCombos(target) {
+  return section(target, 'combo.list', {}, async combos => {
+    target.append(list2(combos.map(combo => entryRow({icon:glyph(combo.active ? 'Done' : 'Identity'), chip:'chip round', title:combo.title, sub:combo.active ? 'In use now' : combo.about,
+      acts:[...(combo.active ? [] : [button('Use', () => change('combo.use', {id:combo.id}))]), ...(combo.own ? [remove('Delete', 'combo.remove', {id:combo.id})] : [])]}))),
+      button('Save current models as a combo', () => editor('Save combo', {title:['Name', '']}, values => change('combo.save', values))));
+    await section(target, 'smart.get', {}, smart => target.append(card(el('p', '', smart.on ? 'Smart mode is on' : 'Smart mode is off'),
+      el('p', 'muted small', smart.on ? (smart.using ? 'Using your ChatGPT plan (' + smart.model + ') now; the combo takes over when it runs low.' : 'Your ChatGPT plan is low or resting, so the combo above is used.')
+        : smart.signed_in ? 'Uses your ChatGPT plan while it has quota left, and the combo above otherwise.' : 'Sign in with ChatGPT plan under Accounts to use your plan first and the combo as backup.'),
+      ...(smart.signed_in ? [button(smart.on ? 'Change' : 'Turn on', () => smartDialog(smart)), ...(smart.on ? [button('Turn off', () => change('smart.set', {...smart, on:false}))] : [])] : []))));
+  });
+}
+async function smartDialog(smart) {
+  const model = field('Plan model', smart.model);
+  const options = el('datalist');
+  options.id = 'smart-options';
+  model.input.setAttribute('list', options.id);
+  const keep = field('Stop using the plan when less than this % is left', smart.keep, 'number');
+  dialog('Smart mode', model.wrapper, options, keep.wrapper, el('p', 'muted small', 'The percentage is known only when Codex is signed in too (Voice). Otherwise the plan is used until it refuses, then rested for 30 minutes.'),
+    button('Save', async () => { await rpc('smart.set', {on:true, model:model.input.value, keep:Number(keep.input.value)}); $('dialog').close(); await refreshPage(); }, 'primary'));
+  options.append(...(await rpc('provider.models', {id:'chatgpt'}).catch(() => [])).map(id => new Option(id, id)));
+}
+function drawUsage(target) {
+  return section(target, 'usage.get', {}, usage => {
+    const money = entry => entry.error ? 'unknown (' + entry.error + ')' : '$' + entry.left.toFixed(2) + ' left';
+    const total = rows => '$' + rows.reduce((sum, row) => sum + (row.cost || 0), 0).toFixed(2);
+    const facts = [usage.gateway && 'AI Gateway: ' + money(usage.gateway), usage.fish && 'Fish Audio: ' + money(usage.fish),
+      usage.plan ? 'ChatGPT plan (Codex): ' + (usage.plan.error ? 'unknown (' + usage.plan.error + ')' : usage.plan.left == null ? 'no limit reported' : usage.plan.left + '% left') : 'ChatGPT plan (Codex): not signed in'];
+    target.append(card(...facts.filter(Boolean).map(fact => el('p', '', fact)), el('p', 'muted small', 'Spent on tasks: ' + total(usage.day) + ' in 24 hours, ' + total(usage.month) + ' in 30 days. Calls the provider gives no price for count as $0.'),
+      ...(usage.month.length ? [disclosure('By model, 30 days', ...usage.month.map(row => el('p', 'small', row.model + ': $' + (row.cost || 0).toFixed(3) + ', ' + row.calls + ' calls')))] : [])));
+  });
+}
+function list2(rows) {
+  const box = el('div', 'stack');
+  box.append(...rows);
+  return box;
+}
 function drawModels(target) {
   const roles = el('div', 'stack');
   const providers = el('div', 'stack');
@@ -1197,6 +1233,8 @@ function connectorCard(connector) {
 }
 function drawSettings(target) {
   const accounts = group(target, 'Accounts');
+  const usage = group(target, 'Usage left');
+  const combos = group(target, 'Model combos');
   const roles = group(target, 'Models');
   const voice = group(target, 'Voice');
   const prefs = group(target, 'Interruptions');
@@ -1210,7 +1248,7 @@ function drawSettings(target) {
   events.id = 'os-events';
   drawOsEvents();
   return Promise.all([
-    drawAccounts(accounts), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
+    drawAccounts(accounts), drawUsage(usage), drawCombos(combos), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
     section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
       card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
         remove('Remove rule', 'rules.delete', {id:rule.id})))),

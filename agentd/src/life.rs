@@ -426,6 +426,9 @@ impl Broker {
             // ---- model providers and which model each role uses (providers.rs)
             m if m.starts_with("provider.") || m.starts_with("role.") => { need_human()?; self.handle_providers(m, p).await? }
 
+            // ---- model combos, smart mode, usage (combos.rs)
+            m if ["combo.", "smart.", "usage."].iter().any(|x| m.starts_with(x)) => { need_human()?; self.handle_combos(m, p).await? }
+
             // ---- live voice calls (voice.rs)
             m if m.starts_with("voice.") => { need_human()?; self.handle_voice(m, p).await? }
 
@@ -787,6 +790,7 @@ Start with 'URGENT:' only if waiting until tomorrow would do real harm. If nothi
 /// Runs due jobs one at a time. Model-backed jobs are skipped when the human said nothing
 /// new since their last run (briefings: when no goal has news), so an idle Pi costs nothing.
 pub async fn scheduler(b: Arc<Broker>) {
+    tokio::spawn(crate::combos::watch_plan(b.clone()));
     tokio::time::sleep(Duration::from_secs(120)).await;
     loop {
         for j in JOBS {

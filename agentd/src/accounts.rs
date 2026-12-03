@@ -194,6 +194,7 @@ impl Accounts {
         let id = self.all.lock().unwrap().iter().find(|(_, a)| a["kind"] == "chatgpt").map(|(k, _)| k.clone());
         self.token(&id.context("nobody signed in with ChatGPT yet (Settings > Accounts)")?, false).await
     }
+    #[cfg(test)] pub fn test_add_chatgpt(&self) { self.all.lock().unwrap().insert("c".into(), json!({"kind": "chatgpt"})); }
     pub fn has_chatgpt(&self) -> bool { self.all.lock().unwrap().values().any(|a| a["kind"] == "chatgpt") }
 
     /// Working mailboxes whose owner lets the agent list mail: (id, address).

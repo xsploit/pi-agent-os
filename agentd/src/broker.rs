@@ -380,6 +380,13 @@ impl Broker {
         let mut tried = vec![];
         let r = loop {
             tried.push(role.clone());
+            if let Some(model) = self.smart_model(&role) {
+                let r = match self.plan_target(&model).await {
+                    Ok(t) => crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, p["effort"].as_str()).await,
+                    Err(e) => Err(e),
+                };
+                match r { Ok(r) => break r, Err(e) => self.smart_refused(&format!("{e:#}")) }
+            }
             let attempt = match self.target(&role).await {
                 Ok(t) => crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, p["effort"].as_str()).await,
                 Err(e) => Err(e),
