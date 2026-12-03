@@ -23,6 +23,8 @@ const DESKTOP_VNC: &str = "127.0.0.1:5901";
 const BROWSER_VNC: &str = "127.0.0.1:5902";
 
 const UI: &str = include_str!("../web/index.html");
+/// Fish Audio agent client with LiveKit (Apache-2.0), loaded only when a voice call starts.
+const VOICE_SDK: &str = include_str!("../web/vendor/fish-agent-client.js");
 
 fn bearer(h: &HeaderMap) -> String {
     h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string()
@@ -51,6 +53,7 @@ fn human(w: &Web, h: &HeaderMap, query_token: Option<&str>) -> Option<Caller> {
 }
 
 async fn ui() -> Html<&'static str> { Html(UI) }
+async fn voice_sdk() -> Response { ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "max-age=86400")], VOICE_SDK).into_response() }
 
 async fn rpc(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Response {
     let b = w.b.clone();
@@ -180,7 +183,7 @@ async fn llm(State(w): State<Web>, Path((family, path)): Path<(String, String)>,
 fn router(w: Web) -> Router {
     Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
         .route("/mcp", post(mcp)).route("/llm/status", get(llm_status)).route("/llm/{family}/{*path}", post(llm).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
-        .route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
+        .route("/voice/sdk.js", get(voice_sdk)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
 }
 
 pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {

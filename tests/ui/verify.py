@@ -90,6 +90,7 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Settings',exact=True).click()
         page.get_by_role('heading',name='forecast_demo',exact=True).wait_for()
         assert not page.get_by_text('invented-value',exact=True).count()
+        page.get_by_text('Live calls through Fish Audio, Drama 3').wait_for()
         page.get_by_text('Quiet from 10:00 PM to 8:00 AM').wait_for()
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
         page.get_by_role('heading',name='Demo notes').wait_for()

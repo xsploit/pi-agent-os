@@ -114,10 +114,10 @@ impl Store {
                     allow_actions: bool, goal_id: &str, parent: &str, chat: &str, attachments: &str) -> Value {
         let id = new_id("task");
         let t = now();
-        // a mail turn starts out holding private data
+        // a mail turn starts out holding private data; a voice request was worded by another model
         self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,goal_id,parent,chat_id,attachments,tainted)
                    VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)",
-                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments, (source == "mail") as i64]);
+                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments, ["mail", "voice"].contains(&source) as i64]);
         self.task(&id).unwrap()
     }
     pub fn task(&self, id: &str) -> Option<Value> { self.one("SELECT * FROM tasks WHERE id=?", params![id]) }

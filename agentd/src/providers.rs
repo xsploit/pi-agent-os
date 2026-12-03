@@ -51,7 +51,7 @@ impl Broker {
     }
 
     /// Change one key in keys.env, leaving the other lines as they are.
-    fn save_key(&self, name: &str, value: &str) -> anyhow::Result<()> {
+    pub fn save_key(&self, name: &str, value: &str) -> anyhow::Result<()> {
         use std::{io::Write, os::unix::fs::OpenOptionsExt};
         if name.is_empty() { bail!("this provider needs no key"); }
         if value.len() > 4000 || value.chars().any(|c| c.is_control() || c.is_whitespace() || "\"'#".contains(c)) { bail!("that does not look like a key"); }

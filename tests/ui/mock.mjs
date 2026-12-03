@@ -112,6 +112,7 @@ function submit(params) {
 }
 function rpc(method, p) {
   switch (method) {
+    case 'voice.status': return {ready:true, engine:'drama-3', voice_id:'demo-voice'};
     case 'prefs.get': return {quiet_from:'22:00', quiet_to:'08:00', daily_limit:3, notes:'', quiet_now:false, held:2};
     case 'prefs.set': return {ok:true};
     case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];

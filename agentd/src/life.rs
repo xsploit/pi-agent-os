@@ -422,6 +422,9 @@ impl Broker {
             // ---- model providers and which model each role uses (providers.rs)
             m if m.starts_with("provider.") || m.starts_with("role.") => { need_human()?; self.handle_providers(m, p).await? }
 
+            // ---- live voice calls (voice.rs)
+            m if m.starts_with("voice.") => { need_human()?; self.handle_voice(m, p).await? }
+
             // ---- connectors (a token is saved with secret.set, tool "connector")
             "connector.list" => crate::connectors::list(&|k| self.setting(k), &|n| self.policy.sentinel.has(n)),
             "connector.set" => {
@@ -497,7 +500,7 @@ impl Broker {
         if j.id == "mail" { return self.watch_mail().await; }
         if j.id == "briefings" { return self.briefings().await; }
         // only the human's own words: web pages and tool output must not reach long-term state
-        let said = self.store.q(&format!("SELECT created,prompt FROM tasks WHERE source NOT IN {AGENT_SOURCES} ORDER BY created DESC LIMIT 40"), params![]);
+        let said = self.store.q(&format!("SELECT created,prompt FROM tasks WHERE source NOT IN {AGENT_SOURCES} AND source<>'voice' ORDER BY created DESC LIMIT 40"), params![]);
         if said.is_empty() { return Ok("no conversation yet".into()); }
         let said: Vec<String> = said.iter().rev().map(|r| format!("- [{}] {}", local_date(r["created"].as_f64().unwrap_or(0.0)), clip(s(r, "prompt"), 600))).collect();
         let known = match j.id {

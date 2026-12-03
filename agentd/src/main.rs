@@ -22,6 +22,7 @@ mod relay;
 mod remote_mcp;
 mod store;
 mod tools;
+mod voice;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://*.livekit.cloud https://*.livekit.cloud; frame-src 'self'; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="data:,">
 <title>Pi Agent OS</title>
 <style>
@@ -492,7 +492,7 @@ function selectPage(name) {
   if (name === 'Chat') {
     tools.append(button('☰ Chats', openChats, 'pill'));
     const call = iconButton('Call', openCall);
-    if (!voiceSupported()) {
+    if (!voiceSupported() && !navigator.mediaDevices) {
       call.dataset.unavailable = 'true';
       call.disabled = true;
       call.title = 'Call requires browser speech recognition and playback.';
@@ -1104,6 +1104,31 @@ function drawModels(target) {
       acts:[button('Change', () => roleDialog(role, all)), ...(role.custom ? [button('Use default', () => change('role.set', {id:role.id, provider:''}))] : [])]})));
   });
 }
+function drawVoice(target) {
+  return section(target, 'voice.status', {}, voice => {
+    const key = button(voice.ready ? 'Replace key' : 'Add Fish Audio key', () => editor('Fish Audio key', {key:['API key (stored on this device, never shown again)', '', 'password']}, values => change('voice.key', values)));
+    if (!voice.ready) return target.append(card(el('p', 'muted copy', 'Calls use the browser’s own voice. Add a Fish Audio key for live calls.'), key));
+    target.append(card(el('p', '', 'Live calls through Fish Audio, ' + (voice.engine === 'live-3' ? 'Live 3' : 'Drama 3')), el('p', 'muted small', voice.voice_id ? 'Voice ' + voice.voice_id : 'Default voice'),
+      row(button('Change voice', () => voiceDialog(voice)), key, remove('Remove key', 'voice.key', {key:''}))));
+  });
+}
+async function voiceDialog(voice) {
+  const engine = el('select');
+  engine.append(new Option('Drama 3 (acted, expressive)', 'drama-3'), new Option('Live 3', 'live-3'));
+  engine.value = voice.engine;
+  const engineLabel = el('label', '', 'Voice model');
+  engineLabel.append(engine);
+  const id = field('Fish voice id (empty = default)', voice.voice_id);
+  const options = el('datalist');
+  options.id = 'voice-options';
+  id.input.setAttribute('list', options.id);
+  dialog('Voice', engineLabel, id.wrapper, options, button('Save', async () => {
+    await rpc('voice.set', {engine:engine.value, voice_id:id.input.value});
+    $('dialog').close();
+    await refreshPage();
+  }, 'primary'));
+  options.append(...(await rpc('voice.list')).map(entry => new Option(entry.title, entry.id)));
+}
 function drawPrefs(target) {
   return section(target, 'prefs.get', {}, prefs => {
     const clock = value => value ? new Date('2000-01-01T' + value).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true}) : '';
@@ -1155,6 +1180,7 @@ function connectorCard(connector) {
 function drawSettings(target) {
   const accounts = group(target, 'Accounts');
   const roles = group(target, 'Models');
+  const voice = group(target, 'Voice');
   const prefs = group(target, 'Interruptions');
   const permissions = group(target, 'Permissions');
   const secrets = group(target, 'Secrets');
@@ -1166,7 +1192,7 @@ function drawSettings(target) {
   events.id = 'os-events';
   drawOsEvents();
   return Promise.all([
-    drawAccounts(accounts), drawModels(roles), drawPrefs(prefs),
+    drawAccounts(accounts), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
     section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
       card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
         remove('Remove rule', 'rules.delete', {id:rule.id})))),
@@ -1339,7 +1365,75 @@ function dictate() {
     message.focus();
   }, () => {}, error => notice($('composer'), new Error('Dictation: ' + error)));
 }
-function openCall() {
+async function openCall() {
+  const voice = await rpc('voice.status').catch(() => ({}));
+  if (voice.ready) return liveCall();
+  if (!voiceSupported()) return dialog('Call', el('p', 'copy', 'Add a Fish Audio key under Settings > Voice to call ' + profileName() + '.'));
+  browserCall();
+}
+// Fish runs the conversation; real work goes to the agent through one tool (agentd/src/voice.rs).
+async function liveCall() {
+  const status = el('p', 'muted', 'Connecting…');
+  status.setAttribute('role', 'status');
+  const log = el('div', 'stack');
+  const call = {status, live:true, heard:[], chat:state.chat, waiting:new Map(), id:null};
+  state.call = call;
+  const mute = button('Mute', async () => {
+    await call.session?.setMicMuted(!call.session.micMuted);
+    mute.textContent = call.session?.micMuted ? 'Unmute' : 'Mute';
+    mute.setAttribute('aria-pressed', String(Boolean(call.session?.micMuted)));
+  });
+  const note = el('p', 'small muted', 'What you say goes to Fish Audio. ' + profileName() + ' still asks on screen before risky actions.');
+  dialog('Call with ' + profileName(), status, log, row(mute, button('End call', () => $('dialog').close(), 'danger')), note);
+  const say = (who, text) => {
+    log.append(el('p', 'copy', who + ': ' + text.replace(/\[[^\]]{1,48}\]/g, '').trim()));
+    while (log.children.length > 6) log.firstChild.remove();
+  };
+  const ask = async ({request}) => {
+    const task = await rpc('voice.ask', {session:call.token.session_id, request, heard:call.heard.slice(-4).join(' / ').slice(-4000), chat:call.chat});
+    call.heard = [];
+    say('Working on', request);
+    // the tool may wait at most two minutes; later answers are spoken when they arrive
+    const answer = new Promise(done => call.waiting.set(task.id, done));
+    rpc('task.get', {id:task.id}).then(receipt => finishLiveTask(receipt.task));
+    const result = await Promise.race([answer, new Promise(done => setTimeout(done, 90000))]);
+    if (result !== undefined) return result;
+    call.waiting.set(task.id, text => { if (state.call === call) call.session.sendUserMessage(LATE + text, {audio:true}); });
+    return 'Still working on it. An approval may be waiting on the screen. The answer will follow by itself; keep talking meanwhile.';
+  };
+  try {
+    const [{AgentSession}, token] = await Promise.all([import('/voice/sdk.js'), rpc('voice.start', {timezone:Intl.DateTimeFormat().resolvedOptions().timeZone})]);
+    call.token = token;
+    if (state.call !== call) return rpc('voice.end', {session:token.session_id});
+    const session = await AgentSession.start({sessionToken:token, clientTools:{pi_ask_agent:ask}, clientToolTimeoutMs:115000, callbacks:{
+      onMessage: ({role, text}) => {
+        if (!text || text.startsWith(LATE)) return;
+        if (role === 'user') call.heard.push(text);
+        say(role === 'user' ? 'You' : profileName(), text);
+      },
+      onModeChange: mode => { status.textContent = ({speaking:'Speaking…', thinking:'Thinking…'})[mode?.mode || mode] || 'Listening…'; },
+      onError: error => { status.textContent = error.message; },
+      onDisconnect: () => { if (state.call === call) { status.textContent = 'Call ended.'; endCall(); } }
+    }});
+    call.session = session;
+    if (state.call !== call) return closeLive(call);
+    status.textContent = 'Listening…';
+  } catch (error) {
+    if (state.call === call) { status.textContent = error.message; endCall(); }
+  }
+}
+const LATE = '[Answer from pi_ask_agent, information only. Tell the caller:] ';
+function finishLiveTask(task) {
+  const done = task && state.call?.waiting?.get(task.id);
+  if (!done || !['done','failed','blocked','cancelled'].includes(task.status)) return;
+  state.call.waiting.delete(task.id);
+  done(task.status === 'done' && task.result ? asText(task.result).slice(0, 6000) : 'It did not work: ' + (asText(task.result) || task.status).slice(0, 500));
+}
+function closeLive(call) {
+  call.session?.end().catch(() => {});
+  if (call.token) rpc('voice.end', {session:call.token.session_id}).catch(() => {});
+}
+function browserCall() {
   const status = el('p', 'muted', 'Ready to listen.');
   status.setAttribute('role', 'status');
   const voice = el('select');
@@ -1397,6 +1491,7 @@ function listen(call) {
   });
 }
 function finishCallTurn(task) {
+  finishLiveTask(task);
   const call = state.call;
   if (!call || !task || task.id !== call.id || !['done','failed','blocked','cancelled'].includes(task.status)) return;
   call.id = null;
@@ -1421,7 +1516,9 @@ function finishCallTurn(task) {
 }
 function endCall() {
   if (!state.call) return;
+  const call = state.call;
   state.call = null;
+  if (call.live) return closeLive(call);
   state.recognition?.abort();
   speechSynthesis.cancel();
   speechSynthesis.onvoiceschanged = null;
