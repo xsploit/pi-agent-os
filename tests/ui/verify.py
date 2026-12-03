@@ -132,10 +132,21 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Continue',exact=True).click()
         assert page.get_by_role('link',name='Open sign-in page at example.invalid').get_attribute('rel') == 'noopener noreferrer'
         page.get_by_role('button',name='Close',exact=True).click()
-        page.locator('.item',has_text='operator').get_by_role('button',name='Change',exact=True).click()
-        page.get_by_role('button',name='Load model list',exact=True).click()
-        page.locator('#model-options option').nth(1).wait_for(state='attached')
-        page.get_by_role('button',name='Close',exact=True).click()
+        # pick a provider, then a model from its list: no typing
+        page.locator('.item',has_text='Main agent (talks to you)').get_by_role('button',name='Change',exact=True).click()
+        page.get_by_role('option',name='Gemini Neon').wait_for()
+        page.get_by_text('$1 in / $4 out').wait_for()
+        page.get_by_role('searchbox',name='Search models').fill('deep')
+        assert page.get_by_role('option',name='Gemini Neon').count() == 0
+        page.get_by_role('option',name='DeepSeek Flash').click()
+        page.get_by_text('Chosen: deepseek/flash').wait_for()
+        page.screenshot(path=out / f'{width}-Models.png')
+        page.locator('.tabs').get_by_role('button',name='ChatGPT plan (not set up)').click()
+        page.get_by_role('button',name='Sign in with ChatGPT',exact=True).wait_for()
+        page.locator('.tabs').get_by_role('button',name='Vercel AI Gateway').click()
+        page.get_by_role('option',name='DeepSeek Flash').click()
+        page.get_by_role('button',name='Use this model',exact=True).click()
+        page.get_by_role('dialog').wait_for(state='hidden')
         page.get_by_role('heading',name='Demo service').wait_for()
         page.locator('article.card',has_text='Demo service').get_by_text('Permissions').click()
         assert page.get_by_label('send note').input_value() == 'ask'

@@ -33,6 +33,9 @@ header{padding:14px clamp(14px,3vw,32px);border-bottom:1px solid var(--line)}
 #page{flex:1;min-height:0;overflow:auto;padding:24px clamp(14px,4vw,44px)}
 .content{max-width:760px;margin:auto;display:grid;gap:16px}
 .pill{border-radius:999px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px} .tabs button.on{background:#0a9dff;color:#fff}
+.models{display:flex;flex-direction:column;gap:6px;max-height:48vh;overflow:auto;margin:8px 0} .models button{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:12px}
+.models button.on{outline:2px solid #0a9dff} .models small{display:block;color:var(--muted,#9a9a9e);margin-top:2px}
 #recorder{flex:1;grid-column:1/-1;display:flex;align-items:center;gap:12px;min-width:0} #recorder time{color:var(--muted,#9a9a9e);min-width:36px;font-variant-numeric:tabular-nums}
 #recorder .wave{flex:1;min-width:0;height:32px;display:flex;align-items:center;justify-content:flex-end;gap:3px;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 8%,#000 94%,transparent)} #recorder .wave i{flex:0 0 3px;height:4px;border-radius:2px;background:#5aa7ff}
 #recorder button{flex:0 0 auto;border-radius:999px;width:36px;height:36px;padding:0;display:grid;place-items:center;background:#4a4a4c;border:0} #recorder button svg{width:18px;height:18px} #recorder .go{background:#0a9dff}
@@ -1180,7 +1183,7 @@ async function smartDialog(smart) {
   const keep = field('Stop using the plan when less than this % is left', smart.keep, 'number');
   dialog('Smart mode', model.wrapper, options, keep.wrapper, el('p', 'muted small', 'The percentage is known only when Codex is signed in too (Voice). Otherwise the plan is used until it refuses, then rested for 30 minutes.'),
     button('Save', async () => { await rpc('smart.set', {on:true, model:model.input.value, keep:Number(keep.input.value)}); $('dialog').close(); await refreshPage(); }, 'primary'));
-  options.append(...(await rpc('provider.models', {id:'chatgpt'}).catch(() => [])).map(id => new Option(id, id)));
+  options.append(...(await rpc('provider.models', {id:'chatgpt'}).catch(() => [])).map(model => new Option(model.name || model.id, model.id || model)));
 }
 function drawUsage(target) {
   return section(target, 'usage.get', {}, usage => {
@@ -1197,23 +1200,104 @@ function list2(rows) {
   box.append(...rows);
   return box;
 }
+const roleNames = {operator:'Main agent (talks to you)', researcher:'Research', coder:'Coding', reviewer:'Checks the work', hard:'Hard problems', hardest:'Hardest problems', watcher:'Background watcher'};
+function modelLine(model) {
+  const parts = [];
+  if (model.plan) parts.push('included in your plan');
+  if (model.input != null) parts.push('$' + model.input + ' in / $' + model.output + ' out per million tokens');
+  if (model.context) parts.push((model.context >= 1e6 ? Math.round(model.context / 1e5) / 10 + 'M' : Math.round(model.context / 1000) + 'K') + ' context');
+  return parts.join(' · ');
+}
 function drawModels(target) {
   const roles = el('div', 'stack');
   const providers = el('div', 'stack');
   target.append(roles, el('h3', '', 'Providers'), providers);
   return section(roles, 'provider.list', {}, async all => {
+    const titled = id => (all.find(entry => entry.id === id) || {title:id}).title.replace(/ \(.*/, '');
     list(providers, all, 'No providers.', provider => {
       const acts = [];
-      if (provider.needs_key) acts.push(button(provider.ready ? 'Replace key' : 'Add key', () => editor(provider.id + ' key', {key:['API key (stored on this device, never shown again)', '', 'password']},
+      if (provider.kind === 'chatgpt') acts.push(button(provider.ready ? 'Sign in again' : 'Sign in', () => deviceSignIn(), provider.ready ? '' : 'primary'));
+      if (provider.needs_key) acts.push(button(provider.ready ? 'Replace key' : 'Add key', () => editor(provider.title + ' key', {key:['API key (stored on this device, never shown again)', '', 'password']},
         values => change('provider.key', {id:provider.id, ...values}))));
       if (provider.own) acts.push(remove('Remove ' + provider.id, 'provider.remove', {id:provider.id}));
-      return entryRow({icon:glyph(provider.ready ? 'Done' : 'Clock'), chip:'chip round', title:provider.id, sub:provider.kind === 'chatgpt' && !provider.ready ? 'Sign in under Accounts' : provider.base_url, acts});
+      return entryRow({icon:glyph(provider.ready ? 'Done' : 'Clock'), chip:'chip round', title:provider.title || provider.id, sub:provider.ready ? 'Ready' : provider.kind === 'chatgpt' ? 'Not signed in' : provider.needs_key ? 'Needs a key' : '', acts});
     });
     providers.append(button('Add a provider', () => editor('Add a provider', {name:['Name', ''], base_url:['Address, e.g. https://api.example.com/v1', ''], key:['API key (optional)', '', 'password']},
       values => change('provider.add', {...values, kind:'openai'}))));
-    await section(roles, 'role.list', {}, rows => list(roles, rows, 'No roles.', role => entryRow({icon:glyph('Identity'), chip:'chip round', title:role.id, sub:role.about + '\n' + role.provider + ' · ' + role.model,
-      acts:[button('Change', () => roleDialog(role, all)), ...(role.custom ? [button('Use default', () => change('role.set', {id:role.id, provider:''}))] : [])]})));
+    await section(roles, 'role.list', {}, rows => {
+      list(roles, rows, 'No roles.', role => entryRow({icon:glyph('Identity'), chip:'chip round', title:roleNames[role.id] || role.id, sub:role.model + ' · ' + titled(role.provider),
+        acts:[button('Change', () => modelPicker(role, all, rows))]}));
+      roles.append(button('Change every job at once', () => modelPicker(null, all, rows), 'primary'));
+    });
   });
+}
+/** Pick a provider, then a model from its list; one role or every job. */
+function modelPicker(role, providers, roles) {
+  const chosen = {provider:role?.provider || 'vercel', model:role?.model || ''};
+  let models = [];
+  const tabs = el('div', 'tabs');
+  const search = field('Search models');
+  search.input.type = 'search';
+  const box = el('div', 'models');
+  box.setAttribute('role', 'listbox');
+  const picked = el('p', 'small muted');
+  const showPicked = () => { picked.textContent = chosen.model ? 'Chosen: ' + chosen.model : 'Pick a model'; };
+  const drawTabs = () => tabs.replaceChildren(...providers.map(provider => {
+    const tab = button(provider.title.replace(/ \(.*/, '') + (provider.ready ? '' : ' (not set up)'), () => { chosen.provider = provider.id; chosen.model = ''; drawTabs(); load(); });
+    tab.classList.toggle('on', provider.id === chosen.provider);
+    tab.title = provider.title;
+    return tab;
+  }));
+  const drawList = () => {
+    const words = search.input.value.trim().toLowerCase();
+    const shown = models.filter(model => !words || (model.id + ' ' + model.name).toLowerCase().includes(words)).slice(0, 150);
+    const rows = shown.map(model => {
+      const option = el('button');
+      option.type = 'button';
+      option.setAttribute('role', 'option');
+      option.append(el('span', '', model.name), el('small', '', [model.id !== model.name ? model.id : '', modelLine(model)].filter(Boolean).join(' · ')));
+      option.classList.toggle('on', model.id === chosen.model);
+      option.setAttribute('aria-selected', String(model.id === chosen.model));
+      option.onclick = () => { chosen.model = model.id; drawList(); showPicked(); };
+      return option;
+    });
+    // any model the list does not show, by its exact name
+    if (words && !models.some(model => model.id.toLowerCase() === words)) {
+      const own = el('button', '', 'Use “' + search.input.value.trim() + '” exactly');
+      own.type = 'button';
+      own.onclick = () => { chosen.model = search.input.value.trim(); drawList(); showPicked(); };
+      rows.push(own);
+    }
+    box.replaceChildren(...(rows.length ? rows : [el('p', 'muted', 'No models match.')]));
+  };
+  const load = async () => {
+    const provider = providers.find(entry => entry.id === chosen.provider);
+    models = [];
+    showPicked();
+    if (!provider.ready) {
+      const fix = provider.kind === 'chatgpt' ? button('Sign in with ChatGPT', () => deviceSignIn(), 'primary')
+        : provider.needs_key ? button('Add key', () => editor(provider.title + ' key', {key:['API key (stored on this device, never shown again)', '', 'password']}, values => change('provider.key', {id:provider.id, ...values})), 'primary') : null;
+      box.replaceChildren(el('p', 'muted', provider.kind === 'chatgpt' ? 'Sign in with your ChatGPT plan first.' : 'This provider needs a key first.'), ...(fix ? [fix] : []));
+      return;
+    }
+    box.replaceChildren(el('p', 'muted', 'Loading models…'));
+    try { models = await rpc('provider.models', {id:provider.id}); }
+    catch (error) { box.replaceChildren(el('p', 'muted', 'Could not load the list: ' + (error.message || error) + '. Type a model name above.')); return; }
+    drawList();
+  };
+  search.input.oninput = drawList;
+  const targets = role ? [role] : roles.filter(entry => entry.id !== 'watcher');
+  const save = button(role ? 'Use this model' : 'Use for every job', async () => {
+    if (!chosen.model) throw new Error('Pick a model first.');
+    for (const entry of targets) await rpc('role.set', {id:entry.id, provider:chosen.provider, model:chosen.model});
+    $('dialog').close();
+    await refreshPage();
+  }, 'primary');
+  const reset = role?.custom ? [button('Back to the default', async () => { await rpc('role.set', {id:role.id, provider:''}); $('dialog').close(); await refreshPage(); })] : [];
+  dialog(role ? 'Model for ' + (roleNames[role.id] || role.id) : 'Model for every job', el('p', 'muted small', role ? role.about : 'Every job except the background watcher.'),
+    tabs, search.wrapper, box, picked, row(save, ...reset));
+  drawTabs();
+  load();
 }
 const voiceNames = {'drama-3':'Fish Audio, Drama 3', 'live-3':'Fish Audio, Live 3', codex:'Codex (ChatGPT plan, experimental)'};
 function drawVoice(target) {

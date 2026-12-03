@@ -20,6 +20,19 @@ fn base_url(u: &str) -> anyhow::Result<String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
+/// What a provider is, in words for the settings page.
+fn provider_title(id: &str, v: &Value) -> String {
+    match id {
+        "vercel" => "Vercel AI Gateway (DeepSeek, Gemini and others; never GPT or Claude)".into(),
+        "chatgpt" => "ChatGPT plan (GPT on your subscription)".into(),
+        "anthropic" => "Anthropic (Claude, your own key)".into(),
+        "openai" => "OpenAI API (your own key)".into(),
+        "local" => "This Pi (local models)".into(),
+        "meta" => "Meta".into(),
+        _ => format!("{id} ({})", s(v, "base_url")),
+    }
+}
+
 impl Broker {
     fn own_providers(&self) -> Map<String, Value> { serde_json::from_str(&self.setting("providers")).unwrap_or_default() }
 
@@ -94,9 +107,11 @@ impl Broker {
     }
 
     async fn models(&self, id: &str, v: &Value) -> anyhow::Result<Value> {
+        let base = s(v, "base_url").to_string();
         // the Codex endpoint lists no models; these are the plan's (Codex's own list)
         if v["kind"] == "chatgpt" && self.accounts.codex_backend().is_some() {
-            return Ok(json!(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"]));
+            return Ok(json!(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"]
+                .iter().map(|m| json!({"id": m, "name": m.replace("gpt-", "GPT-"), "plan": true})).collect::<Vec<_>>()));
         }
         let key = if v["kind"] == "chatgpt" { self.accounts.chatgpt_token().await? } else { self.keys.read().unwrap().get(s(v, "key_env")).cloned().unwrap_or_default() };
         let mut rq = if v["kind"] == "anthropic" {
@@ -109,8 +124,17 @@ impl Broker {
         if !r.status().is_success() { bail!("{id} answered {}", r.status().as_u16()); }
         let v: Value = r.json().await?;
         let rows = v["data"].as_array().or(v["models"].as_array()).cloned().unwrap_or_default();
+        // per million tokens; the gateway gives dollars per token
+        let price = |x: &Value| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()).map(|p| (p * 1e6 * 1000.0).round() / 1000.0);
         Ok(json!(rows.iter().filter(|m| m["visibility"].is_null() || m["visibility"] == "list")
-            .filter_map(|m| m["id"].as_str().or(m["slug"].as_str())).take(1000).collect::<Vec<_>>()))
+            .filter(|m| m["type"].is_null() || m["type"] == "language")
+            .filter_map(|m| {
+                let id = m["id"].as_str().or(m["slug"].as_str())?;
+                // GPT and Claude never through the gateway: not even offered
+                if crate::llm::gateway_forbidden(&base, id) { return None; }
+                Some(json!({"id": id, "name": m["name"].as_str().or(m["display_name"].as_str()).unwrap_or(id), "context": m["context_window"],
+                    "input": price(&m["pricing"]["input"]), "output": price(&m["pricing"]["output"])}))
+            }).take(1000).collect::<Vec<_>>()))
     }
 
     /// Human-only RPC (checked by the caller).
@@ -119,7 +143,7 @@ impl Broker {
         let all = self.providers();
         let find = || all.get(id).with_context(|| format!("no provider '{id}'"));
         Ok(match method {
-            "provider.list" => json!(all.iter().map(|(k, v)| json!({"id": k, "kind": v["kind"], "base_url": v["base_url"],
+            "provider.list" => json!(all.iter().map(|(k, v)| json!({"id": k, "kind": v["kind"], "base_url": v["base_url"], "title": provider_title(k, v),
                 "needs_key": !s(v, "key_env").is_empty(), "ready": self.ready(v), "own": v["own"] == true})).collect::<Vec<_>>()),
             "provider.key" => { self.save_key(s(find()?, "key_env"), s(p, "key").trim())?; json!({"ok": true}) }
             "provider.models" => self.models(id, find()?).await?,

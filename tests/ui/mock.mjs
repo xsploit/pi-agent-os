@@ -127,9 +127,9 @@ function rpc(method, p) {
     case 'account.device_poll': return {pending:true};
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
     case 'account.finish': case 'account.add_mail': case 'account.permission': case 'account.review': case 'account.remove': case 'role.set': case 'provider.key': return {ok:true};
-    case 'provider.list': return [{id:'demo-ai', kind:'openai', base_url:'https://example.invalid/v1', needs_key:true, ready:false, own:false}];
-    case 'provider.models': return ['model-a', 'model-b'];
-    case 'role.list': return [{id:'operator', about:'lead agent', provider:'demo-ai', model:'model-a', custom:false}];
+    case 'provider.list': return [{id:'vercel', kind:'openai', title:'Vercel AI Gateway (DeepSeek, Gemini and others; never GPT or Claude)', base_url:'https://example.invalid/v1', needs_key:true, ready:true, own:false}, {id:'chatgpt', kind:'chatgpt', title:'ChatGPT plan (GPT on your subscription)', needs_key:false, ready:false, own:false}];
+    case 'provider.models': return [{id:'deepseek/flash', name:'DeepSeek Flash', context:1048576, input:0.3, output:1.2}, {id:'google/neon', name:'Gemini Neon', context:200000, input:1, output:4}];
+    case 'role.list': return [{id:'operator', about:'lead agent', provider:'vercel', model:'deepseek/flash', custom:false}, {id:'coder', about:'everyday coding', provider:'vercel', model:'deepseek/flash', custom:false}];
     case 'connector.list': return [{id:'demo', title:'Demo service', help:'Create a token in the demo console.', secret:'DEMO_TOKEN', hosts:['example.invalid'], connected:true,
       methods:[{name:'read_notes', params:'limit', writes:false, permission:'allow'}, {name:'send_note', params:'text', writes:true, permission:'ask'}]}];
     case 'connector.set': return {ok:true};
