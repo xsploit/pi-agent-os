@@ -57,7 +57,7 @@ docker build -q --build-arg BASE_IMAGE=debian:trixie -t piagentos-pigen "$ctx" >
 
 # 4. build inside a privileged container; rootfs in a named volume
 [ "${CONTINUE:-0}" = 1 ] || docker volume rm -f "$vol" >/dev/null 2>&1 || true
-docker rm -f piagentos-build >/dev/null 2>&1 || true
+docker rm -fv piagentos-build >/dev/null 2>&1 || true
 docker run --name piagentos-build --privileged -e "FIRST_USER_PASS=$pass" -e "CONTINUE=${CONTINUE:-0}" -e "GIT_HASH=$git_hash" \
 	-v "$vol:/pi-gen/work" piagentos-pigen bash -e -o pipefail -c '
 	dpkg-reconfigure qemu-user-binfmt >/dev/null 2>&1 || true
@@ -73,6 +73,7 @@ docker run --name piagentos-build --privileged -e "FIRST_USER_PASS=$pass" -e "CO
 '
 rm -rf "$OUT/deploy"; mkdir -p "$OUT/deploy"
 docker cp piagentos-build:/pi-gen/deploy/. "$OUT/deploy/"
-docker rm piagentos-build >/dev/null
+docker rm -v piagentos-build >/dev/null # -v: the image copy in its unnamed volume is 7 GB
+docker volume rm "$vol" >/dev/null
 rm -f "$ctx/config"
 ls -la "$OUT/deploy"
