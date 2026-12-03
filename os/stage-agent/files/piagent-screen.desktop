@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Dim the screen when idle
+Exec=/usr/lib/piagent/screen-idle.sh
+NoDisplay=true

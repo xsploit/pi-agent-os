@@ -5,7 +5,7 @@ files="${STAGE_DIR}/files"
 install -Dm0755 "${files}/agentd" "${ROOTFS_DIR}/usr/bin/agentd"
 ln -sfn agentd "${ROOTFS_DIR}/usr/bin/agent"
 
-for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh wifi-check.sh; do
+for script in a11y.py agent-browser.sh agent-desktop.sh document.py engine.mjs firstboot.sh update.sh wifi-check.sh screen-idle.sh; do
 	install -Dm0755 "${files}/${script}" "${ROOTFS_DIR}/usr/lib/piagent/${script}"
 done
 for unit in piagent-broker piagent-brain piagent-browser piagent-desktop piagent-firstboot piagent-ollama; do
@@ -26,6 +26,7 @@ printf "[Journal]
 Storage=persistent
 SystemMaxUse=100M
 " > "${ROOTFS_DIR}/etc/systemd/journald.conf.d/piagent.conf"
+install -Dm0644 "${files}/piagent-screen.desktop" "${ROOTFS_DIR}/etc/xdg/autostart/piagent-screen.desktop"
 install -Dm0644 "${files}/browser.nft" "${ROOTFS_DIR}/usr/lib/piagent/browser.nft"
 install -Dm0644 "${files}/piagent.sysusers" "${ROOTFS_DIR}/usr/lib/sysusers.d/piagent.conf"
 install -Dm0644 "${files}/piagent.tmpfiles" "${ROOTFS_DIR}/usr/lib/tmpfiles.d/piagent.conf"

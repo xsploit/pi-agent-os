@@ -14,7 +14,8 @@ say() { echo "piagent-update: $*"; printf '%s %s\n' "$(date '+%F %r')" "$*" >> "
 
 declare -A DEST=([agentd]=/usr/bin/agentd [a11y.py]=/usr/lib/piagent/a11y.py [agent-browser.sh]=/usr/lib/piagent/agent-browser.sh
 	[agent-desktop.sh]=/usr/lib/piagent/agent-desktop.sh [document.py]=/usr/lib/piagent/document.py [engine.mjs]=/usr/lib/piagent/engine.mjs
-	[firstboot.sh]=/usr/lib/piagent/firstboot.sh [update.sh]=/usr/lib/piagent/update.sh [wifi-check.sh]=/usr/lib/piagent/wifi-check.sh)
+	[firstboot.sh]=/usr/lib/piagent/firstboot.sh [update.sh]=/usr/lib/piagent/update.sh [wifi-check.sh]=/usr/lib/piagent/wifi-check.sh
+	[screen-idle.sh]=/usr/lib/piagent/screen-idle.sh)
 
 # work on root's own copy: the drop folder can change while we read it
 W="$(mktemp -d "$STATE/new.XXXXXX")"; trap 'rm -rf "$W"' EXIT
