@@ -5,7 +5,7 @@
 //!   Human  - root, members of `agentctl`, the web UI, D-Bus clients.
 //!   Mcp    - external agents (Claude Code, Codex) via /mcp: tools only.
 use crate::config::{self, Config};
-use crate::policy::{rule_key, Decision, Policy, Sentinel, TaskCtx, Verdict};
+use crate::policy::{rule_key, Decision, Policy, Risk, Sentinel, TaskCtx, Verdict};
 use crate::store::{new_id, now, Store};
 use crate::tools::{self, Ctx, ToolOut};
 use anyhow::{anyhow, bail, Context};
@@ -40,6 +40,8 @@ pub struct Broker {
     pub running: std::sync::Mutex<std::collections::HashSet<String>>,
     /// background jobs in progress: the schedule and "run now" must not overlap
     pub jobs_running: std::sync::Mutex<std::collections::HashSet<&'static str>>,
+    /// receipts of actions under way; they outlive a brain restart, not a broker restart
+    pub inflight: std::sync::Mutex<std::collections::HashSet<i64>>,
 }
 
 /// True when the process lives in one of the agent's cgroups (the brain, its
@@ -142,7 +144,7 @@ impl Broker {
         set_perms(&st.join("state.db"), 0o600, "");
         let b = Arc::new(Broker {
             keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events,
-            task_added: Notify::new(), agent_uid, running: Default::default(), jobs_running: Default::default(),
+            task_added: Notify::new(), agent_uid, running: Default::default(), jobs_running: Default::default(), inflight: Default::default(),
         });
         b.deliver_handoffs(); // children that ended just before a crash
         Ok(b)
@@ -286,6 +288,32 @@ impl Broker {
         if name == "notify" && v.decision == Decision::Allow && self.task_quiet(task_id) {
             return Ok(json!({"text": "Quiet hours: not shown. Put it in your final answer; it is delivered later.", "ok": false}));
         }
+        // a run restarted after a crash does not repeat what an earlier run of the task already did
+        let run = (v.risk != Risk::Read && v.decision != Decision::Block && !task_id.is_empty())
+            .then(|| self.store.one("SELECT runs FROM tasks WHERE id=?", params![task_id]).and_then(|r| r["runs"].as_i64())).flatten();
+        let key = receipt_key(name, &args);
+        if let Some(run) = run {
+            let mut before = self.store.receipt_before(task_id, run, &key);
+            // the brain restarted while this very action was running here: wait for it instead of doing it twice
+            if let Some((row, st, _)) = &before {
+                if st == "started" && self.inflight.lock().unwrap().contains(row) {
+                    let until = tokio::time::Instant::now() + Duration::from_secs(900);
+                    while self.inflight.lock().unwrap().contains(row) && tokio::time::Instant::now() < until { tokio::time::sleep(Duration::from_millis(300)).await; }
+                    before = self.store.receipt_before(task_id, run, &key);
+                }
+            }
+            match before {
+                Some((_, st, res)) if st == "done" => {
+                    self.store.audit(task_id, &caller.name(), name, &args, "receipt", true, "already done before a restart");
+                    return Ok(json!({"text": format!("Already done before the restart, so it was not done again. Its result then:\n{res}"), "ok": true}));
+                }
+                Some(_) if self.store.receipt_warn(task_id, run, &key, name) => {
+                    self.store.audit(task_id, &caller.name(), name, &args, "receipt", false, "cut off by a restart");
+                    return Ok(json!({"text": "NOT DONE: this exact action was under way when the Pi restarted, so it may or may not have happened. Check whether it took effect without redoing it (look at the page, the file, the sent message, the order). If it did not happen, call it again the same way and it will run.", "ok": false}));
+                }
+                _ => {}
+            }
+        }
         let mut decision = format!("{:?}", v.decision).to_lowercase();
         match v.decision {
             Decision::Block => {
@@ -327,6 +355,8 @@ impl Broker {
         self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "args": args, "decision": decision, "risk": v.risk}));
         // the human may have cancelled the task while this waited for their approval
         if *caller == Caller::Brain && !self.running.lock().unwrap().contains(task_id) { bail!("the task was cancelled; the action was NOT done"); }
+        let receipt = run.map(|r| self.store.receipt_start(task_id, r, &key, name, &args));
+        if let Some(row) = receipt { self.inflight.lock().unwrap().insert(row); }
         let res = if account { self.accounts.call(&real).await.map(ToolOut::ext) } else { tools::execute(&self.ctx, name, &real).await };
         let (ok, out) = match res { Ok(o) => (true, o), Err(e) => (false, ToolOut::text(format!("ERROR: {e:#}"))) };
         if tools::sys::taints(name, &real) {
@@ -338,6 +368,7 @@ impl Broker {
         if out.external { text = format!("{EXT_OPEN}\n{text}\n{EXT_CLOSE}"); }
         if offline && no_network(&text) { text.push_str("\n[This command ran without any network. If it needs one (internet or a local server), run it again with network=true. The human is asked when the task touched private data.]"); }
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
+        if let Some(row) = receipt { self.store.receipt_end(row, ok, &text); self.inflight.lock().unwrap().remove(&row); }
         self.emit(json!({"event": "tool_done", "task_id": task_id, "tool": name, "ok": ok, "preview": text.chars().take(400).collect::<String>()}));
         let mut r = json!({"text": text, "ok": ok});
         if let Some((mime, b64)) = out.image { r["image"] = json!({"mime": mime, "data": b64}); }
@@ -434,8 +465,14 @@ impl Broker {
             // listen before looking, so a task added in between is not missed
             let mut added = std::pin::pin!(self.task_added.notified());
             added.as_mut().enable();
-            if let Some(t) = self.store.claim(background) {
-                let id = t["id"].as_str().unwrap_or("");
+            if let Some(mut t) = self.store.claim(background) {
+                let id = t["id"].as_str().unwrap_or("").to_string();
+                let id = id.as_str();
+                let runs = t["runs"].as_i64().unwrap_or(1);
+                if runs > 1 {
+                    let done = self.store.receipts_summary(id, runs, |row| self.inflight.lock().unwrap().contains(&row));
+                    if !done.is_empty() { t["resumed"] = json!(format!("This task was interrupted by a restart and starts again now. Before that it already did these actions; asking for one of them again gives the earlier result instead of repeating it:\n{done}")); }
+                }
                 if t["tainted"] == 1 { self.policy.mark_taint(id); }
                 self.running.lock().unwrap().insert(id.to_string());
                 self.emit(json!({"event": "task_status", "id": t["id"], "status": "running"}));
@@ -614,7 +651,17 @@ pub async fn serve_socket(b: Arc<Broker>) -> anyhow::Result<()> {
                 let req: Value = serde_json::from_slice(&buf).unwrap_or(json!({}));
                 let id = req["id"].clone();
                 let method = req["method"].as_str().unwrap_or("").to_string();
-                let resp = match b.handle(&caller, &method, req["params"].clone()).await {
+                let call = b.handle(&caller, &method, req["params"].clone());
+                let done = if method == "task.claim" {
+                    // a claimant that went away mid-wait (a brain restart) must not take a task first
+                    tokio::pin!(call);
+                    tokio::select! {
+                        r = &mut call => Some(r),
+                        more = reader.fill_buf() => match more { Ok(d) if !d.is_empty() => Some(call.await), _ => None },
+                    }
+                } else { Some(call.await) };
+                let Some(done) = done else { break };
+                let resp = match done {
                     Ok(v) => json!({"id": id, "result": v}),
                     Err(e) => json!({"id": id, "error": format!("{e:#}")}),
                 };
@@ -659,6 +706,13 @@ impl Client {
         if let Some(e) = v.get("error") { bail!("{}", e.as_str().unwrap_or("error")); }
         Ok(v["result"].clone())
     }
+}
+
+/// The same tool with the same arguments (placeholders, not secrets) is the same action.
+fn receipt_key(tool: &str, args: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(format!("{tool}\0{args}").as_bytes());
+    d.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 /// A broker on throwaway directories. Serialized: the paths come from process-wide env vars.
@@ -816,6 +870,62 @@ mod tests {
         assert_eq!(shown().await, ["human", "handoff"]);
         b.store.exec("UPDATE tasks SET result='Nothing new' WHERE id=?", params![id(&turn)]);
         assert_eq!(shown().await, ["human"]);
+    }
+
+    #[tokio::test] async fn restarted_tasks_do_not_repeat_actions() {
+        let dir = std::env::temp_dir().join(format!("piagent-test-{}", uuid::Uuid::new_v4()));
+        let b = test_broker_at(&dir);
+        let t = lead(&b, "tell me twice").await;
+        let call = |b: &Arc<Broker>, body: &str| { let (b, body, t) = (b.clone(), body.to_string(), t.clone());
+            async move { brain(&b, "tool.call", json!({"task_id": t, "name": "write_file", "args": {"path": "/home/agent/receipt-test.txt", "content": body}})).await } };
+        let t2 = t.clone();
+        let rows = |b: &Broker, st: &str| b.store.q("SELECT key FROM receipts WHERE task_id=? AND status=?", params![t2, st]).len();
+        let first = call(&b, "one").await;
+        // every action leaves a receipt that says how it ended
+        assert_eq!(rows(&b, if first["ok"] == true { "done" } else { "failed" }), 1, "{first}");
+        // the same action again in the same run really runs again
+        call(&b, "one").await;
+        assert_eq!(b.store.q("SELECT 1 FROM receipts WHERE task_id=?", params![t]).len(), 2);
+        // pretend it succeeded (the test machine has no agent user) and that a second one was cut off by a crash
+        b.store.exec("UPDATE receipts SET status='done', result='shown' WHERE task_id=?", params![t]);
+        let key = receipt_key("write_file", &json!({"path": "/home/agent/receipt-test.txt", "content": "two"}));
+        b.store.exec("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,1,?,'write_file','{}','started',?)", params![t, key, now()]);
+        drop(b);
+        let b = test_broker_at(&dir);
+        let c = claim(&b).await;
+        assert_eq!((id(&c), c["runs"].as_i64()), (t.clone(), Some(2)));
+        let resumed = c["resumed"].as_str().unwrap();
+        assert!(resumed.contains("done: write_file") && resumed.contains("-> shown") && resumed.contains("cut off midway"), "{resumed}");
+        // a finished action gives its old result instead of running again
+        let again = call(&b, "one").await;
+        assert!(again["text"].as_str().unwrap().starts_with("Already done") && again["text"].as_str().unwrap().contains("shown"));
+        assert_eq!(rows(&b, "started") + rows(&b, "failed"), 1, "nothing ran");
+        // a cut-off one is not repeated blindly: first a warning, then it runs if asked again
+        let warn = call(&b, "two").await;
+        assert!(warn["text"].as_str().unwrap().starts_with("NOT DONE") && warn["ok"] == false);
+        let ran = call(&b, "two").await;
+        assert!(!ran["text"].as_str().unwrap().starts_with("NOT DONE"), "{ran}");
+        // a different action is not affected, and reading never needs a receipt
+        assert!(!call(&b, "three").await["text"].as_str().unwrap().starts_with("Already"));
+        brain(&b, "tool.call", json!({"task_id": t, "name": "system_info", "args": {}})).await;
+        assert!(b.store.q("SELECT 1 FROM receipts WHERE tool='system_info'", params![]).is_empty());
+        // only the brain restarted while an action was still running here: the new run waits for it
+        let key4 = receipt_key("write_file", &json!({"path": "/home/agent/receipt-test.txt", "content": "four"}));
+        let row = b.store.receipt_start(&t, 1, &key4, "write_file", &json!({}));
+        b.inflight.lock().unwrap().insert(row);
+        assert!(b.store.receipts_summary(&t, 9, |r| b.inflight.lock().unwrap().contains(&r)).contains("still running"));
+        let b2 = b.clone();
+        let old_run_ends = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            b2.store.receipt_end(row, true, "wrote four");
+            b2.inflight.lock().unwrap().remove(&row);
+        });
+        let waited = call(&b, "four").await;
+        old_run_ends.await.unwrap();
+        assert!(waited["text"].as_str().unwrap().starts_with("Already done") && waited["text"].as_str().unwrap().contains("wrote four"), "{waited}");
+        // finishing clears them
+        finish(&b, &t, "done", "ok").await;
+        assert!(b.store.q("SELECT 1 FROM receipts WHERE task_id=?", params![t]).is_empty());
     }
 
     #[tokio::test] async fn handoff_survives_restarts_without_repeating() {

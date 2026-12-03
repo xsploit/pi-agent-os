@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, 
   last_status TEXT DEFAULT '', summary TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS audit(ts REAL, task_id TEXT, caller TEXT, tool TEXT, args TEXT,
   decision TEXT, ok INTEGER, summary TEXT);
+-- one row per action a task took, written before the action and finished after it, so a run
+-- restarted by a crash knows what already happened (status: started, done, failed, warned)
+CREATE TABLE IF NOT EXISTS receipts(task_id TEXT, run INTEGER, key TEXT, tool TEXT, args TEXT,
+  status TEXT, result TEXT DEFAULT '', ts REAL);
+CREATE INDEX IF NOT EXISTS receipts_task ON receipts(task_id, key);
 "#;
 
 /// Background agents: unfinished per chat, and running at once on the whole machine.
@@ -56,7 +61,9 @@ fn migrate(db: &Connection) {
               // handoff: '' = not delivered yet, 'none' = never will be, else the id of the handoff turn
               "tasks ADD COLUMN tainted INTEGER DEFAULT 0", "tasks ADD COLUMN handoff TEXT DEFAULT ''",
               // when the agent speaks first: 'shown', 'urgent', 'held', or the id of the digest that delivered it
-              "tasks ADD COLUMN delivery TEXT DEFAULT ''", "approvals ADD COLUMN pre INTEGER DEFAULT 0"] {
+              "tasks ADD COLUMN delivery TEXT DEFAULT ''", "approvals ADD COLUMN pre INTEGER DEFAULT 0",
+              // how many times the task was claimed: more than one means an earlier run was interrupted
+              "tasks ADD COLUMN runs INTEGER DEFAULT 0"] {
         let _ = db.execute(&format!("ALTER TABLE {c}"), []);
     }
     let _ = db.execute("CREATE INDEX IF NOT EXISTS tasks_children ON tasks(parent) WHERE parent<>''", []);
@@ -129,7 +136,7 @@ impl Store {
     pub fn claim(&self, background: Option<bool>) -> Option<Value> {
         let db = self.db.lock().unwrap();
         let id: Option<String> = db.query_row(
-            "UPDATE tasks SET status='running', updated=?1 WHERE id=(SELECT id FROM tasks WHERE status='queued'
+            "UPDATE tasks SET status='running', updated=?1, runs=runs+1 WHERE id=(SELECT id FROM tasks WHERE status='queued'
                AND (?2 IS NULL OR (source='agent')=?2)
                AND (source<>'agent' OR (SELECT count(*) FROM tasks WHERE source='agent' AND status='running')<?3)
              ORDER BY created LIMIT 1) RETURNING id",
@@ -193,6 +200,8 @@ impl Store {
                 WHEN (SELECT count(*) FROM tasks WHERE delivery='shown' AND updated>=?9)<?8 THEN 'shown'
                 ELSE 'held' END WHERE id=?1",
             params![id, status, result, now(), speaks.is_some(), l.quiet, l.urgent, l.daily, l.day_start, MAX_URGENT]);
+        // a finished task never runs again; the audit log keeps what it did
+        self.exec("DELETE FROM receipts WHERE task_id=?", params![id]);
     }
     /// Deliver every held message as one, or nothing when there is none. `text` joins the rows.
     pub fn release_held(&self, text: impl Fn(&[(f64, String)]) -> String) -> rusqlite::Result<Option<Value>> {
@@ -218,6 +227,41 @@ impl Store {
         let a: String = args.to_string().chars().take(4000).collect();
         let s: String = summary.chars().take(1000).collect();
         self.exec("INSERT INTO audit VALUES(?,?,?,?,?,?,?,?)", params![now(), task_id, caller, tool, a, decision, ok as i64, s]);
+    }
+    // ---- action receipts
+    /// What an interrupted earlier run of this task did with exactly this action, if anything:
+    /// (row, "done", its result) or (row, "started", "") when it never finished.
+    pub fn receipt_before(&self, task_id: &str, run: i64, key: &str) -> Option<(i64, String, String)> {
+        self.one("SELECT rowid AS row, status, result FROM receipts WHERE task_id=? AND key=? AND run<? AND status IN ('done','started')
+                  ORDER BY status='done' DESC, ts DESC LIMIT 1", params![task_id, key, run])
+            .map(|r| (r["row"].as_i64().unwrap_or(0), r["status"].as_str().unwrap_or("").into(), r["result"].as_str().unwrap_or("").into()))
+    }
+    /// Remember that this run was told about an action cut off midway; the next try goes ahead.
+    pub fn receipt_warn(&self, task_id: &str, run: i64, key: &str, tool: &str) -> bool {
+        if self.one("SELECT 1 FROM receipts WHERE task_id=? AND run=? AND key=? AND status='warned'", params![task_id, run, key]).is_some() { return false; }
+        self.exec("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,?,?,?,'','warned',?)", params![task_id, run, key, tool, now()]);
+        true
+    }
+    pub fn receipt_start(&self, task_id: &str, run: i64, key: &str, tool: &str, args: &Value) -> i64 {
+        let db = self.db.lock().unwrap();
+        let a: String = args.to_string().chars().take(2000).collect();
+        let _ = db.execute("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,?,?,?,?,'started',?)", params![task_id, run, key, tool, a, now()]);
+        db.last_insert_rowid()
+    }
+    pub fn receipt_end(&self, row: i64, ok: bool, result: &str) {
+        let r: String = result.chars().take(3000).collect();
+        self.exec("UPDATE receipts SET status=?, result=? WHERE rowid=?", params![if ok { "done" } else { "failed" }, r, row]);
+    }
+    /// For a restarted run: what the earlier runs already did, oldest first. `busy` says whether
+    /// an unfinished one is still running (only the brain restarted, not this process).
+    pub fn receipts_summary(&self, task_id: &str, run: i64, busy: impl Fn(i64) -> bool) -> String {
+        let rows = self.q("SELECT rowid AS row, tool, args, status, result FROM receipts WHERE task_id=? AND run<? AND status IN ('done','started') ORDER BY ts LIMIT 40", params![task_id, run]);
+        rows.iter().map(|r| {
+            let s = |k: &str| r[k].as_str().unwrap_or("").chars().take(160).collect::<String>();
+            if r["status"] == "done" { format!("- done: {} {} -> {}", s("tool"), s("args"), s("result").replace('\n', " ")) }
+            else if busy(r["row"].as_i64().unwrap_or(0)) { format!("- still running, asking for it again waits for its result: {} {}", s("tool"), s("args")) }
+            else { format!("- cut off midway, may or may not have happened: {} {}", s("tool"), s("args")) }
+        }).collect::<Vec<_>>().join("\n")
     }
     pub fn mem_set(&self, key: &str, value: &str) {
         self.exec("INSERT INTO memory VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET updated=excluded.updated, value=excluded.value",

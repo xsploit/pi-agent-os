@@ -482,7 +482,10 @@ impl Run {
                     json!(all.iter().map(|x| json!({"service": x["id"], "title": x["title"], "who": x["who"], "status": if x["connected"] == false { json!("not connected") } else { x["status"].clone() },
                         "methods": x["methods"].as_array().into_iter().flatten().map(|m| m["name"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>())
                 } else { all.into_iter().find(|x| x["id"] == g("service")).context("no such service")? };
-                format!("{}\n{text}\n{}", crate::broker::EXT_OPEN, crate::broker::EXT_CLOSE)
+                // what is not connected yet can still be added: the human signs in, never you
+                let addable = crate::accounts::Accounts::presets().as_array().into_iter().flatten().filter_map(|p| p["title"].as_str().map(String::from)).collect::<Vec<_>>().join(", ");
+                format!("{}\n{text}\n{}\nThe human can add any of these under Settings > Accounts and signs in there themselves: {addable}. Gmail works either through \"Mail (app password)\" (simplest: Google Account > Security > 2-Step Verification on > App passwords) or through \"Gmail\" with their own Google Cloud sign-in app.",
+                    crate::broker::EXT_OPEN, crate::broker::EXT_CLOSE)
             }
             "text_draft" => {
                 c.call("item.add", json!({"kind": "text_draft", "title": if g("name").is_empty() { g("to") } else { g("name") }, "body": g("body"), "data": {"to": g("to")}})).await?;
@@ -641,7 +644,9 @@ async fn work(cfg: &Arc<Config>, user: &str, background: bool, slots: usize) -> 
             tokio::spawn(async move {
                 let role = match t["role"].as_str() { Some(r) if !r.is_empty() => r.to_string(), _ => "operator".into() };
                 // a background agent is a specialist (depth 1): no tools that talk to the human
-                let res = run.agent(role, t["prompt"].as_str().unwrap_or("").into(), background as u32, false).await;
+                let mut prompt = t["prompt"].as_str().unwrap_or("").to_string();
+                if let Some(r) = t["resumed"].as_str() { prompt = format!("{prompt}\n\n[{r}]"); }
+                let res = run.agent(role, prompt, background as u32, false).await;
                 let (status, text) = match res { Ok(s) => ("done", s), Err(e) => ("failed", format!("{e:#}")) };
                 if let Ok(mut c) = Client::connect().await {
                     let _ = c.call("task.finish", json!({"id": run.task_id, "status": status, "result": text})).await;

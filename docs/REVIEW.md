@@ -23,10 +23,10 @@ One Rust binary, `agentd`, in two roles, plus a web page served by it.
 - Data leaving through files: tracking is per task, so a later task can send what an earlier one saved. A network broker is planned and not built.
 - `apps.rs`: the copy between users, the unit file, secrets in logs.
 - `same_site` and `from_this_device` in `http.rs`.
-- Crash recovery: an interrupted task restarts from the beginning and may repeat an action.
+- Crash recovery: every action a task takes leaves a receipt (written before, finished after). A restarted task is told what it already did; asking for a finished action again returns the old result, an action still running after a brain restart is waited for, and one cut off by a full crash is refused once with "check whether it happened" before it may run again. Receipts are matched on tool + arguments with placeholders, so secrets never land in them.
 
 ## Known gaps
-No network broker, no prompt-injection detector, no action receipts for safe recovery, no payments, no agent mailbox, no phone app (web page over Tailscale).
+No network broker, no prompt-injection detector, no payments, no agent mailbox, no phone app (web page over Tailscale).
 Email code exists but was never used with a real account. Codex live voice was proven on a PC, not signed in on the Pi.
 
 ## Tests
