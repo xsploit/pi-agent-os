@@ -167,7 +167,7 @@ impl Broker {
         self.store.one("SELECT * FROM items WHERE id=?", params![id]).map(|r| unpack(r, true))
     }
 
-    fn add_item(&self, kind: &str, title: &str, body: &str, data: &Value, status: &str) -> String {
+    pub fn add_item(&self, kind: &str, title: &str, body: &str, data: &Value, status: &str) -> String {
         let id = new_id(kind);
         self.store.exec("INSERT INTO items VALUES(?,?,?,?,?,?,?,?)",
             params![id, now(), now(), kind, clip(title, 300), body, data.to_string(), status]);
@@ -790,6 +790,7 @@ Start with 'URGENT:' only if waiting until tomorrow would do real harm. If nothi
 /// Runs due jobs one at a time. Model-backed jobs are skipped when the human said nothing
 /// new since their last run (briefings: when no goal has news), so an idle Pi costs nothing.
 pub async fn scheduler(b: Arc<Broker>) {
+    b.seed_skills();
     tokio::spawn(crate::combos::watch_plan(b.clone()));
     tokio::time::sleep(Duration::from_secs(120)).await;
     loop {

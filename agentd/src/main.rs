@@ -22,6 +22,7 @@ mod policy;
 mod providers;
 mod relay;
 mod remote_mcp;
+mod skills;
 mod store;
 mod tools;
 mod voice;
