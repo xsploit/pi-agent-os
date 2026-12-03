@@ -97,10 +97,9 @@ fn redirect_for(origin: &str, host: &str) -> String {
 }
 
 /// What a connect card may offer: a preset, or a remote MCP server by its https address.
-/// Gmail and Outlook with the human's own cloud app, and mail with an app password, need setup
-/// first: the agent offers the services that need none.
+/// Gmail and Outlook with the human's own cloud app need a developer setup first; the agent does not offer them.
 pub fn connectable(service: &str) -> bool {
-    Accounts::presets().as_array().into_iter().flatten().any(|x| x["id"] == service && !["gmail", "outlook", "imap"].contains(&s(x, "kind")))
+    Accounts::presets().as_array().into_iter().flatten().any(|x| x["id"] == service && !["gmail", "outlook"].contains(&s(x, "kind")))
         || (service.len() < 500 && https(service).is_ok() && !service.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
 
@@ -506,7 +505,8 @@ impl Accounts {
                 // Google shows app passwords in groups of four
                 let pw = if mail::preset(email).is_some() { s(p, "password").replace(' ', "") } else { s(p, "password").to_string() };
                 if pw.is_empty() { bail!("enter the app password"); }
-                self.add(json!({"kind": "imap", "title": "Mail", "who": email, "password": pw, "imap_host": ih, "imap_port": ip, "smtp_host": sh, "smtp_port": sp, "permissions": {}, "status": "connected"})).await?
+                self.add(json!({"kind": "imap", "title": "Mail", "who": email, "password": pw, "imap_host": ih, "imap_port": ip, "smtp_host": sh, "smtp_port": sp, "permissions": {}, "status": "connected"})).await
+                    .map(|mut r| { if !s(p, "request").is_empty() { r["request"] = json!(s(p, "request").chars().take(64).collect::<String>()); } r })?
             }
             "account.permission" => {
                 if !["allow", "ask", "deny"].contains(&s(p, "permission")) { bail!("permission must be allow, ask or deny"); }

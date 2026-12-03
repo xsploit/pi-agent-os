@@ -29,9 +29,9 @@
  },
  {
   "id": "imap",
-  "title": "Mail (app password)",
+  "title": "Mail (Gmail, iCloud, Yahoo...) with an app password",
   "kind": "imap",
-  "help": "For Gmail or iCloud: turn on 2-step verification, create an app password, and enter it here. Outlook.com no longer accepts app passwords."
+  "help": "Free, and straight from this device to your mail provider. Gmail: open myaccount.google.com/apppasswords (2-Step Verification must be on), make one called Pi Agent, and paste the 16 letters here with your address. Outlook.com no longer accepts app passwords."
  },
  {
   "id": "composio",

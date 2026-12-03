@@ -1059,7 +1059,7 @@ function connectEntry(item) {
       const presets = await rpc('account.presets');
       const preset = presets.find(entry => entry.id === target);
       if (!preset) throw new Error('This service is no longer offered.');
-      if (preset.kind === 'imap' || ['gmail', 'outlook'].includes(preset.kind)) return connectDialog(preset);
+      if (preset.kind === 'imap' || ['gmail', 'outlook'].includes(preset.kind)) return connectDialog(preset, item.id);
       await signIn({preset:preset.id, request:item.id});
     }, 'primary'), button('Not now', () => change('item.delete', {id:item.id}), 'danger')));
   node.classList.add('approval');
@@ -1098,7 +1098,7 @@ function waitForConnect(request) {
     if (item && item.status !== 'new') { clearInterval(look); $('dialog').close(); await refreshPage(); }
   }, 2000);
 }
-function connectDialog(preset) {
+function connectDialog(preset, request) {
   const inputs = {};
   const add = (key, label, type = 'text') => {
     inputs[key] = field(label, '', type);
@@ -1110,7 +1110,7 @@ function connectDialog(preset) {
   if (preset.kind === 'imap') {
     return dialog(preset.title, help, add('email', 'Email address', 'email'), add('password', 'App password', 'password'),
       disclosure('Other mail provider', add('imap_host', 'IMAP server'), add('smtp_host', 'SMTP server')), button('Connect', async () => {
-        await rpc('account.add_mail', values());
+        await rpc('account.add_mail', {...values(), ...(request ? {request} : {})});
         inputs.password.input.value = '';
         $('dialog').close();
         await refreshPage();
@@ -1197,7 +1197,11 @@ function drawVoice(target) {
       link.href = login.url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      dialog('Sign in to Codex', el('p', 'copy', 'Open this page, sign in with ChatGPT and type the code. The code works for 15 minutes.'), link, el('h3', '', login.code));
+      const settings = el('a', '', 'ChatGPT Settings > Security');
+      settings.href = 'https://chatgpt.com/#settings/Security';
+      settings.target = '_blank';
+      settings.rel = 'noopener noreferrer';
+      dialog('Sign in to Codex', el('p', 'copy', 'First time only: in ', settings, ' turn on device code sign-in for Codex (free, one switch). Then open this page, sign in with ChatGPT and type the code. The code works for 15 minutes.'), link, el('h3', '', login.code));
     });
     const chosen = voice.engine === 'codex' ? voice.codex_voice : voice.voice_id;
     target.append(card(el('p', '', voice.ready ? 'Live calls through ' + voiceNames[voice.engine] : voiceNames[voice.engine] + ' is not set up; calls use the browser’s own voice where possible'),
