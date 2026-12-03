@@ -123,6 +123,9 @@ function rpc(method, p) {
     case 'prefs.set': return {ok:true};
     case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];
     case 'account.presets': return [{id:'gmail', kind:'gmail', title:'Gmail', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
+    case 'device.list': return [{id:'device_1', name:'Pixel 9', created:Date.now()/1000-86400, last:Date.now()/1000-60}];
+    case 'device.pair_start': return {code:'ABCDE-FGHJK', url:'https://pi.example.invalid/#pair=ABCDEFGHJK', qr:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>', minutes:10};
+    case 'device.remove': return {ok:true};
     case 'account.device_start': return {id:'d1', code:'ABCD-1234', url:'https://auth.example.invalid/codex/device', interval:1};
     case 'account.device_poll': return {pending:true};
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
@@ -264,6 +267,12 @@ const server = createServer(async (request,response) => {
   try {
     if (url.pathname === '/') {
       return send(response,200,'text/html; charset=utf-8',await readFile(new URL('../../agentd/web/index.html',import.meta.url)));
+    }
+    if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png') {
+      return send(response,200,'image/png',await readFile(new URL('../../agentd/web' + url.pathname,import.meta.url)));
+    }
+    if (url.pathname === '/manifest.webmanifest') {
+      return send(response,200,'application/manifest+json',JSON.stringify({name:'Pi Agent', start_url:'/', display:'standalone', icons:[{src:'/icon-192.png', sizes:'192x192', type:'image/png'}]}));
     }
     if (url.pathname === '/screen/vnc.html') {
       return send(response,200,'text/html; charset=utf-8',

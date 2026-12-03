@@ -440,6 +440,7 @@ impl Broker {
 
             // ---- model providers and which model each role uses (providers.rs)
             m if m.starts_with("provider.") || m.starts_with("role.") => { need_human()?; self.handle_providers(m, p).await? }
+            m if m.starts_with("device.") => { need_human()?; self.handle_devices(m, p)? }
 
             // ---- model combos, smart mode, usage (combos.rs)
             m if ["combo.", "smart.", "usage."].iter().any(|x| m.starts_with(x)) => { need_human()?; self.handle_combos(m, p).await? }

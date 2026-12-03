@@ -123,6 +123,12 @@ with sync_playwright() as pw:
         page.get_by_text('In use now').wait_for()
         page.get_by_text('Smart mode is off').wait_for()
         page.get_by_text('Live calls through Fish Audio, Drama 3').wait_for()
+        # pairing a phone: a short code and a QR, once
+        page.get_by_text('Pixel 9',exact=True).wait_for()
+        page.get_by_role('button',name='Pair a phone',exact=True).click()
+        page.get_by_role('heading',name='ABCDE-FGHJK',exact=True).wait_for()
+        assert page.locator('#dialog .qr svg').count() == 1
+        page.get_by_role('button',name='Close',exact=True).click()
         page.get_by_text('Quiet from 10:00 PM to 8:00 AM').wait_for()
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
         page.get_by_role('heading',name='Demo notes').wait_for()

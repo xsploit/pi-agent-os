@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://*.livekit.cloud https://*.livekit.cloud; frame-src 'self'; base-uri 'none'; form-action 'none'">
-<link rel="icon" href="data:,">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; manifest-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss://*.livekit.cloud https://*.livekit.cloud; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#111113">
 <title>Pi Agent OS</title>
 <style>
 :root{color-scheme:dark;font:16px/1.45 system-ui;background:#181819;color:#fff;--line:#2c2c2e;--raised:#262628;--muted:#98989d;--blue:#0a84ff}
@@ -165,16 +167,40 @@ function el(tag, className, value) {
   if (value != null) node.textContent = asText(value);
   return node;
 }
+const deviceKey = 'piagent-device-key';
 function readToken() {
   const params = new URLSearchParams(location.hash.slice(1));
   const incoming = params.get('token');
   let saved = '';
   try {
     if (incoming) sessionStorage.setItem(tokenKey, incoming);
-    saved = sessionStorage.getItem(tokenKey);
+    // a paired phone keeps its own key for good
+    saved = sessionStorage.getItem(tokenKey) || localStorage.getItem(deviceKey) || '';
   } catch { /* The fragment still works when storage is disabled. */ }
   if (params.has('token')) history.replaceState(history.state, '', location.pathname + location.search);
   return incoming || saved || '';
+}
+/** A phone off the tailnet: trade the code from Settings > Phones for its own key. */
+async function pairThisDevice(code) {
+  const name = (/Android[^;)]*;\s*([^;)]+)/.exec(navigator.userAgent)?.[1] || (/iPhone|iPad/.exec(navigator.userAgent)?.[0]) || 'Phone').trim();
+  const response = await fetch('/api/pair', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({code, name})});
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok || !answer.key) throw new Error(answer.error || 'Pairing failed.');
+  try { localStorage.setItem(deviceKey, answer.key); } catch { throw new Error('This browser does not keep data, so it cannot stay paired.'); }
+  location.replace('/');
+}
+function pairScreen(message) {
+  const code = field('Pairing code');
+  code.input.autocapitalize = 'characters';
+  code.input.placeholder = 'ABCDE-FGHJK';
+  const status = el('p', 'small muted', message || '');
+  const go = button('Pair this phone', async () => {
+    status.textContent = '';
+    try { await pairThisDevice(code.input.value); } catch (error) { status.textContent = error.message; }
+  }, 'primary');
+  const box = card(el('h2', '', 'Pair this phone'), el('p', 'copy', 'On a device that already works (your PC on Tailscale), open Settings > Phones > Pair a phone, then type the code here. You only do this once.'), code.wrapper, go, status);
+  document.body.replaceChildren(box);
+  box.style.cssText = 'max-width:420px;margin:12vh auto;padding:20px';
 }
 
 function renderInline(target, text) {
@@ -270,8 +296,10 @@ async function rpc(method, params = {}) {
     body: JSON.stringify({method, params})
   });
   if (response.status === 401) {
+    const wasDevice = (() => { try { return state.token && state.token === localStorage.getItem(deviceKey); } catch { return false; } })();
     state.token = '';
-    try { sessionStorage.removeItem(tokenKey); } catch {}
+    try { sessionStorage.removeItem(tokenKey); localStorage.removeItem(deviceKey); } catch {}
+    if (wasDevice) { pairScreen('This phone is no longer paired. Pair it again.'); throw new Error('not paired'); }
     state.stream?.close();
     $('app').hidden = true;
     $('auth').hidden = false;
@@ -1396,6 +1424,21 @@ function connectorCard(connector) {
   const node = card(el('h3', connector.connected ? 'connected' : '', connector.title), actions, disclosure('Permissions', ...permissions));
   return node;
 }
+/** Phones that reach the Pi from anywhere: pair one with a short code, remove it any time. */
+function drawPhones(target) {
+  return section(target, 'device.list', {}, rows => {
+    list(target, rows, 'No paired phones yet.', device => entryRow({icon:glyph('Identity'), chip:'chip round', title:asText(device.name),
+      sub:'Paired ' + time(device.created, {month:'short', day:'numeric'}) + (device.last ? ' · last used ' + time(device.last, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit', hour12:true}) : ''), acts:[remove('Remove ' + asText(device.name), 'device.remove', {id:device.id})]}));
+    target.append(button('Pair a phone', async () => {
+      const pairing = await rpc('device.pair_start', {origin:location.origin});
+      const qr = el('div', 'qr');
+      // drawn by the broker from the pairing address only
+      if (pairing.qr) qr.innerHTML = pairing.qr;
+      dialog('Pair a phone', el('p', 'copy', 'On the phone, open the Pi Agent app (or ' + location.host + ') and type this code, or scan the QR with its camera. It works once, for ' + pairing.minutes + ' minutes.'),
+        el('h2', 'device-code', pairing.code), qr);
+    }, 'primary'));
+  });
+}
 function drawSettings(target) {
   const accounts = group(target, 'Accounts');
   const usage = group(target, 'Usage left');
@@ -1407,13 +1450,14 @@ function drawSettings(target) {
   const secrets = group(target, 'Secrets');
   const jobs = group(target, 'Background jobs');
   const connectors = group(target, 'Token connectors');
+  const phones = group(target, 'Phones');
   const models = group(target, 'Status');
   const audit = group(target, 'Audit log');
   const events = group(target, 'OS events');
   events.id = 'os-events';
   drawOsEvents();
   return Promise.all([
-    drawAccounts(accounts), drawUsage(usage), drawCombos(combos), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
+    drawAccounts(accounts), drawPhones(phones), drawUsage(usage), drawCombos(combos), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
     section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
       card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
         remove('Remove rule', 'rules.delete', {id:rule.id})))),
@@ -2047,7 +2091,9 @@ function start() {
   setProfile(state.profileOpen);
   connect();
 }
-tailnetSignIn().then(() => { if (state.token) start(); else $('auth').hidden = false; });
+const pairCode = new URLSearchParams(location.hash.slice(1)).get('pair');
+if (pairCode) pairThisDevice(pairCode).catch(error => pairScreen(error.message));
+else tailnetSignIn().then(() => { if (state.token) start(); else pairScreen(); });
 </script>
 </body>
 </html>

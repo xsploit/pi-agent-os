@@ -12,6 +12,7 @@ mod config;
 mod connectors;
 mod ctl;
 mod dbus;
+mod devices;
 mod email_api;
 mod events;
 mod http;

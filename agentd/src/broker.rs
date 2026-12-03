@@ -42,6 +42,7 @@ pub struct Broker {
     pub jobs_running: std::sync::Mutex<std::collections::HashSet<&'static str>>,
     /// receipts of actions under way; they outlive a brain restart, not a broker restart
     pub inflight: std::sync::Mutex<std::collections::HashSet<i64>>,
+    #[cfg(test)] pub test_ts_user: std::sync::Mutex<Option<String>>,
 }
 
 /// True when the process lives in one of the agent's cgroups (the brain, its
@@ -145,6 +146,7 @@ impl Broker {
         let b = Arc::new(Broker {
             keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events,
             task_added: Notify::new(), agent_uid, running: Default::default(), jobs_running: Default::default(), inflight: Default::default(),
+            #[cfg(test)] test_ts_user: Default::default(),
         });
         b.deliver_handoffs(); // children that ended just before a crash
         Ok(b)
@@ -713,6 +715,12 @@ fn receipt_key(tool: &str, args: &Value) -> String {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(format!("{tool}\0{args}").as_bytes());
     d.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+impl Broker {
+    /// Lets one Tailscale login count as the human (http tests).
+    pub fn cfg_test_tailscale_user(&self, login: &str) { self.test_ts_user.lock().unwrap().replace(login.to_string()); }
 }
 
 /// A broker on throwaway directories. Serialized: the paths come from process-wide env vars.

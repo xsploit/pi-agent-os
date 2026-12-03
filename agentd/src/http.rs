@@ -1,6 +1,8 @@
 //! Local web front end (chat UI, live events, approvals) + MCP adapter.
-//! Binds to 127.0.0.1. Auth: the web token (readable by group agentctl), or a
-//! Tailscale identity header when `tailscale serve` proxies an allowed login.
+//! Binds to 127.0.0.1. Auth: the web token (readable by group agentctl), a paired phone's key
+//! (devices.rs), or a Tailscale identity header when `tailscale serve` proxies an allowed login.
+//! The Tailscale socket may also carry Tailscale Funnel traffic from the open internet: there
+//! only a key counts, never an identity header, and the coding-engine endpoints do not exist.
 use crate::broker::{Broker, Caller};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Request, State};
@@ -25,6 +27,8 @@ const BROWSER_VNC: &str = "127.0.0.1:5902";
 const UI: &str = include_str!("../web/index.html");
 /// Fish Audio agent client with LiveKit (Apache-2.0), loaded only when a voice call starts.
 const VOICE_SDK: &str = include_str!("../web/vendor/fish-agent-client.js");
+const ICON_192: &[u8] = include_bytes!("../web/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../web/icon-512.png");
 
 fn bearer(h: &HeaderMap) -> String {
     h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string()
@@ -60,11 +64,16 @@ fn human(w: &Web, h: &HeaderMap, query_token: Option<&str>) -> Option<Caller> {
     let b = &w.b;
     let t = bearer(h);
     if (!t.is_empty() && token_eq(&t, &b.web_token)) || query_token.map(|q| token_eq(q, &b.web_token)).unwrap_or(false) { return Some(Caller::Human("web".into())); }
+    // a paired phone (a key is not sent by other websites, so no same-site check is needed)
+    if let Some(name) = [t.as_str(), query_token.unwrap_or("")].into_iter().find_map(|k| b.device_for(k)) { return Some(Caller::Human(format!("device:{name}"))); }
+    // from the open internet through Funnel: nobody is anybody without a key
+    if h.contains_key("tailscale-funnel-request") { return None; }
     // tailscale serve adds these headers; trusted only on the root-only unix
     // socket that tailscaled proxies to (a local process could forge them on TCP)
     if !w.trust_tailscale || !same_site(h) || from_this_device(h) { return None; }
     if let Some(login) = h.get("tailscale-user-login").and_then(|v| v.to_str().ok()) {
-        let allowed = b.cfg.get("general.tailscale_users").and_then(|v| v.as_array()).map(|a| a.iter().any(|x| x.as_str() == Some(login))).unwrap_or(false);
+        let mut allowed = b.cfg.get("general.tailscale_users").and_then(|v| v.as_array()).map(|a| a.iter().any(|x| x.as_str() == Some(login))).unwrap_or(false);
+        #[cfg(test)] { allowed |= b.test_ts_user.lock().unwrap().as_deref() == Some(login); }
         if allowed { return Some(Caller::Human(format!("tailscale:{login}"))); }
     }
     None
@@ -206,10 +215,46 @@ async fn llm(State(w): State<Web>, Path((family, path)): Path<(String, String)>,
     crate::relay::forward(&w.b, &family, path.strip_prefix("v1/").unwrap_or(&path), &h, body).await
 }
 
+/// A phone trades the code from Settings > Phones for its own key.
+async fn pair(State(w): State<Web>, Json(req): Json<Value>) -> Response {
+    // one shared brake on guessing, on top of the code's own ten tries
+    static RECENT: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut r = RECENT.lock().unwrap();
+        let t = crate::store::now();
+        r.retain(|x| t - x < 600.0);
+        if r.len() >= 30 { return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "too many tries; wait ten minutes"}))).into_response(); }
+        r.push(t);
+    }
+    match w.b.pair_finish(req["code"].as_str().unwrap_or(""), req["name"].as_str().unwrap_or("")) {
+        Ok(key) => Json(json!({"key": key})).into_response(),
+        Err(e) => (StatusCode::FORBIDDEN, Json(json!({"error": format!("{e:#}")}))).into_response(),
+    }
+}
+
+/// What a phone needs to install the page as an app.
+async fn manifest() -> Response {
+    ([("content-type", "application/manifest+json")], json!({"name": "Pi Agent", "short_name": "Pi Agent", "start_url": "/", "scope": "/", "display": "standalone",
+        "background_color": "#111113", "theme_color": "#111113",
+        "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"}, {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}).to_string()).into_response()
+}
+fn png(data: &'static [u8]) -> Response { ([("content-type", "image/png"), ("cache-control", "max-age=86400")], data).into_response() }
+/// Ties the Android app to this site, so it opens full screen (written when the app is built).
+async fn assetlinks(State(w): State<Web>) -> Response {
+    let v: Value = serde_json::from_str(&w.b.setting("assetlinks")).unwrap_or(json!([]));
+    ([("content-type", "application/json")], v.to_string()).into_response()
+}
+
 fn router(w: Web) -> Router {
-    Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
-        .route("/mcp", post(mcp)).route("/llm/status", get(llm_status)).route("/llm/{family}/{*path}", post(llm).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
-        .route("/voice/sdk.js", get(voice_sdk)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file)).with_state(w)
+    let mut r = Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
+        .route("/api/pair", post(pair)).route("/manifest.webmanifest", get(manifest)).route("/icon-192.png", get(|| async { png(ICON_192) })).route("/icon-512.png", get(|| async { png(ICON_512) }))
+        .route("/.well-known/assetlinks.json", get(assetlinks))
+        .route("/voice/sdk.js", get(voice_sdk)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file));
+    // the coding engines' endpoints are for this device only, never the Tailscale (and Funnel) side
+    if !w.trust_tailscale {
+        r = r.route("/mcp", post(mcp)).route("/llm/status", get(llm_status)).route("/llm/{family}/{*path}", post(llm).layer(axum::extract::DefaultBodyLimit::max(32 << 20)));
+    }
+    r.with_state(w)
 }
 
 pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
@@ -234,6 +279,24 @@ pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test] async fn the_internet_side_needs_a_key() {
+        let b = crate::broker::test_broker();
+        b.cfg_test_tailscale_user("me@x.io");
+        let w = Web { b: b.clone(), trust_tailscale: true };
+        let h = |kv: &[(&'static str, &str)]| { let mut m = HeaderMap::new(); for (k, v) in kv { m.insert(*k, v.parse().unwrap()); } m };
+        let me = [("host", "pi.tail1.ts.net"), ("x-forwarded-for", "100.64.0.9"), ("tailscale-user-login", "me@x.io")];
+        assert!(human(&w, &h(&me), None).is_some(), "the human on the tailnet");
+        let mut funnel = me.to_vec();
+        funnel[1] = ("x-forwarded-for", "203.0.113.7");
+        funnel.push(("tailscale-funnel-request", "?1"));
+        assert!(human(&w, &h(&funnel), None).is_none(), "an identity header through Funnel counts for nothing");
+        let start = b.handle(&Caller::Human("pi".into()), "device.pair_start", json!({})).await.unwrap();
+        let key = b.pair_finish(start["code"].as_str().unwrap(), "Pixel").unwrap();
+        let auth = format!("Bearer {key}");
+        let phone = [("x-forwarded-for", "203.0.113.7"), ("tailscale-funnel-request", "?1"), ("authorization", auth.as_str())];
+        assert_eq!(human(&w, &h(&phone), None), Some(Caller::Human("device:Pixel".into())));
+        assert_eq!(human(&w, &h(&[("tailscale-funnel-request", "?1")]), Some(&key)), Some(Caller::Human("device:Pixel".into())), "the screen's websocket");
+    }
     #[test] fn programs_on_this_device_are_not_the_human() {
         let h = |ip: &str| { let mut m = HeaderMap::new(); if !ip.is_empty() { m.insert("x-forwarded-for", ip.parse().unwrap()); } m };
         assert!(from_this_device(&h("127.0.0.1")) && from_this_device(&h("")) && from_this_device(&h("nonsense")));
