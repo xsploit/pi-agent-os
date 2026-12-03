@@ -245,10 +245,18 @@ async fn assetlinks(State(w): State<Web>) -> Response {
     ([("content-type", "application/json")], v.to_string()).into_response()
 }
 
+/// The Android app (build/android), for phones to install; it holds nothing secret.
+async fn apk() -> Response {
+    match tokio::fs::read(crate::config::state().join("app/pi-agent.apk")).await {
+        Ok(data) => ([("content-type", "application/vnd.android.package-archive"), ("content-disposition", "attachment; filename=\"pi-agent.apk\""), ("cache-control", "no-store")], data).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "the app has not been built for this Pi yet").into_response(),
+    }
+}
+
 fn router(w: Web) -> Router {
     let mut r = Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
         .route("/api/pair", post(pair)).route("/manifest.webmanifest", get(manifest)).route("/icon-192.png", get(|| async { png(ICON_192) })).route("/icon-512.png", get(|| async { png(ICON_512) }))
-        .route("/.well-known/assetlinks.json", get(assetlinks))
+        .route("/.well-known/assetlinks.json", get(assetlinks)).route("/app.apk", get(apk))
         .route("/voice/sdk.js", get(voice_sdk)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file));
     // the coding engines' endpoints are for this device only, never the Tailscale (and Funnel) side
     if !w.trust_tailscale {
