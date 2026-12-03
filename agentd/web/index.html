@@ -556,7 +556,7 @@ function taskTurn(task, open) {
   const turn = el('article', 'turn');
   turn.id = 'turn-' + task.id;
   turn.append(el('time', '', time(task.created)));
-  if (['human','web','cli'].includes(task.source)) {
+  if (['human','web','cli','card'].includes(task.source)) {
     const user = el('div', 'bubble user');
     if (task.prompt) user.append(el('p', 'copy', task.prompt));
     for (const file of task.attachments || []) user.append(fileButton(file));
@@ -648,16 +648,25 @@ function approvalCard(entry, open = new Set()) {
   return node;
 }
 function secureEntry(item) {
-  const {name, reason, tools, hosts} = item.data || {};
-  const {input, wrapper} = field(name || 'Secret value', '', 'password');
-  input.autocomplete = 'new-password';
-  const node = card(el('h3', '', item.title || 'Secure entry'), el('p', 'muted', reason || item.body), wrapper,
-    button('Save secret', async () => {
-      if (!name || !input.value) throw new Error('Enter a value to save the secret.');
-      await rpc('secret.set', {name, value:input.value, tools:tools || [], hosts:hosts || [], request:item.id});
-      input.value = '';
+  const name = asText(item.data?.name || item.title);
+  const tools = item.data?.tools || [];
+  const hosts = item.data?.hosts || [];
+  const login = item.data?.login === true;
+  const user = field(hosts[0] ? 'Email or username for ' + hosts[0] : 'Email or username', '', 'text');
+  const secret = field(login ? 'Password' : name, '', 'password');
+  for (const entry of [user, secret]) entry.input.autocomplete = 'off';
+  const save = (key, value, more) => rpc('secret.set', {name:key, value, tools, hosts, request:item.id, more});
+  const where = hosts.length ? 'Only sent to ' + hosts.join(', ') + '.' : tools.includes('app') ? 'Given to a program you approve. That program can send it anywhere, so check the approval that follows.' : '';
+  const node = card(el('h3', '', login ? 'Sign in' + (hosts[0] ? ' to ' + hosts[0] : '') : 'Secure entry: ' + name), el('p', 'copy', asText(item.data?.reason)),
+    el('p', 'small muted', 'Stored on this device. ' + profileName() + ' never sees it. ' + where), ...(login ? [user.wrapper] : []), secret.wrapper,
+    row(button('Save and continue', async () => {
+      if (login && !user.input.value.trim() || !secret.input.value) throw new Error('Fill in ' + (login ? 'both fields.' : 'the field.'));
+      if (login) await save(name + '_USER', user.input.value.trim(), true);
+      await save(login ? name + '_PASS' : name, secret.input.value, false);
+      user.input.value = secret.input.value = '';
       await refreshPage();
-    }, 'primary'));
+    }, 'primary'), button('Not now', () => change('item.delete', {id:item.id}), 'danger')));
+  node.classList.add('approval');
   node.dataset.secretRequest = item.id;
   return node;
 }

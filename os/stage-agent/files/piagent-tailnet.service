@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the agent off the human's tailnet
+DefaultDependencies=no
+Before=network-pre.target tailscaled.service piagent-broker.service piagent-brain.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/lib/piagent/tailnet.nft
+
+[Install]
+WantedBy=sysinit.target
+RequiredBy=piagent-brain.service

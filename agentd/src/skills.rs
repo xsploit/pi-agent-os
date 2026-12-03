@@ -19,6 +19,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("music-finding", include_str!("../skills/music-finding.md")),
     ("new-connection", include_str!("../skills/new-connection.md")),
     ("coding-projects", include_str!("../skills/coding-projects.md")),
+    ("bots-and-relays", include_str!("../skills/bots-and-relays.md")),
     ("pi-care", include_str!("../skills/pi-care.md")),
 ];
 

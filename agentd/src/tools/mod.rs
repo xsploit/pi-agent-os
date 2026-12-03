@@ -1,6 +1,7 @@
 //! Tool registry + dispatch. Every call arrives here from the broker after
 //! policy has allowed it. Specs carry base risk, whether reading taints the
 //! task (private data), and whether results are external (fenced) content.
+pub mod apps;
 pub mod browser;
 pub mod desktop;
 pub mod sys;
@@ -105,6 +106,8 @@ pub fn specs() -> Vec<Spec> {
         // ---- admin
         Spec { name: "processes", ns: "admin", risk: Read, taints: false, desc: "List processes (top by CPU), optional filter.", schema: obj(json!({"filter": s("name filter")}), &[]) },
         Spec { name: "kill_process", ns: "admin", risk: Act, taints: false, desc: "Signal a process.", schema: obj(json!({"pid": i("pid"), "signal": s("TERM/KILL")}), &["pid"]) },
+        Spec { name: "app", ns: "core", risk: Danger, taints: false, schema: apps::schema(),
+            desc: "Keep a program running for good: a Discord or Slack bot, a relay, a watcher. It runs as its own user from a copy of your folder, restarts by itself, survives reboots, and gets secrets in its environment that you never see. 'start' copies the folder again and is approved by the human; its saved files belong in $DATA_DIR. Test the code first without the secret." },
         Spec { name: "service", ns: "admin", risk: Act, taints: false, desc: "systemd unit: status|logs|start|restart|stop|enable|disable.",
             schema: obj(json!({"name": s("unit"), "action": {"type": "string", "enum": ["status", "logs", "start", "restart", "stop", "enable", "disable"]}, "user": b("user unit of the human")}), &["name", "action"]) },
         Spec { name: "packages", ns: "admin", risk: Act, taints: false, desc: "apt: search|show|list_installed|install|remove|upgrade.",
@@ -136,6 +139,7 @@ pub fn risk_for(sp: &Spec, a: &Value) -> Risk {
 fn risk_inner(sp: &Spec, a: &Value, act: &str) -> Risk {
     match sp.name {
         "http_request" if a["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case("GET") && a.get("body").is_none() => Risk::Read,
+        "app" if apps::risk_is_read(a) => Risk::Read,
         "service" if matches!(act, "status" | "logs") => Risk::Read,
         "service" if matches!(act, "stop" | "disable" | "enable") => Risk::Danger,
         "kill_process" => {
@@ -175,6 +179,7 @@ pub async fn execute(ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut
         "http_request" | "connector" => sys::http_request(ctx, a).await,
         "processes" => sys::processes(a).await,
         "kill_process" => sys::kill_process(a).await,
+        "app" => apps::app(ctx, a).await,
         "service" => sys::service(ctx, a).await,
         "packages" => sys::packages(a).await,
         "network" => sys::network(a).await,

@@ -1,0 +1,15 @@
+#!/usr/sbin/nft -f
+# The Pi belongs to the human's tailnet, so a connection from the Pi counts as the human there:
+# on its own web page (which could approve actions) and on the human's other devices.
+# Only root and the human's own login may use the tailnet; everyone else gets name lookups only.
+table inet piagent_tailnet
+delete table inet piagent_tailnet
+table inet piagent_tailnet {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skuid { 0, 1000 } accept
+		ip daddr 100.100.100.100 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr 100.64.0.0/10 counter reject
+		ip6 daddr fd7a:115c:a1e0::/48 counter reject
+	}
+}

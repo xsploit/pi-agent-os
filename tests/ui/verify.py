@@ -103,7 +103,7 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Allow once',exact=True).click()
         page.get_by_text('The reminder is saved.',exact=True).wait_for()
         page.get_by_label('forecast_demo',exact=True).fill('invented-value')
-        page.get_by_role('button',name='Save secret',exact=True).click()
+        page.get_by_role('button',name='Save and continue',exact=True).click()
         page.get_by_label('forecast_demo',exact=True).wait_for(state='detached')
         page.get_by_role('button',name='Settings',exact=True).click()
         page.get_by_role('heading',name='forecast_demo',exact=True).wait_for()

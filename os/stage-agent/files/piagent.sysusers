@@ -1,3 +1,4 @@
 u agentweb - "Pi Agent browser" /var/lib/agentweb
 m agentweb video
 m agentweb render
+u agentapp - "Pi Agent apps" /var/lib/piagent-apps /usr/sbin/nologin

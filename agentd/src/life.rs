@@ -403,12 +403,20 @@ impl Broker {
                 if value.is_empty() || value.len() > 16_000 { bail!("value is empty or too long"); }
                 let (tools, hosts) = (strings(&p["tools"]), strings(&p["hosts"]));
                 if tools.is_empty() { bail!("choose at least one tool that may use this secret"); }
-                if hosts.is_empty() && tools.iter().any(|t| t != "network") { bail!("choose at least one website this secret may be sent to"); }
+                if hosts.is_empty() && tools.iter().any(|t| t != "network" && t != "app") { bail!("choose at least one website this secret may be sent to"); }
                 self.policy.sentinel.set(crate::policy::Secret { name: name.into(), value: value.into(), tools, hosts })?;
                 let req = s(p, "request");
                 if !req.is_empty() {
-                    self.store.exec("UPDATE items SET status='done', updated=? WHERE id=? AND kind='secret_request'", params![now(), req]);
-                    self.emit(json!({"event": "item", "id": req, "kind": "secret_request"}));
+                    let item = self.item(req).filter(|i| i["kind"] == "secret_request" && i["status"] == "new");
+                    // a login card saves two values; the last one finishes it
+                    if p["more"] != true {
+                        self.store.exec("UPDATE items SET status='done', updated=? WHERE id=? AND kind='secret_request'", params![now(), req]);
+                        self.emit(json!({"event": "item", "id": req, "kind": "secret_request"}));
+                        if let Some(i) = item {
+                            let chat = Some(s(&i["data"], "chat")).filter(|c| self.store.one("SELECT id FROM chats WHERE id=?", params![c]).is_some()).unwrap_or("main").to_string();
+                            self.submit_in(&chat, "[]", &format!("(I filled in the secure card {}. Go on with the work that needed it.)", s(&i, "title")), "card", "", false, false, "", "");
+                        }
+                    }
                 }
                 ok
             }
@@ -507,7 +515,7 @@ impl Broker {
         if j.id == "mail" { return self.watch_mail().await; }
         if j.id == "briefings" { return self.briefings().await; }
         // only the human's own words: web pages and tool output must not reach long-term state
-        let said = self.store.q(&format!("SELECT created,prompt FROM tasks WHERE source NOT IN {AGENT_SOURCES} AND source<>'voice' ORDER BY created DESC LIMIT 40"), params![]);
+        let said = self.store.q(&format!("SELECT created,prompt FROM tasks WHERE source NOT IN {AGENT_SOURCES} AND source NOT IN ('voice','card') ORDER BY created DESC LIMIT 40"), params![]);
         if said.is_empty() { return Ok("no conversation yet".into()); }
         let said: Vec<String> = said.iter().rev().map(|r| format!("- [{}] {}", local_date(r["created"].as_f64().unwrap_or(0.0)), clip(s(r, "prompt"), 600))).collect();
         let known = match j.id {

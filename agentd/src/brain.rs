@@ -86,8 +86,8 @@ fn life_tools() -> Vec<Value> {
           obj(json!({"format": {"type": "string", "enum": ["docx", "pdf", "pptx", "xlsx"]}, "name": {"type": "string", "description": "file name without ending"}, "title": st, "subtitle": st, "markdown": st,
                      "slides": {"type": "array", "items": {"type": "object"}}, "sheets": {"type": "array", "items": {"type": "object"}}}), &["format", "name"])),
         f("search_history", "Search past conversations, saved facts and library items.", obj(json!({"query": st}), &["query"])),
-        f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network) and websites that may use it, then end your turn.",
-          obj(json!({"name": st, "reason": st, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
+        f("request_secret", "Ask the human for a password or API key on a secure card. You only ever get the placeholder {{secret:NAME}}. Name the tools (http_request, browser_type, network, or app for a running program) and the websites that may use it (none for app), then end your turn: you are called again when it is filled in. For signing in to a website set login=true with browser_type and the site: the human enters username and password on one card and you get {{secret:NAME_USER}} and {{secret:NAME_PASS}}. For a one-time code ask again with a new name.",
+          obj(json!({"name": st, "reason": st, "login": {"type": "boolean"}, "tools": {"type": "array", "items": st}, "hosts": {"type": "array", "items": st}}), &["name", "reason", "tools", "hosts"])),
         f("people", "Pages about people in the human's life, kept from what the human said. You can only read them.",
           obj(json!({"action": {"type": "string", "enum": ["list", "read"]}, "id": st}), &["action"])),
         f("preapprove", "Ask the human now for ONE exact action you will take later in this task, when they may be away. They see the exact tool and args. Approval covers a single run of exactly that call by this task, and ends with the task or after 24 hours. Only for actions that need an approval; waits for the answer.",
@@ -243,7 +243,7 @@ impl Run {
                 sys.push_str(&format!("\n\nWhen you speak first (scheduled goals, triggers) only a few messages a day reach the human, none in quiet hours; the rest is delivered later. Start the answer with 'URGENT:' only if waiting until tomorrow would do real harm. Their notes on this: {}", prefs["notes"].as_str().filter(|n| !n.is_empty()).unwrap_or("none")));
             }
             if browser {
-                sys.push_str("\n\nYou are the BROWSER AGENT. Only you drive the browser. Work from the numbered element snapshot: open, read, click/type by [ref], re-snapshot after each action. Never type payment card numbers. If you hit a decision you cannot make (which item, a login code, an ambiguous choice), stop and reply starting with QUESTION:. Otherwise end with a concise report of what you found or did, including URLs.");
+                sys.push_str("\n\nYou are the BROWSER AGENT. Only you drive the browser. Work from the numbered element snapshot: open, read, click/type by [ref], re-snapshot after each action. Never type payment card numbers. Sign-ins: type placeholders like {{secret:NAME_USER}} and {{secret:NAME_PASS}} when the assignment gives them. Without them, or at a one-time code, a puzzle or a 'prove you are human' step, stop and say what is needed; the human can also take over the live screen (Screen > Take over) and sign in themselves. Never create an account unless the assignment says so. If you hit a decision you cannot make (which item, a login code, an ambiguous choice), stop and reply starting with QUESTION:. Otherwise end with a concise report of what you found or did, including URLs.");
             }
             let mut role = role;
             let mut messages = vec![json!({"role": "system", "content": sys})];
@@ -480,8 +480,10 @@ impl Run {
             "document" => self.make_document(&mut c, a).await?,
             "search_history" => format!("{}\n{}\n{}", crate::broker::EXT_OPEN, c.call("search", json!({"query": g("query")})).await?, crate::broker::EXT_CLOSE),
             "request_secret" => {
-                c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "tools": a["tools"], "hosts": a["hosts"]}})).await?;
-                format!("The human sees a secure card. Once they fill it in you can use {{{{secret:{}}}}}. End your turn now.", g("name"))
+                c.call("item.add", json!({"kind": "secret_request", "title": g("name"), "data": {"name": g("name"), "reason": g("reason"), "login": a["login"] == true, "chat": self.chat, "tools": a["tools"], "hosts": a["hosts"]}})).await?;
+                let n = g("name");
+                let what = if a["login"] == true { format!("{{{{secret:{n}_USER}}}} and {{{{secret:{n}_PASS}}}}") } else { format!("{{{{secret:{n}}}}}") };
+                format!("The human sees a secure card. Once they fill it in you are called again and can use {what}. End your turn now.")
             }
             "soul" => {
                 if g("text").trim().is_empty() { anyhow::bail!("text is empty"); }

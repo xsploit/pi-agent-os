@@ -48,13 +48,21 @@ fn same_site(h: &HeaderMap) -> bool {
     origin_ok && ["", "same-origin", "none"].contains(&get("sec-fetch-site"))
 }
 
+/// This device is on the human's tailnet, so Tailscale names the human for its own programs too,
+/// the agent's included. They never count as the human. (tailnet.nft also keeps them off it.)
+/// An address belongs to this device when a socket can be bound to it.
+fn from_this_device(h: &HeaderMap) -> bool {
+    let from = h.get("x-forwarded-for").and_then(|v| v.to_str().ok()).unwrap_or("").split(',').next_back().unwrap_or("").trim();
+    match from.parse::<std::net::IpAddr>() { Ok(ip) => std::net::UdpSocket::bind((ip, 0)).is_ok(), Err(_) => true }
+}
+
 fn human(w: &Web, h: &HeaderMap, query_token: Option<&str>) -> Option<Caller> {
     let b = &w.b;
     let t = bearer(h);
     if (!t.is_empty() && token_eq(&t, &b.web_token)) || query_token.map(|q| token_eq(q, &b.web_token)).unwrap_or(false) { return Some(Caller::Human("web".into())); }
     // tailscale serve adds these headers; trusted only on the root-only unix
     // socket that tailscaled proxies to (a local process could forge them on TCP)
-    if !w.trust_tailscale || !same_site(h) { return None; }
+    if !w.trust_tailscale || !same_site(h) || from_this_device(h) { return None; }
     if let Some(login) = h.get("tailscale-user-login").and_then(|v| v.to_str().ok()) {
         let allowed = b.cfg.get("general.tailscale_users").and_then(|v| v.as_array()).map(|a| a.iter().any(|x| x.as_str() == Some(login))).unwrap_or(false);
         if allowed { return Some(Caller::Human(format!("tailscale:{login}"))); }
@@ -218,6 +226,11 @@ pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[test] fn programs_on_this_device_are_not_the_human() {
+        let h = |ip: &str| { let mut m = HeaderMap::new(); if !ip.is_empty() { m.insert("x-forwarded-for", ip.parse().unwrap()); } m };
+        assert!(from_this_device(&h("127.0.0.1")) && from_this_device(&h("")) && from_this_device(&h("nonsense")));
+        assert!(!from_this_device(&h("203.0.113.7")) && from_this_device(&h("203.0.113.7, 127.0.0.1")));
+    }
     #[test] fn other_websites_cannot_use_the_tailscale_identity() {
         let h = |kv: &[(&'static str, &'static str)]| { let mut m = HeaderMap::new(); for (k, v) in kv { m.insert(*k, v.parse().unwrap()); } m };
         assert!(same_site(&h(&[("host", "pi.ts.net")])));

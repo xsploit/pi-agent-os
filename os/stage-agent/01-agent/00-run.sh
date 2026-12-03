@@ -27,6 +27,8 @@ Storage=persistent
 SystemMaxUse=100M
 " > "${ROOTFS_DIR}/etc/systemd/journald.conf.d/piagent.conf"
 install -Dm0644 "${files}/piagent-screen.desktop" "${ROOTFS_DIR}/etc/xdg/autostart/piagent-screen.desktop"
+install -Dm0644 "${files}/piagent-tailnet.service" "${ROOTFS_DIR}/etc/systemd/system/piagent-tailnet.service"
+install -Dm0644 "${files}/tailnet.nft" "${ROOTFS_DIR}/usr/lib/piagent/tailnet.nft"
 install -Dm0644 "${files}/browser.nft" "${ROOTFS_DIR}/usr/lib/piagent/browser.nft"
 install -Dm0644 "${files}/piagent.sysusers" "${ROOTFS_DIR}/usr/lib/sysusers.d/piagent.conf"
 install -Dm0644 "${files}/piagent.tmpfiles" "${ROOTFS_DIR}/usr/lib/tmpfiles.d/piagent.conf"
@@ -75,5 +77,5 @@ printf '[Unit]\nRequires=user@%s.service\nAfter=user@%s.service\n' "${uid}" "${u
 	> /etc/systemd/system/piagent-desktop.service.d/user-session.conf
 
 systemctl enable piagent-broker.service piagent-brain.service \
-	piagent-desktop.service piagent-browser.service piagent-firstboot.service piagent-update.timer piagent-wifi.timer
+	piagent-desktop.service piagent-browser.service piagent-firstboot.service piagent-update.timer piagent-wifi.timer piagent-tailnet.service
 EOF

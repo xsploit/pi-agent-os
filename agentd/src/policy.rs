@@ -205,7 +205,7 @@ impl Sentinel {
 
     /// Fields in which a placeholder may be replaced, per tool.
     fn secret_fields(tool: &str) -> &'static [&'static str] {
-        match tool { "http_request" | "connector" => &["headers"], "browser_type" => &["text"], "network" => &["password"], _ => &[] }
+        match tool { "http_request" | "connector" => &["headers"], "browser_type" => &["text"], "network" => &["password"], "app" => &["env"], _ => &[] }
     }
 
     pub fn inject(&self, tool: &str, args: &Value) -> Result<Value, String> {
