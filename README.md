@@ -8,6 +8,7 @@ Models: your own ChatGPT plan (sign in, no key), Claude with your Anthropic key,
 - What we learned from other agent products: [docs/RESEARCH.md](docs/RESEARCH.md)
 - Exact paths, users, ports, APIs: [docs/INTERFACES.md](docs/INTERFACES.md)
 - The web UI and its API: [docs/DESIGN.md](docs/DESIGN.md)
+- AI agents setting this up for someone: [AGENTS.md](AGENTS.md)
 
 ## Layout
 
