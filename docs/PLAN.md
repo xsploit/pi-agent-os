@@ -100,16 +100,17 @@ Super+Space chat window (local web UI) · `agent "..."` in any terminal · D-Bus
 ## 8. Roadmap
 | Phase | Status |
 |---|---|
-| Research (Duet, Muse incl. live interview, Dots, Fable OS, Vercel) | done |
-| Rust core: broker, policy, Sentinel, tools, model proxy, team, always-on, D-Bus, web, MCP, CLI | done, unit-tested |
-| Independent security review (Opus 5.5) + fixes with regression tests | done (27 unit tests) |
-| Web chat/approvals UI | done |
-| pi-gen stage: users, units, desktop integration, a11y helper, first boot | done |
-| Cross-compile + end-to-end tests with a scripted model | done (11/11 e2e) |
-| Build image on D:, boot in a VM, smoke test | done: image boots (QEMU virt, Debian arm64 kernel), 16/16 checks |
-| Flash an SD card and run on a real Pi | next (needs the user's card) |
-| Voice (local STT/TTS) wake word, push-to-talk | later |
-| Vercel Sandbox as a second "cloud computer" for heavy/untrusted jobs | later |
-| eBPF/fanotify taint tracking, nftables egress per uid, Landlock for the brain | later |
-| Session recording of the agent desktop during tasks (wf-recorder / CDP screencast) | later, opt-in |
-| A/B image updates and signed releases | later |
+| Rust core: broker, policy, Sentinel, tools, model proxy, team, always-on, D-Bus, web, MCP, CLI | done, unit-tested (130 tests) |
+| Web UI: chat with side chats and search, quick replies, approvals, goals and tracking, feed, ideas, library, documents, agent screen | done |
+| Background jobs: inbox watch, feed writer, ideas, dreaming (nightly memory reflection), briefings, quiet hours | done |
+| Accounts: one-tap Gmail, Outlook, Google Calendar (through Composio), any remote MCP server, ChatGPT plan sign-in, IMAP | done |
+| Voice: live calls (Fish Audio agent, or Codex live voice) with mute and end call; voice messages | done |
+| pi-gen image, end-to-end tests with a scripted model (16/16), VM boot test | done |
+| Real Raspberry Pi 5 | running since 2026-12-02, signed over-the-air updates with health check and rollback |
+| First-run setup (name, personality, model sign-in, first connections) | next |
+| Hooks: dry run before enabling, disabled by default | next |
+| More connectors (Drive, GitHub, Slack, music) and a hosted page for API-key services | planned |
+| The agent's own mail address; exporting a chat with its files | planned |
+| Local wake word and offline speech | later |
+| eBPF/fanotify taint tracking, Landlock for the brain | later |
+| Session recording of the agent desktop (opt-in), A/B image updates | later |
