@@ -362,10 +362,16 @@ impl Broker {
         self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "args": args, "decision": decision, "risk": v.risk}));
         // the human may have cancelled the task while this waited for their approval
         if *caller == Caller::Brain && !self.running.lock().unwrap().contains(task_id) { bail!("the task was cancelled; the action was NOT done"); }
-        let receipt = run.map(|r| self.store.receipt_start(task_id, r, &key, name, &args));
+        let receipt = match run.map(|r| self.store.receipt_start(task_id, r, &key, name, &args)).transpose() {
+            Ok(r) => r,
+            Err(e) => { self.store.audit(task_id, &caller.name(), name, &args, "receipt-failed", false, &format!("{e:#}"));
+                        return Ok(json!({"text": format!("NOT DONE: the record of this action could not be saved ({e:#}); the storage may be full. Nothing was done."), "ok": false})); }
+        };
         if let Some(row) = receipt { self.inflight.lock().unwrap().insert(row); }
         let res = if account { self.accounts.call(&real).await.map(ToolOut::ext) } else { tools::execute(&self.ctx, name, &real).await };
         let (ok, out) = match res { Ok(o) => (true, o), Err(e) => (false, ToolOut::text(format!("ERROR: {e:#}"))) };
+        // the service may have acted although the call failed: a restart must not repeat it blindly
+        let unknown = !ok && out.text.contains("UNKNOWN");
         if tools::sys::taints(name, &real) {
             self.policy.mark_taint(task_id);
             // on the row too: children copy it, and it must survive a requeue or restart
@@ -375,7 +381,7 @@ impl Broker {
         if out.external { text = format!("{EXT_OPEN}\n{text}\n{EXT_CLOSE}"); }
         if offline && no_network(&text) { text.push_str("\n[This command ran without any network. If it needs one (internet or a local server), run it again with network=true. The human is asked when the task touched private data.]"); }
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
-        if let Some(row) = receipt { self.store.receipt_end(row, ok, &text); self.inflight.lock().unwrap().remove(&row); }
+        if let Some(row) = receipt { self.store.receipt_end(row, ok, unknown, &text); self.inflight.lock().unwrap().remove(&row); }
         self.emit(json!({"event": "tool_done", "task_id": task_id, "tool": name, "ok": ok, "preview": text.chars().take(400).collect::<String>()}));
         let mut r = json!({"text": text, "ok": ok});
         if let Some((mime, b64)) = out.image { r["image"] = json!({"mime": mime, "data": b64}); }
@@ -912,6 +918,9 @@ mod tests {
         b.store.exec("UPDATE receipts SET status='done', result='shown' WHERE task_id=?", params![t]);
         let key = receipt_key("write_file", &json!({"path": "/home/agent/receipt-test.txt", "content": "two"}));
         b.store.exec("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,1,?,'write_file','{}','started',?)", params![t, key, now()]);
+        // and a third whose service lost its answer (a send that may have gone out)
+        let key5 = receipt_key("write_file", &json!({"path": "/home/agent/receipt-test.txt", "content": "five"}));
+        b.store.exec("INSERT INTO receipts(task_id,run,key,tool,args,status,result,ts) VALUES(?,1,?,'write_file','{}','unknown','the outcome of this change is UNKNOWN',?)", params![t, key5, now()]);
         drop(b);
         let b = test_broker_at(&dir);
         let c = claim(&b).await;
@@ -927,19 +936,21 @@ mod tests {
         assert!(warn["text"].as_str().unwrap().starts_with("NOT DONE") && warn["ok"] == false);
         let ran = call(&b, "two").await;
         assert!(!ran["text"].as_str().unwrap().starts_with("NOT DONE"), "{ran}");
+        // so is one whose outcome was unknown
+        assert!(call(&b, "five").await["text"].as_str().unwrap().starts_with("NOT DONE"));
         // a different action is not affected, and reading never needs a receipt
         assert!(!call(&b, "three").await["text"].as_str().unwrap().starts_with("Already"));
         brain(&b, "tool.call", json!({"task_id": t, "name": "system_info", "args": {}})).await;
         assert!(b.store.q("SELECT 1 FROM receipts WHERE tool='system_info'", params![]).is_empty());
         // only the brain restarted while an action was still running here: the new run waits for it
         let key4 = receipt_key("write_file", &json!({"path": "/home/agent/receipt-test.txt", "content": "four"}));
-        let row = b.store.receipt_start(&t, 1, &key4, "write_file", &json!({}));
+        let row = b.store.receipt_start(&t, 1, &key4, "write_file", &json!({})).unwrap();
         b.inflight.lock().unwrap().insert(row);
         assert!(b.store.receipts_summary(&t, 9, |r| b.inflight.lock().unwrap().contains(&r)).contains("still running"));
         let b2 = b.clone();
         let old_run_ends = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(700)).await;
-            b2.store.receipt_end(row, true, "wrote four");
+            b2.store.receipt_end(row, true, false, "wrote four");
             b2.inflight.lock().unwrap().remove(&row);
         });
         let waited = call(&b, "four").await;
@@ -948,6 +959,21 @@ mod tests {
         // finishing clears them
         finish(&b, &t, "done", "ok").await;
         assert!(b.store.q("SELECT 1 FROM receipts WHERE task_id=?", params![t]).is_empty());
+    }
+
+    #[test] fn a_task_with_the_humans_files_attached_holds_private_data() {
+        let b = test_broker();
+        let with = b.store.add_task("what is in this?", "human", "", false, false, "", "", "main", r#"["item_1"]"#);
+        let without = b.store.add_task("hi", "human", "", false, false, "", "", "main", "[]");
+        assert_eq!((&with["tainted"], &without["tainted"]), (&json!(1), &json!(0)));
+    }
+    #[tokio::test] async fn an_action_whose_receipt_cannot_be_written_does_not_run() {
+        let b = test_broker();
+        let t = lead(&b, "write it").await;
+        b.store.exec("DROP TABLE receipts", params![]);
+        let r = brain(&b, "tool.call", json!({"task_id": t, "name": "write_file", "args": {"path": "/home/agent/never.txt", "content": "x"}})).await;
+        assert!(r["text"].as_str().unwrap().starts_with("NOT DONE: the record of this action could not be saved"), "{r}");
+        assert!(!std::path::Path::new("/home/agent/never.txt").exists());
     }
 
     #[tokio::test] async fn handoff_survives_restarts_without_repeating() {

@@ -121,10 +121,12 @@ impl Store {
                     allow_actions: bool, goal_id: &str, parent: &str, chat: &str, attachments: &str) -> Value {
         let id = new_id("task");
         let t = now();
-        // a mail turn starts out holding private data; a voice request was worded by another model
+        // a mail turn starts out holding private data, and so does one with the human's files attached;
+        // a voice request was worded by another model
+        let private = ["mail", "voice"].contains(&source) || !matches!(attachments.trim(), "" | "[]");
         self.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,proactive,allow_actions,goal_id,parent,chat_id,attachments,tainted)
                    VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)",
-                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments, ["mail", "voice"].contains(&source) as i64]);
+                  params![id, t, t, source, prompt, role, proactive as i64, allow_actions as i64, goal_id, parent, chat, attachments, private as i64]);
         self.task(&id).unwrap()
     }
     pub fn task(&self, id: &str) -> Option<Value> { self.one("SELECT * FROM tasks WHERE id=?", params![id]) }
@@ -232,7 +234,7 @@ impl Store {
     /// What an interrupted earlier run of this task did with exactly this action, if anything:
     /// (row, "done", its result) or (row, "started", "") when it never finished.
     pub fn receipt_before(&self, task_id: &str, run: i64, key: &str) -> Option<(i64, String, String)> {
-        self.one("SELECT rowid AS row, status, result FROM receipts WHERE task_id=? AND key=? AND run<? AND status IN ('done','started')
+        self.one("SELECT rowid AS row, status, result FROM receipts WHERE task_id=? AND key=? AND run<? AND status IN ('done','started','unknown')
                   ORDER BY status='done' DESC, ts DESC LIMIT 1", params![task_id, key, run])
             .map(|r| (r["row"].as_i64().unwrap_or(0), r["status"].as_str().unwrap_or("").into(), r["result"].as_str().unwrap_or("").into()))
     }
@@ -242,24 +244,27 @@ impl Store {
         self.exec("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,?,?,?,'','warned',?)", params![task_id, run, key, tool, now()]);
         true
     }
-    pub fn receipt_start(&self, task_id: &str, run: i64, key: &str, tool: &str, args: &Value) -> i64 {
+    /// The row of this action's receipt. An action whose start could not be written does not run:
+    /// after a restart nobody would know it may have happened.
+    pub fn receipt_start(&self, task_id: &str, run: i64, key: &str, tool: &str, args: &Value) -> anyhow::Result<i64> {
         let db = self.db.lock().unwrap();
         let a: String = args.to_string().chars().take(2000).collect();
-        let _ = db.execute("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,?,?,?,?,'started',?)", params![task_id, run, key, tool, a, now()]);
-        db.last_insert_rowid()
+        db.execute("INSERT INTO receipts(task_id,run,key,tool,args,status,ts) VALUES(?,?,?,?,?,'started',?)", params![task_id, run, key, tool, a, now()])?;
+        Ok(db.last_insert_rowid())
     }
-    pub fn receipt_end(&self, row: i64, ok: bool, result: &str) {
+    /// `unknown`: the service may have acted even though the call failed (a lost answer to a send).
+    pub fn receipt_end(&self, row: i64, ok: bool, unknown: bool, result: &str) {
         let r: String = result.chars().take(3000).collect();
-        self.exec("UPDATE receipts SET status=?, result=? WHERE rowid=?", params![if ok { "done" } else { "failed" }, r, row]);
+        self.exec("UPDATE receipts SET status=?, result=? WHERE rowid=?", params![if ok { "done" } else if unknown { "unknown" } else { "failed" }, r, row]);
     }
     /// For a restarted run: what the earlier runs already did, oldest first. `busy` says whether
     /// an unfinished one is still running (only the brain restarted, not this process).
     pub fn receipts_summary(&self, task_id: &str, run: i64, busy: impl Fn(i64) -> bool) -> String {
-        let rows = self.q("SELECT rowid AS row, tool, args, status, result FROM receipts WHERE task_id=? AND run<? AND status IN ('done','started') ORDER BY ts LIMIT 40", params![task_id, run]);
+        let rows = self.q("SELECT rowid AS row, tool, args, status, result FROM receipts WHERE task_id=? AND run<? AND status IN ('done','started','unknown') ORDER BY ts LIMIT 40", params![task_id, run]);
         rows.iter().map(|r| {
             let s = |k: &str| r[k].as_str().unwrap_or("").chars().take(160).collect::<String>();
             if r["status"] == "done" { format!("- done: {} {} -> {}", s("tool"), s("args"), s("result").replace('\n', " ")) }
-            else if busy(r["row"].as_i64().unwrap_or(0)) { format!("- still running, asking for it again waits for its result: {} {}", s("tool"), s("args")) }
+            else if r["status"] == "started" && busy(r["row"].as_i64().unwrap_or(0)) { format!("- still running, asking for it again waits for its result: {} {}", s("tool"), s("args")) }
             else { format!("- cut off midway, may or may not have happened: {} {}", s("tool"), s("args")) }
         }).collect::<Vec<_>>().join("\n")
     }
