@@ -63,7 +63,9 @@ fn migrate(db: &Connection) {
               // when the agent speaks first: 'shown', 'urgent', 'held', or the id of the digest that delivered it
               "tasks ADD COLUMN delivery TEXT DEFAULT ''", "approvals ADD COLUMN pre INTEGER DEFAULT 0",
               // how many times the task was claimed: more than one means an earlier run was interrupted
-              "tasks ADD COLUMN runs INTEGER DEFAULT 0"] {
+              "tasks ADD COLUMN runs INTEGER DEFAULT 0",
+              // when the human answered an approval (or it expired): the wait is not the task's time
+              "approvals ADD COLUMN resolved REAL DEFAULT 0"] {
         let _ = db.execute(&format!("ALTER TABLE {c}"), []);
     }
     let _ = db.execute("CREATE INDEX IF NOT EXISTS tasks_children ON tasks(parent) WHERE parent<>''", []);

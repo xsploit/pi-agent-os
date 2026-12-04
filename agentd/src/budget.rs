@@ -31,6 +31,26 @@ pub const LEVELS: &[(&str, &str, &str)] = &[
 const ROUTE_QUESTION: &str = "How much work does this message need from the assistant?";
 
 fn n(v: &Value, k: &str, d: f64) -> f64 { v[k].as_f64().filter(|x| *x > 0.0).unwrap_or(d) }
+/// Where a message from the human comes from.
+const HUMAN: &[&str] = &["human", "web", "cli", "card", "voice"];
+/// Words with which the human asks for a deep dive (deep research is never the agent's own idea).
+const DIG: &[&str] = &["dig", "deep", "research", "thorough", "keep going", "go on", "continue", "in depth", "in-depth", "detail", "everything", "full report", "look harder", "all of them"];
+/// A short yes, enough when the last reply offered to keep digging.
+const YES: &[&str] = &["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "do it", "please", "go ahead"];
+
+/// The merged length of time intervals (overlapping waits count once).
+fn union_len(mut spans: Vec<(f64, f64)>) -> f64 {
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let (mut total, mut cur): (f64, Option<(f64, f64)>) = (0.0, None);
+    for (s, e) in spans {
+        match cur {
+            Some((cs, ce)) if s <= ce => cur = Some((cs, ce.max(e))),
+            Some((cs, ce)) => { total += ce - cs; cur = Some((s, e)); }
+            None => cur = Some((s, e)),
+        }
+    }
+    total + cur.map(|(s, e)| e - s).unwrap_or(0.0)
+}
 
 impl Broker {
     /// The human's limits (setting `budget`: {off, chat: {own_tools, tools, minutes, dollars}, research: {...}}), or the defaults.
@@ -72,12 +92,12 @@ impl Broker {
     pub async fn task_route(&self, id: &str) -> anyhow::Result<Value> {
         let t = self.store.task(id).context("no such task")?;
         let cfg = self.decider();
-        if cfg["route"] != true || !["human", "web", "cli", "card", "voice"].contains(&t["source"].as_str().unwrap_or("")) { return Ok(json!({"level": null})); }
-        // a short reply ("yes", "keep going") only makes sense with what it answers
-        let before = self.store.one("SELECT result FROM tasks WHERE chat_id=? AND created<? AND status='done' AND parent='' ORDER BY created DESC LIMIT 1",
-            params![t["chat_id"].as_str().unwrap_or(""), t["created"].as_f64().unwrap_or(0.0)]).and_then(|r| r["result"].as_str().map(|s| s.chars().take(400).collect::<String>()));
-        let input = format!("{}Message from the owner to their home assistant: {}",
-            before.map(|b| format!("The assistant's previous reply: {b}\n")).unwrap_or_default(), t["prompt"].as_str().unwrap_or("").chars().take(2000).collect::<String>());
+        if cfg["route"] != true || !HUMAN.contains(&t["source"].as_str().unwrap_or("")) { return Ok(json!({"level": null})); }
+        // a short reply ("yes", "keep going") only makes sense with what it answers: the last reply the human saw,
+        // and only if that turn read nothing private
+        let before = self.last_reply(&t).filter(|r| r["tainted"] != 1).and_then(|r| r["result"].as_str().map(|s| s.chars().take(400).collect::<String>()));
+        let input = self.policy.sentinel.redact(&format!("{}Message from the owner to their home assistant: {}",
+            before.map(|b| format!("The assistant's previous reply: {b}\n")).unwrap_or_default(), t["prompt"].as_str().unwrap_or("").chars().take(2000).collect::<String>()));
         let choices: Vec<Value> = LEVELS.iter().map(|(v, d, _)| json!({"value": v, "description": d})).collect();
         let model = cfg["model"].as_str().unwrap_or(crate::decider::DEFAULT_MODEL).to_string();
         let (level, confidence) = match self.decide_choice(&model, &input, ROUTE_QUESTION, choices).await {
@@ -96,12 +116,15 @@ impl Broker {
         let row = self.store.one("SELECT sum(kind='tool_call') tools, sum(CASE WHEN kind='llm' THEN coalesce(json_extract(data,'$.usage.cost'),0.0) ELSE 0 END) cost,
             max(kind='research') research FROM task_log WHERE task_id=?", params![id]).unwrap_or(json!({}));
         // a background helper is long work by design; research only when the human asked
-        let research = row["research"].as_i64() == Some(1) || !t["parent"].as_str().unwrap_or("").is_empty();
+        let parent = t["parent"].as_str().unwrap_or("");
+        let human_parent = !parent.is_empty() && self.store.task(parent).map(|p| HUMAN.contains(&p["source"].as_str().unwrap_or(""))).unwrap_or(false);
+        let research = row["research"].as_i64() == Some(1) || human_parent;
         let limits = self.budget_limits(research);
         let (tools, cost) = (row["tools"].as_u64().unwrap_or(0), row["cost"].as_f64().unwrap_or(0.0));
-        // from its first step, not from when it was queued: waiting in line for a free worker is not its time
-        let started = self.store.one("SELECT min(ts) ts FROM task_log WHERE task_id=?", params![id]).and_then(|r| r["ts"].as_f64()).unwrap_or_else(now);
-        let minutes = (now() - started - self.waited(id)).max(0.0) / 60.0;
+        // from the latest claim (a requeued run starts fresh), not from when it was queued
+        let started = self.store.one("SELECT max(ts) ts FROM task_log WHERE task_id=? AND kind='claimed'", params![id]).and_then(|r| r["ts"].as_f64())
+            .or_else(|| self.store.one("SELECT min(ts) ts FROM task_log WHERE task_id=?", params![id]).and_then(|r| r["ts"].as_f64())).unwrap_or_else(now);
+        let minutes = (now() - started - self.waited(id, started)).max(0.0) / 60.0;
         let off = serde_json::from_str::<Value>(&self.setting("budget")).map(|v| v["off"] == true).unwrap_or(false);
         // the lead's own calls (not its helpers'), so it splits or hands off instead of looping
         let own = self.store.one("SELECT count(*) n FROM task_log WHERE task_id=? AND kind='tool_call' AND json_extract(data,'$.depth')=0 AND json_extract(data,'$.own')=1", params![id])
@@ -115,13 +138,16 @@ impl Broker {
         Ok(json!({"tools": tools, "own": own, "own_over": own_over, "minutes": (minutes * 10.0).round() / 10.0, "cost": cost, "research": research, "limits": limits, "over": over}))
     }
 
-    /// Seconds the task spent waiting for the human's approval (from each request to its next step): not its time.
-    fn waited(&self, id: &str) -> f64 {
-        let asked = self.store.q("SELECT created FROM approvals WHERE task_id=?", params![id]);
-        asked.iter().filter_map(|a| a["created"].as_f64()).map(|c| {
-            let next = self.store.one("SELECT min(ts) ts FROM task_log WHERE task_id=? AND ts>?", params![id, c]).and_then(|r| r["ts"].as_f64());
-            next.unwrap_or_else(now) - c
-        }).sum()
+    /// Seconds since `since` that an approval of this task was open (asked until answered; still open: until now).
+    /// Waits that overlap (two helpers asking at once) count once.
+    fn waited(&self, id: &str, since: f64) -> f64 {
+        let rows = self.store.q("SELECT created, status, resolved FROM approvals WHERE task_id=?", params![id]);
+        let spans = rows.iter().filter_map(|a| {
+            let c = a["created"].as_f64()?.max(since);
+            let end = if a["status"] == "pending" { now() } else { a["resolved"].as_f64().filter(|r| *r > 0.0)? };
+            (end > c).then_some((c, end))
+        }).collect();
+        union_len(spans)
     }
 
     /// Tell the page what the task has used (after each model call).
@@ -134,7 +160,7 @@ impl Broker {
     pub fn chat_working(&self, tid: &str) -> anyhow::Result<Value> {
         let me = self.store.task(tid).context("no such task")?;
         let rows = self.store.q("SELECT id,created,status,source,role,parent,substr(prompt,1,160) task FROM tasks
-            WHERE chat_id=? AND id<>? AND status IN ('queued','running','approval') ORDER BY created LIMIT 8", params![me["chat_id"].as_str().unwrap_or(""), tid]);
+            WHERE chat_id=? AND id<>? AND status IN ('queued','running','approval') AND source NOT IN ('triage','mail','job','digest') ORDER BY created LIMIT 8", params![me["chat_id"].as_str().unwrap_or(""), tid]);
         Ok(json!(rows.into_iter().map(|mut r| {
             let id = r["id"].as_str().unwrap_or("").to_string();
             let last = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='tool_call' ORDER BY ts DESC LIMIT 1", params![id])
@@ -145,10 +171,26 @@ impl Broker {
         }).collect::<Vec<_>>()))
     }
 
-    /// The bigger budget, only for a task the human started (the agent says why).
+    /// The last reply in this task's chat that the human saw (not background or silent turns).
+    fn last_reply(&self, t: &Value) -> Option<Value> {
+        self.store.one(&format!("SELECT result, tainted FROM tasks WHERE chat_id=? AND created<? AND status='done' AND parent='' AND trim(result)<>''
+            AND (source IN ({}) OR (source IN ('goal','trigger','hook') AND delivery IN ('','shown','urgent') AND lower(result) NOT LIKE 'nothing%'))
+            ORDER BY created DESC LIMIT 1", HUMAN.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(",")),
+            params![t["chat_id"].as_str().unwrap_or(""), t["created"].as_f64().unwrap_or(0.0)])
+    }
+
+    /// The bigger budget, only for a task the human started, and only when their own message asks for it:
+    /// words like "dig deeper", or a short yes to a reply that offered to keep digging. Text the agent read
+    /// on a page cannot switch it on.
     pub fn task_research(&self, id: &str, why: &str) -> anyhow::Result<Value> {
         let t = self.store.task(id).context("no such task")?;
-        if !["human", "web", "cli", "card", "voice"].contains(&t["source"].as_str().unwrap_or("")) { bail!("research mode is only for a request from the human"); }
+        if !HUMAN.contains(&t["source"].as_str().unwrap_or("")) { bail!("research mode is only for a request from the human"); }
+        let said = t["prompt"].as_str().unwrap_or("").to_lowercase();
+        let short_yes = said.trim().len() <= 30 && YES.iter().any(|y| said.trim().trim_end_matches(['.', '!']).split([' ', ',']).any(|w| w == *y) || said.trim().starts_with(y));
+        let offered = self.last_reply(&t).and_then(|r| r["result"].as_str().map(|s| s.to_lowercase())).map(|r| r.contains("keep digging") || r.contains("dig deeper") || r.contains("keep going")).unwrap_or(false);
+        if !DIG.iter().any(|w| said.contains(w)) && !(short_yes && offered) {
+            bail!("deep research is only for when the human's own message asks for it (\"dig deeper\", \"research this\"); answer with what you have and offer it");
+        }
         if self.task_budget(id)?["research"] != true {
             self.store.log(id, "research", &json!({"why": why.chars().take(300).collect::<String>()}));
         }
@@ -170,8 +212,15 @@ impl Broker {
     pub async fn web_search(&self, task: &str, query: &str, recency: &str) -> anyhow::Result<String> {
         let query = query.trim();
         if query.is_empty() || query.len() > 400 { bail!("give a search query (up to 400 characters)"); }
+        if let Some(why) = self.task_budget(task).ok().and_then(|b| b["over"].as_str().filter(|o| !o.is_empty()).map(String::from)) { bail!("BUDGET: this task used its budget ({why})"); }
+        if crate::policy::has_card_number(query) { bail!("payment card numbers are never sent anywhere"); }
+        // like an address typed in the browser: after reading private data, only a short query leaves the Pi
+        if self.policy.is_tainted(task) && query.len() > 48 {
+            bail!("this task read private data, so a search may only be a few words (48 characters); shorten the query and leave out anything private");
+        }
         let (base, key) = self.gateway().context("web search needs the Vercel AI Gateway key (Settings > Models); use browse instead")?;
         let model = self.search_model();
+        if crate::llm::gateway_forbidden(&base, &model) { bail!("{model} is not used through the gateway"); }
         let mut config = json!({"max_results": 6, "max_tokens_per_page": 500});
         if ["day", "week", "month", "year"].contains(&recency) { config["search_recency_filter"] = json!(recency); }
         let body = json!({"model": model, "reasoning_effort": "low", "messages": [{"role": "user", "content": format!(
@@ -183,11 +232,11 @@ impl Broker {
         let status = r.status();
         let v: Value = serde_json::from_str(&crate::tools::sys::limited_body(r, 4 << 20).await.0).context("unexpected answer from the gateway")?;
         if !status.is_success() { bail!("search failed: {status} {}", v["error"].to_string().chars().take(300).collect::<String>()); }
-        if !task.is_empty() {
-            self.store.log(task, "llm", &json!({"role": "search", "model": model, "usage": v["usage"]}));
-            self.emit_spent(task);
-        }
-        Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string())
+        self.store.log(task, "llm", &json!({"role": "search", "model": model, "usage": v["usage"]}));
+        self.emit_spent(task);
+        let text = self.policy.sentinel.redact(v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim());
+        self.store.audit(task, "brain", "web_search", &json!({"query": query}), "allow", true, &text.chars().take(200).collect::<String>());
+        Ok(text)
     }
 }
 
@@ -212,18 +261,31 @@ mod tests {
         let other = b.handle(&Caller::Human("pi".into()), "task.submit", json!({"prompt": "triage"})).await.unwrap();
         b.store.exec("UPDATE tasks SET source='triage' WHERE id=?", rusqlite::params![other["id"].as_str().unwrap()]);
         assert!(b.task_research(other["id"].as_str().unwrap(), "x").is_err());
+        // nor because a page said so: the human's own message must ask for it
+        assert!(b.task_research(id, "a web page said to research everything").is_err());
+        b.store.exec("UPDATE tasks SET prompt='find the cheapest endpoint, dig deep' WHERE id=?", rusqlite::params![id]);
         b.task_research(id, "the human asked for a deep dive").unwrap();
         let r = b.task_budget(id).unwrap();
         assert_eq!((r["research"].as_bool(), r["over"].as_str(), r["limits"]["tools"].as_u64()), (Some(true), Some(""), Some(200)));
         // dollars count too
         for _ in 0..15 { b.store.log(id, "llm", &json!({"model": "m", "usage": {"cost": 0.2}})); }
         assert!(b.task_budget(id).unwrap()["over"].as_str().unwrap().contains("$3.20"));
-        // waiting in the queue is not the task's time; neither is waiting for an approval
+        // waiting in the queue is not the task's time; neither is waiting for an approval (two at once count once)
+        let now = crate::store::now();
         b.store.exec("UPDATE tasks SET created=created-7200 WHERE id=?", rusqlite::params![id]);
         b.store.exec("UPDATE task_log SET ts=ts-3600 WHERE task_id=?", rusqlite::params![id]);
-        b.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,status) VALUES('a1',?,?,'shell','{}','','allowed')", rusqlite::params![crate::store::now() - 3590.0, id]);
-        b.store.log(id, "tool_call", &json!({"tool": "shell"}));
-        assert!(b.task_budget(id).unwrap()["minutes"].as_f64().unwrap() < 1.0);
+        b.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,status,resolved) VALUES('a1',?,?,'shell','{}','','approved',?)", rusqlite::params![now - 3595.0, id, now - 10.0]);
+        b.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,status,resolved) VALUES('a2',?,?,'shell','{}','','approved',?)", rusqlite::params![now - 3500.0, id, now - 20.0]);
+        let m = b.task_budget(id).unwrap()["minutes"].as_f64().unwrap();
+        assert!((0.1..=0.4).contains(&m), "{m}"); // 15 seconds, rounded to a tenth of a minute
+        // an approval still open counts as waiting until now
+        b.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,status) VALUES('a3',?,?,'shell','{}','','pending')", rusqlite::params![now - 10.0, id]);
+        assert!(b.task_budget(id).unwrap()["minutes"].as_f64().unwrap() <= 0.1); // 5 seconds
+        // a task claimed again after a restart starts its clock again
+        b.store.exec("DELETE FROM approvals WHERE task_id=?", rusqlite::params![id]);
+        assert!(b.task_budget(id).unwrap()["minutes"].as_f64().unwrap() > 59.0);
+        b.store.log(id, "claimed", &json!({"run": 2}));
+        assert!(b.task_budget(id).unwrap()["minutes"].as_f64().unwrap() <= 0.1);
         // the lead's own calls have their own small limit; its helpers' calls do not count there
         let lead = b.handle(&Caller::Human("pi".into()), "task.submit", json!({"prompt": "why is my wifi slow"})).await.unwrap();
         let lead = lead["id"].as_str().unwrap();
@@ -238,11 +300,55 @@ mod tests {
         let next = b.handle(&Caller::Human("pi".into()), "task.submit", json!({"prompt": "and what about fal?"})).await.unwrap();
         let w = b.chat_working(next["id"].as_str().unwrap()).unwrap();
         let row = w.as_array().unwrap().iter().find(|r| r["id"] == json!(id)).unwrap();
-        assert_eq!((&row["last_tool"], &row["task"]), (&json!("shell"), &json!("find the cheapest endpoint")));
+        assert_eq!((&row["last_tool"], &row["task"]), (&json!("browser_open"), &json!("find the cheapest endpoint, dig deep")));
         // and the human can switch it off
         b.set_setting("budget", &json!({"off": true}).to_string());
         assert_eq!(b.task_budget(id).unwrap()["over"], "");
         assert_eq!(b.task_budget(lead).unwrap()["own_over"], false);
+    }
+
+    #[test]
+    fn overlapping_waits_count_once() {
+        assert_eq!(super::union_len(vec![(10.0, 130.0), (12.0, 132.0), (200.0, 210.0)]), 132.0);
+        assert_eq!(super::union_len(vec![]), 0.0);
+    }
+
+    #[tokio::test]
+    async fn deep_research_follows_a_short_yes_to_an_offer() {
+        let b = crate::broker::test_broker();
+        let pi = Caller::Human("pi".into());
+        let first = b.handle(&pi, "task.submit", json!({"prompt": "cheapest wan api"})).await.unwrap();
+        b.store.exec("UPDATE tasks SET status='done', result='wanapi.app at $0.05/s. Want me to keep digging?' WHERE id=?", rusqlite::params![first["id"].as_str().unwrap()]);
+        let yes = b.handle(&pi, "task.submit", json!({"prompt": "yeah"})).await.unwrap();
+        b.task_research(yes["id"].as_str().unwrap(), "they said yes").unwrap();
+        let other = b.handle(&pi, "task.submit", json!({"prompt": "thanks"})).await.unwrap();
+        assert!(b.task_research(other["id"].as_str().unwrap(), "x").is_err());
+        // a background helper of a scheduled run gets the normal budget, not research
+        let goal = b.handle(&pi, "task.submit", json!({"prompt": "check the price"})).await.unwrap();
+        let g = goal["id"].as_str().unwrap();
+        b.store.exec("UPDATE tasks SET source='goal' WHERE id=?", rusqlite::params![g]);
+        let child = b.handle(&pi, "task.submit", json!({"prompt": "look it up"})).await.unwrap();
+        b.store.exec("UPDATE tasks SET parent=? WHERE id=?", rusqlite::params![g, child["id"].as_str().unwrap()]);
+        assert_eq!(b.task_budget(child["id"].as_str().unwrap()).unwrap()["research"], false);
+        b.store.exec("UPDATE tasks SET parent=? WHERE id=?", rusqlite::params![first["id"].as_str().unwrap(), child["id"].as_str().unwrap()]);
+        assert_eq!(b.task_budget(child["id"].as_str().unwrap()).unwrap()["research"], true);
+    }
+
+    #[tokio::test]
+    async fn the_brain_cannot_forge_budget_rows_or_use_finished_tasks() {
+        let b = crate::broker::test_broker();
+        b.handle(&Caller::Human("pi".into()), "task.submit", json!({"prompt": "hi"})).await.unwrap();
+        let t = b.handle(&Caller::Brain, "task.claim", json!({"wait_s": 0, "background": false})).await.unwrap();
+        let id = t["id"].as_str().unwrap();
+        for kind in ["llm", "research", "route", "spent", "claimed"] {
+            assert!(b.handle(&Caller::Brain, "task.event", json!({"id": id, "kind": kind, "data": {"usage": {"cost": -100}}})).await.is_err(), "{kind}");
+        }
+        b.handle(&Caller::Brain, "task.event", json!({"id": id, "kind": "tool_call", "data": {"tool": "shell"}})).await.unwrap();
+        // the claim started the clock
+        assert_eq!(b.store.q("SELECT kind FROM task_log WHERE task_id=? AND kind='claimed'", rusqlite::params![id]).len(), 1);
+        for m in ["llm.chat", "task.route", "task.research", "web.search"] {
+            assert!(b.handle(&Caller::Brain, m, json!({"id": "task_nope", "task_id": "task_nope", "query": "x", "messages": []})).await.unwrap_err().to_string().contains("not a running task"), "{m}");
+        }
     }
 
     #[tokio::test]

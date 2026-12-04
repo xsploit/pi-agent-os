@@ -387,6 +387,7 @@ impl Policy {
         v
     }
 
+    pub fn is_tainted(&self, task_id: &str) -> bool { self.tainted.lock().unwrap().contains(task_id) }
     pub fn mark_taint(&self, task_id: &str) { if !task_id.is_empty() { self.tainted.lock().unwrap().insert(task_id.into()); } }
     pub fn end_task(&self, task_id: &str) {
         self.task_allow.lock().unwrap().remove(task_id);
@@ -433,7 +434,7 @@ impl Policy {
         let secs = self.cfg.u("general.approval_timeout_s", 300);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(secs), n.notified()).await;
         self.waiters.lock().unwrap().remove(&id);
-        self.store.exec("UPDATE approvals SET status='expired' WHERE id=? AND status='pending'", rusqlite::params![id]);
+        self.store.exec("UPDATE approvals SET status='expired', resolved=? WHERE id=? AND status='pending'", rusqlite::params![now(), id]);
         let row = self.store.one("SELECT * FROM approvals WHERE id=?", rusqlite::params![id]).unwrap_or(json!({}));
         let _ = self.events.send(json!({"event": "approval_resolved", "id": id, "status": row["status"]}));
         row
@@ -457,8 +458,8 @@ impl Policy {
         let args: Value = serde_json::from_str(row["args"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
         let status = if choice == "deny" { "denied" } else { "approved" };
         // claim the decision atomically: exactly one decision, never after expiry
-        if self.store.exec("UPDATE approvals SET status=?, choice=?, feedback=? WHERE id=? AND status='pending'",
-                           rusqlite::params![status, choice, feedback, id]) != 1 {
+        if self.store.exec("UPDATE approvals SET status=?, choice=?, feedback=?, resolved=? WHERE id=? AND status='pending'",
+                           rusqlite::params![status, choice, feedback, now(), id]) != 1 {
             return Err("approval is no longer pending".into());
         }
         let key = rule_key(tool, &args);

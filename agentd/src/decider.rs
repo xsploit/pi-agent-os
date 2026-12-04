@@ -26,7 +26,7 @@ const QUESTION: &str = "Should the owner of this home computer be told about thi
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 /// Models that may be picked: decision models, never GPT or Claude (those do not go through the gateway).
 pub fn allowed(model: &str) -> bool {
-    !model.is_empty() && !model.starts_with("openai/") && !model.starts_with("anthropic/") && model.len() < 120
+    !model.is_empty() && !crate::llm::gateway_forbidden("https://ai-gateway.vercel.sh/v1", model) && model.len() < 120
         && model.chars().all(|c| c.is_ascii_alphanumeric() || "/-._:".contains(c))
 }
 
@@ -93,6 +93,7 @@ impl Broker {
     /// One choice question: the value picked and how sure the model is (0..1).
     pub async fn decide_choice(&self, model: &str, input: &str, question: &str, choices: Vec<Value>) -> anyhow::Result<(String, f64)> {
         let (base, key) = self.gateway()?;
+        if !allowed(model) { bail!("{model} is not used through the gateway"); }
         let body = json!({"model": model, "input": input, "questions": [{"type": "choice", "name": "q", "instructions": question, "choices": choices}]});
         let r = self.ctx.http_no_redirect.post(format!("{base}/decisions")).bearer_auth(&key).json(&body).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.without_url())?;
         let st = r.status();

@@ -699,7 +699,7 @@ function workStatus(task, open) {
     if (!detail.open || items.childElementCount) return;
     await section(items, 'task.get', {id:task.id}, receipt => {
       // the same step twice in a row is shown once
-      const history = receipt?.log?.filter(entry => entry.kind !== 'options').map(entry => stepLabel(entry.kind, entry.data)).filter((label, i, all) => label !== all[i - 1]);
+      const history = receipt?.log?.filter(entry => !['options', 'claimed', 'route', 'research', 'spent'].includes(entry.kind)).map(entry => stepLabel(entry.kind, entry.data)).filter((label, i, all) => label !== all[i - 1]);
       list(items, history?.length ? history : steps, 'No steps recorded yet.', label => el('li', '', label));
     });
   };
@@ -1319,7 +1319,7 @@ function drawAccounts(target) {
 /** The optional decision model in front of the watcher: off, shadow (compare only) or on. */
 function drawDecider(target) {
   return section(target, 'decider.get', {}, d => {
-    target.append(el('p', 'muted copy', 'A decision model writes no text: it answers yes or no with a probability you can trust, for a tiny price. Here it looks at system events first: what it is sure is noise never reaches the watcher model. Shadow mode only compares the two. It can also sort each of your messages by how much work it needs, so simple ones get a quick answer.));
+    target.append(el('p', 'muted copy', 'A decision model writes no text: it answers yes or no with a probability you can trust, for a tiny price. Here it looks at system events first: what it is sure is noise never reaches the watcher model. Shadow mode only compares the two. It can also sort each of your messages by how much work it needs, so simple ones get a quick answer.'));
     const mode = el('select');
     for (const [value, label] of [['off', 'Off'], ['shadow', 'Shadow (compare, change nothing)'], ['on', 'On']]) mode.append(new Option(label, value));
     mode.value = d.mode;
@@ -1334,7 +1334,7 @@ function drawDecider(target) {
     }).catch(() => {});
     const modeLabel = el('label', '', 'Mode'); modeLabel.append(mode);
     const route = el('input'); route.type = 'checkbox'; route.checked = !!d.route;
-    const routeLabel = el('label', 'check', ''); routeLabel.append(route, document.createTextNode(' Also judge how much work each message needs (answer, look it up, split between helpers, or run in the background)'));
+    const routeLabel = el('label', 'check', ''); routeLabel.append(route, document.createTextNode(' Also judge how much work each message needs (answer, look it up, split between helpers, or run in the background). Your message and its last reply go to the decision model through Vercel.'));
     const modelLabel = el('label', '', 'Decision model'); modelLabel.append(model);
     const st = d.stats || {};
     const facts = [];

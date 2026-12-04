@@ -510,6 +510,8 @@ impl Broker {
                     if !done.is_empty() { t["resumed"] = json!(format!("This task was interrupted by a restart and starts again now. Before that it already did these actions; asking for one of them again gives the earlier result instead of repeating it:\n{done}")); }
                 }
                 if t["tainted"] == 1 { self.policy.mark_taint(id); }
+                // the budget's clock starts at each claim: time in the queue or while the Pi was down is not the task's
+                self.store.log(id, "claimed", &json!({"run": runs}));
                 self.running.lock().unwrap().insert(id.to_string());
                 self.emit(json!({"event": "task_status", "id": t["id"], "status": "running"}));
                 return Some(t);
@@ -581,6 +583,8 @@ impl Broker {
             }
             "task.event" => { need(brain)?; let id = p["id"].as_str().context("id")?;
                 if !self.running.lock().unwrap().contains(id) { bail!("not a running task"); }
+                // the budget is computed from these: only the broker writes them
+                if ["llm", "research", "route", "spent", "claimed"].contains(&p["kind"].as_str().unwrap_or("")) { bail!("that event kind is written by the system"); }
                 if p["data"].to_string().len() > 16_000 { bail!("event too large"); }
                 self.store.log(id, p["kind"].as_str().unwrap_or("note"), &p["data"]);
                 self.emit(json!({"event": "task_event", "id": id, "kind": p["kind"], "data": p["data"]})); json!({"ok": true}) }
@@ -610,15 +614,22 @@ impl Broker {
                 json!({"ok": true})
             }
             "task.is_cancelled" => json!(self.store.task(p["id"].as_str().unwrap_or("")).map(|t| t["status"] == "cancelled").unwrap_or(false)),
-            "llm.chat" => { need(brain)?; self.llm_chat(&p).await? }
+            "llm.chat" => { need(brain)?;
+                if !self.running.lock().unwrap().contains(p["task_id"].as_str().unwrap_or("")) { bail!("not a running task"); }
+                self.llm_chat(&p).await? }
             // the task tree's shared budget (budget.rs)
             "task.budget" => { need(brain || human)?; self.task_budget(p["id"].as_str().unwrap_or(""))? }
             "chat.working" => { need(brain)?; let tid = p["task_id"].as_str().unwrap_or("");
                 if !self.running.lock().unwrap().contains(tid) { bail!("not a running task"); }
                 self.chat_working(tid)? }
-            "task.route" => { need(brain)?; self.task_route(p["id"].as_str().unwrap_or("")).await? }
-            "task.research" => { need(brain)?; self.task_research(p["id"].as_str().unwrap_or(""), p["why"].as_str().unwrap_or(""))? }
-            "web.search" => { need(brain)?; json!({"text": self.web_search(p["task_id"].as_str().unwrap_or(""), p["query"].as_str().unwrap_or(""), p["recency"].as_str().unwrap_or("")).await?}) }
+            "task.route" | "task.research" | "web.search" => { need(brain)?;
+                let tid = p["id"].as_str().or(p["task_id"].as_str()).unwrap_or("").to_string();
+                if !self.running.lock().unwrap().contains(&tid) { bail!("not a running task"); }
+                match method {
+                    "task.route" => self.task_route(&tid).await?,
+                    "task.research" => self.task_research(&tid, p["why"].as_str().unwrap_or(""))?,
+                    _ => json!({"text": self.web_search(&tid, p["query"].as_str().unwrap_or(""), p["recency"].as_str().unwrap_or("")).await?}),
+                } }
             // ---- approvals / rules (humans only: the agent never approves itself)
             "approval.list" => { need(human)?; let choices = |r: &Value| crate::policy::choices(r["pre"] == 1, r["task_id"].as_str().unwrap_or(""));
                 json!(self.store.q("SELECT * FROM approvals WHERE status='pending' ORDER BY created", params![]).into_iter()
