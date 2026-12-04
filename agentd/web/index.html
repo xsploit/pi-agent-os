@@ -21,6 +21,14 @@ button,summary{cursor:pointer} button:hover{background:#303032} button:disabled{
 .muted,time,summary{color:var(--muted)} time,.small,.notice{font-size:.83rem}
 pre,.copy{white-space:pre-wrap;overflow-wrap:anywhere} pre{padding:10px;background:#181819;border-radius:8px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center} .spread{justify-content:space-between}
+.menu-group{margin-bottom:22px} .menu-heading{font-size:.85rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 8px 6px}
+.menu-list{background:var(--raised);border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.menu-row{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:14px;align-items:center;width:100%;padding:14px 16px;background:transparent;border:0;border-radius:0;text-align:left;color:inherit;cursor:pointer}
+.menu-row+.menu-row{border-top:1px solid var(--line)} .menu-row:hover,.menu-row:focus-visible{background:#2e2e30}
+.menu-icon{width:40px;height:40px;display:grid;place-items:center;border-radius:12px;background:#2e2e30} .menu-icon svg{width:20px;height:20px}
+.menu-text{display:grid;gap:2px;min-width:0} .menu-title{font-size:1.02rem;font-weight:600} .menu-sub{color:var(--muted);font-size:.9rem}
+.menu-chevron{color:var(--muted);font-size:1.6rem;line-height:1}
+.back-link{background:transparent;border:0;padding:4px 0;color:var(--muted);margin-bottom:6px}
 .stack{display:grid;gap:12px} .card{padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:16px;overflow-wrap:anywhere}
 .card>*+*,details>*+*{margin-top:8px}
 #app{height:100dvh;display:grid;grid-template-columns:72px minmax(0,1fr) auto;overflow:hidden}
@@ -343,6 +351,9 @@ const paths = {
   Identity:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0', Screen:'M3 5h18v12H3zM8 21h8m-4-4v4',
   Edit:'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', Done:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6', Clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
   Heart:'M12 20S4 15 4 9a4 4 0 0 1 8-1 4 4 0 0 1 8 1c0 6-8 11-8 11z', Problem:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v6m0 3.500v.01',
+  Link:'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', Chip:'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+  Phone:'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2', Bell:'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
+  Bolt:'M13 2L4 14h7l-1 8 9-12h-7z', Info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v6M12 7.500v.01',
   Attach:'M12 5v14M5 12h14', Mic:'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', Send:'M12 19V5m-6 6 6-6 6 6'
 };
 function glyph(label) {
@@ -516,6 +527,7 @@ function selectPage(name) {
     $('content').replaceChildren();
   }
   state.page = name;
+  if (name === 'Settings') state.settingsSection = null;
   for (const control of document.querySelectorAll('nav button[data-page]')) {
     if (control.dataset.page === name) control.setAttribute('aria-current', 'page');
     else control.removeAttribute('aria-current');
@@ -1476,47 +1488,106 @@ function drawPhones(target) {
     }, 'primary'));
   });
 }
+/** Settings: a short grouped menu; each row opens its own page. */
+const SETTINGS = [
+  ['Your agent', [
+    ['accounts', 'Accounts', 'Link', 'Mail, calendar and apps it may use'],
+    ['models', 'Models', 'Chip', 'Which AI does each job, and what it costs'],
+    ['voice', 'Voice', 'Mic', 'Calls and voice messages'],
+    ['phones', 'Phones', 'Phone', 'Pair a phone to reach it anywhere'],
+  ]],
+  ['How it behaves', [
+    ['interruptions', 'Interruptions', 'Bell', 'Quiet hours and how often it may message you'],
+    ['permissions', 'Permissions', 'Approvals', 'What it may do without asking, and saved secrets'],
+    ['jobs', 'Background jobs', 'Clock', 'Inbox watch, feed, ideas, dreaming'],
+    ['hooks', 'Hooks', 'Bolt', 'Small scripts that wake it when something happens'],
+  ]],
+  ['This device', [
+    ['status', 'Status', 'Info', 'Version and what is running'],
+    ['audit', 'Audit log', 'Activity', 'Every action it took, and who allowed it'],
+    ['events', 'OS events', 'Screen', 'What the system reported this session'],
+  ]],
+];
+function settingsMenu(target) {
+  for (const [heading, rows] of SETTINGS) {
+    const box = el('section', 'menu-group');
+    box.append(el('h2', 'menu-heading', heading));
+    const list = el('div', 'menu-list');
+    for (const [key, title, icon, sub] of rows) {
+      const line = el('button', 'menu-row');
+      line.type = 'button';
+      const lead = el('span', 'menu-icon');
+      lead.append(glyph(icon));
+      const text = el('span', 'menu-text');
+      text.append(el('span', 'menu-title', title), el('span', 'menu-sub', sub));
+      line.append(lead, text, el('span', 'menu-chevron', '›'));
+      line.onclick = () => { state.settingsSection = key; $('title').textContent = title; $('page').scrollTop = 0; refreshPage(); };
+      list.append(line);
+    }
+    box.append(list);
+    target.append(box);
+  }
+}
 function drawSettings(target) {
-  const accounts = group(target, 'Accounts');
-  const usage = group(target, 'Usage left');
-  const combos = group(target, 'Model combos');
-  const roles = group(target, 'Models');
-  const voice = group(target, 'Voice');
-  const prefs = group(target, 'Interruptions');
-  const permissions = group(target, 'Permissions');
-  const secrets = group(target, 'Secrets');
-  const jobs = group(target, 'Background jobs');
-  const hooks = group(target, 'Hooks');
-  const connectors = group(target, 'Token connectors');
-  const phones = group(target, 'Phones');
-  const models = group(target, 'Status');
-  const audit = group(target, 'Audit log');
-  const events = group(target, 'OS events');
-  events.id = 'os-events';
-  drawOsEvents();
-  return Promise.all([
-    drawAccounts(accounts), drawHooks(hooks), drawPhones(phones), drawUsage(usage), drawCombos(combos), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
-    section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
-      card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
-        remove('Remove rule', 'rules.delete', {id:rule.id})))),
-    section(secrets, 'secrets.catalog', {}, catalog => {
-      const entries = Array.isArray(catalog) ? catalog : Object.keys(catalog || {});
-      list(secrets, entries, 'No saved secrets.', entry => {
-        const name = typeof entry === 'string' ? entry : entry.name || /^{{secret:([^}]+)}}$/.exec(entry.placeholder || '')?.[1];
-        if (!name) return el('p', 'muted', 'Secret name unavailable.');
-        return card(el('h3', '', name), remove('Delete secret', 'secret.delete', {name}));
+  const key = state.settingsSection;
+  const entry = SETTINGS.flatMap(([, rows]) => rows).find(([k]) => k === key);
+  if (!entry) { $('title').textContent = 'Settings'; return settingsMenu(target); }
+  $('title').textContent = entry[1];
+  const back = button('‹ Settings', () => { state.settingsSection = null; refreshPage(); }, 'back-link');
+  target.append(back);
+  const part = title => group(target, title);
+  switch (key) {
+    case 'accounts': {
+      const accounts = part('Connected'), connectors = part('Token connectors');
+      return Promise.all([drawAccounts(accounts),
+        section(connectors, 'connector.list', {}, rows => list(connectors, rows, 'No connectors installed.', connectorCard))]);
+    }
+    case 'models': {
+      const combos = part('Model combos'), roles = part('Models'), usage = part('Usage left');
+      return Promise.all([drawCombos(combos), drawModels(roles), drawUsage(usage)]);
+    }
+    case 'voice': return drawVoice(part('Voice'));
+    case 'phones': return drawPhones(part('Phones'));
+    case 'interruptions': return drawPrefs(part('Interruptions'));
+    case 'permissions': {
+      const permissions = part('Saved rules'), secrets = part('Secrets');
+      return Promise.all([
+        section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
+          card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
+            remove('Remove rule', 'rules.delete', {id:rule.id})))),
+        section(secrets, 'secrets.catalog', {}, catalog => {
+          const entries = Array.isArray(catalog) ? catalog : Object.keys(catalog || {});
+          list(secrets, entries, 'No saved secrets.', entry => {
+            const name = typeof entry === 'string' ? entry : entry.name || /^{{secret:([^}]+)}}$/.exec(entry.placeholder || '')?.[1];
+            if (!name) return el('p', 'muted', 'Secret name unavailable.');
+            return card(el('h3', '', name), remove('Delete secret', 'secret.delete', {name}));
+          });
+        })]);
+    }
+    case 'jobs': {
+      const jobs = part('Background jobs');
+      return section(jobs, 'job.list', {}, entries => list(jobs, entries, 'No background jobs.', job => jobCard(job, true)));
+    }
+    case 'hooks': return drawHooks(part('Hooks'));
+    case 'status': {
+      const models = part('Status');
+      return section(models, 'status', {}, status => {
+        const facts = ['Version ' + status.version, 'Autonomy: ' + status.autonomy, status.queued + ' queued, ' + status.running + ' running'];
+        models.append(card(...facts.filter(Boolean).map(fact => el('p', 'copy', fact))));
       });
-    }),
-    section(jobs, 'job.list', {}, entries => list(jobs, entries, 'No background jobs.', job => jobCard(job, true))),
-    section(connectors, 'connector.list', {}, rows => list(connectors, rows, 'No connectors installed.', connectorCard)),
-    section(models, 'status', {}, status => {
-      const facts = ['Version ' + status.version, 'Autonomy: ' + status.autonomy, status.queued + ' queued, ' + status.running + ' running'];
-      models.append(card(...facts.filter(Boolean).map(fact => el('p', 'copy', fact))));
-    }),
-    section(audit, 'audit.tail', {limit:50}, entries => list(audit, entries, 'No audit entries.', entry =>
-      card(el('h3', '', [entry.tool, entry.decision].filter(Boolean).join(' · ')),
-        el('p', 'muted small', [entry.caller, time(entry.ts)].filter(Boolean).join(' · ')), el('p', 'copy', entry.summary))))
-  ]);
+    }
+    case 'audit': {
+      const audit = part('Audit log');
+      return section(audit, 'audit.tail', {limit:50}, entries => list(audit, entries, 'No audit entries.', entry =>
+        card(el('h3', '', [entry.tool, entry.decision].filter(Boolean).join(' · ')),
+          el('p', 'muted small', [entry.caller, time(entry.ts)].filter(Boolean).join(' · ')), el('p', 'copy', entry.summary))));
+    }
+    case 'events': {
+      const events = part('OS events');
+      events.id = 'os-events';
+      return drawOsEvents();
+    }
+  }
 }
 const HOOK_TEMPLATE = '#!/bin/bash\n# every: 300\n# Runs as the agent user. Print a line starting with "wake:" to start a task.\nif [ -f /tmp/example-flag ]; then echo "wake: the example flag appeared"; fi\n';
 function hookEditor(hook) {

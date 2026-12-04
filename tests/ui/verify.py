@@ -51,7 +51,7 @@ with sync_playwright() as pw:
                 page.frame_locator('#agent-screen').get_by_text('Workshop station · View only').wait_for()
             page.screenshot(path=out / f'{width}-Panel-{tab}.png')
         page.get_by_role('button',name='Close profile').click()
-        for name, title in [('Feed','Workshop station is ready'),('Ideas','Organize the spare bins'),('Goals','Tracking'),('Library','Workshop board'),('Settings','weather_demo')]:
+        for name, title in [('Feed','Workshop station is ready'),('Ideas','Organize the spare bins'),('Goals','Tracking'),('Library','Workshop board'),('Settings','Your agent')]:
             page.get_by_role('button',name=name,exact=True).click()
             page.get_by_text(title,exact=False).first.wait_for()
             page.screenshot(path=out / f'{width}-{name}.png')
@@ -130,24 +130,35 @@ with sync_playwright() as pw:
         page.get_by_label('forecast_demo',exact=True).fill('invented-value')
         page.get_by_role('button',name='Save and continue',exact=True).click()
         page.get_by_label('forecast_demo',exact=True).wait_for(state='detached')
-        page.get_by_role('button',name='Settings',exact=True).click()
+        def open_settings(title):
+            page.get_by_role('button',name='Settings',exact=True).click()
+            page.locator('.menu-row',has_text=title).first.click()
+            page.get_by_role('button',name='‹ Settings',exact=True).wait_for()
+        # Settings is a short menu; each row opens its own page
+        open_settings('Permissions')
         page.get_by_role('heading',name='forecast_demo',exact=True).wait_for()
+        page.get_by_role('heading',name='weather_demo',exact=True).wait_for()
         assert not page.get_by_text('invented-value',exact=True).count()
+        page.get_by_role('button',name='‹ Settings',exact=True).click()
+        page.locator('.menu-row',has_text='Models').wait_for()
+        open_settings('Models')
         page.get_by_text('AI Gateway: $17.23 left').wait_for()
         page.get_by_text('ChatGPT plan (Codex): 62% left').wait_for()
         page.get_by_text('In use now').wait_for()
         page.get_by_text('Smart mode is off').wait_for()
+        open_settings('Voice')
         page.get_by_text('Live calls through Fish Audio, Drama 3').wait_for()
         # pairing a phone: a short code and a QR, once
+        open_settings('Phones')
         page.get_by_text('Pixel 9',exact=True).wait_for()
         page.get_by_role('button',name='Pair a phone',exact=True).click()
         page.get_by_role('heading',name='ABCDE-FGHJK',exact=True).wait_for()
         assert page.locator('#dialog .qr svg').count() == 1
         page.get_by_role('button',name='Close',exact=True).click()
+        open_settings('Interruptions')
         page.get_by_text('Quiet from 10:00 PM to 8:00 AM').wait_for()
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
-        page.get_by_role('heading',name='Demo notes').wait_for()
-        page.get_by_text('CHANGED, blocked until you review').wait_for(state='attached')
+        open_settings('Hooks')
         # a hook cannot be switched on before a test; the test shows what it would do
         hook = page.locator('.card',has=page.get_by_role('heading',name='door',exact=True))
         assert hook.get_by_role('button',name='Turn on',exact=True).is_disabled()
@@ -157,6 +168,9 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Close',exact=True).click()
         page.locator('.card',has=page.get_by_role('heading',name='door',exact=True)).get_by_role('button',name='Turn on',exact=True).wait_for()
         assert page.locator('.card',has=page.get_by_role('heading',name='door',exact=True)).get_by_role('button',name='Turn on',exact=True).is_enabled()
+        open_settings('Accounts')
+        page.get_by_role('heading',name='Demo notes').wait_for()
+        page.get_by_text('CHANGED, blocked until you review').wait_for(state='attached')
         # Outlook the same way, with Microsoft's page as the second step
         page.get_by_role('button',name='Outlook (mail and calendar)',exact=True).click()
         page.get_by_role('heading',name='Connect Outlook (mail and calendar)',exact=True).wait_for()
@@ -170,6 +184,14 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Continue',exact=True).click()
         assert page.get_by_role('link',name='Open sign-in page at example.invalid').get_attribute('rel') == 'noopener noreferrer'
         page.get_by_role('button',name='Close',exact=True).click()
+        page.get_by_role('heading',name='Demo service').wait_for()
+        page.locator('article.card',has_text='Demo service').get_by_text('Permissions').click()
+        assert page.get_by_label('send note').input_value() == 'ask'
+        page.get_by_role('button',name='Replace token',exact=True).click()
+        page.get_by_label('Token',exact=True).fill('invented-token')
+        page.get_by_role('button',name='Save',exact=True).click()
+        page.get_by_role('dialog').wait_for(state='hidden')
+        open_settings('Models')
         # pick a provider, then a model from its list: no typing
         page.locator('.item',has_text='Main agent (talks to you)').get_by_role('button',name='Change',exact=True).click()
         page.get_by_role('option',name='Gemini Neon').wait_for()
@@ -184,13 +206,6 @@ with sync_playwright() as pw:
         page.locator('.tabs').get_by_role('button',name='Vercel AI Gateway').click()
         page.get_by_role('option',name='DeepSeek Flash').click()
         page.get_by_role('button',name='Use this model',exact=True).click()
-        page.get_by_role('dialog').wait_for(state='hidden')
-        page.get_by_role('heading',name='Demo service').wait_for()
-        page.locator('article.card',has_text='Demo service').get_by_text('Permissions').click()
-        assert page.get_by_label('send note').input_value() == 'ask'
-        page.get_by_role('button',name='Replace token',exact=True).click()
-        page.get_by_label('Token',exact=True).fill('invented-token')
-        page.get_by_role('button',name='Save',exact=True).click()
         page.get_by_role('dialog').wait_for(state='hidden')
         page.get_by_role('button',name='Search',exact=True).click()
         page.get_by_role('searchbox').fill('workshop')
