@@ -37,6 +37,21 @@ const ID = 'net.piagent.app';
   const dir = '/work/app';
   fs.rmSync(dir, { recursive: true, force: true });
   await new TwaGenerator().createTwaProject(dir, manifest, log);
+  // Offer the app as the phone's assistant: long-pressing home (or the assistant gesture) sends
+  // ACTION_ASSIST, and Android lists apps that handle it under Settings > Default apps > Digital assistant app.
+  const androidManifest = path.join(dir, 'app/src/main/AndroidManifest.xml');
+  const xml = fs.readFileSync(androidManifest, 'utf8');
+  const launcher = xml.search(/<activity[^>]*android:name="LauncherActivity"/);
+  if (launcher < 0) throw new Error('LauncherActivity not found in the generated manifest');
+  const end = xml.indexOf('</activity>', launcher);
+  const assist = `
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        `;
+  fs.writeFileSync(androidManifest, xml.slice(0, end) + assist + xml.slice(end));
   process.chdir(dir);
   const sdk = await AndroidSdkTools.create(process, config, jdk, log);
   await new GradleWrapper(process, sdk, dir).assembleRelease();
