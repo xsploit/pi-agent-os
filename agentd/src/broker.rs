@@ -455,8 +455,10 @@ impl Broker {
                 };
                 match r { Ok(r) => break r, Err(e) => self.smart_refused(&format!("{e:#}")) }
             }
+            // the human's thinking level for this role, unless the call asks for its own
+            let effort = p["effort"].as_str().map(String::from).or_else(|| self.role_effort(&role));
             let attempt = match self.target(&role).await {
-                Ok(t) => crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, p["effort"].as_str()).await,
+                Ok(mut t) => { t.speed = self.role_speed(&role); crate::llm::chat(&self.ctx.http, &t, &msgs, &tools, effort.as_deref()).await }
                 Err(e) => Err(e),
             };
             match attempt {

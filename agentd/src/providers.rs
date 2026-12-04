@@ -62,7 +62,7 @@ impl Broker {
     pub async fn plan_target(&self, model: &str) -> anyhow::Result<crate::llm::Target> {
         let all = self.providers();
         let base = s(all.get("chatgpt").context("no chatgpt provider")?, "base_url").trim_end_matches('/').to_string();
-        let mut t = crate::llm::Target { provider: "chatgpt".into(), kind: "chatgpt".into(), base, key: String::new(), model: model.into(), account: String::new() };
+        let mut t = crate::llm::Target { provider: "chatgpt".into(), kind: "chatgpt".into(), base, key: String::new(), model: model.into(), account: String::new() , speed: String::new() };
         self.plan_credentials(&mut t).await?;
         Ok(t)
     }
@@ -74,6 +74,15 @@ impl Broker {
         Ok(())
     }
 
+    /// The thinking level the human chose for a role ("" or none: the model's default).
+    pub fn role_effort(&self, role: &str) -> Option<String> {
+        let v: Value = serde_json::from_str(&self.setting(&format!("role:{role}"))).ok()?;
+        v["effort"].as_str().filter(|e| crate::llm::EFFORTS.contains(e)).map(String::from)
+    }
+    /// The speed the human chose for a role ("" = the provider's default).
+    pub fn role_speed(&self, role: &str) -> String {
+        serde_json::from_str::<Value>(&self.setting(&format!("role:{role}"))).ok().and_then(|v| v["speed"].as_str().map(String::from)).unwrap_or_default()
+    }
     pub fn provider_ready(&self, id: &str) -> bool { self.providers().get(id).map(|v| self.ready(v)).unwrap_or(false) }
 
     fn ready(&self, p: &Value) -> bool {
@@ -111,7 +120,7 @@ impl Broker {
         // the Codex endpoint lists no models; these are the plan's (Codex's own list)
         if v["kind"] == "chatgpt" && self.accounts.codex_backend().is_some() {
             return Ok(json!(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"]
-                .iter().map(|m| json!({"id": m, "name": m.replace("gpt-", "GPT-"), "plan": true})).collect::<Vec<_>>()));
+                .iter().map(|m| json!({"id": m, "name": m.replace("gpt-", "GPT-"), "plan": true, "efforts": ["low", "medium", "high", "xhigh"]})).collect::<Vec<_>>()));
         }
         let key = if v["kind"] == "chatgpt" { self.accounts.chatgpt_token().await? } else { self.keys.read().unwrap().get(s(v, "key_env")).cloned().unwrap_or_default() };
         let mut rq = if v["kind"] == "anthropic" {
@@ -132,8 +141,11 @@ impl Broker {
                 let id = m["id"].as_str().or(m["slug"].as_str())?;
                 // GPT and Claude never through the gateway: not even offered
                 if crate::llm::gateway_forbidden(&base, id) { return None; }
+                // the thinking levels the catalog lists for this model; none listed: only its default
+                let efforts: Option<Vec<&str>> = m["reasoning_options"].as_array().map(|o| o.iter().filter(|x| x["type"] == "effort")
+                    .filter_map(|x| x["values"].as_array()).flatten().filter_map(|v| v.as_str()).filter(|v| crate::llm::EFFORTS.contains(v)).collect());
                 Some(json!({"id": id, "name": m["name"].as_str().or(m["display_name"].as_str()).unwrap_or(id), "context": m["context_window"],
-                    "input": price(&m["pricing"]["input"]), "output": price(&m["pricing"]["output"])}))
+                    "input": price(&m["pricing"]["input"]), "output": price(&m["pricing"]["output"]), "efforts": efforts}))
             }).take(1000).collect::<Vec<_>>()))
     }
 
@@ -144,7 +156,8 @@ impl Broker {
         let find = || all.get(id).with_context(|| format!("no provider '{id}'"));
         Ok(match method {
             "provider.list" => json!(all.iter().map(|(k, v)| json!({"id": k, "kind": v["kind"], "base_url": v["base_url"], "title": provider_title(k, v),
-                "needs_key": !s(v, "key_env").is_empty(), "ready": self.ready(v), "own": v["own"] == true})).collect::<Vec<_>>()),
+                "needs_key": !s(v, "key_env").is_empty(), "ready": self.ready(v), "own": v["own"] == true,
+                "speeds": crate::llm::speeds(s(v, "kind"), s(v, "base_url").contains("ai-gateway.vercel.sh")).iter().map(|(v, l)| json!({"value": v, "label": l})).collect::<Vec<_>>()})).collect::<Vec<_>>()),
             "provider.key" => { self.save_key(s(find()?, "key_env"), s(p, "key").trim())?; json!({"ok": true}) }
             "provider.models" => self.models(id, find()?).await?,
             "provider.add" => {
@@ -173,7 +186,7 @@ impl Broker {
                 let choice = self.role_choice(k);
                 let custom = choice.is_some();
                 let (provider, model) = choice.unwrap_or((s(v, "provider").into(), s(v, "model").into()));
-                json!({"id": k, "about": v["about"], "provider": provider, "model": model, "custom": custom, "fallback": v["fallback"]})
+                json!({"id": k, "about": v["about"], "provider": provider, "model": model, "custom": custom, "fallback": v["fallback"], "effort": self.role_effort(k).unwrap_or_default(), "speed": self.role_speed(k)})
             }).collect::<Vec<_>>()),
             "role.set" => {
                 if id.contains('.') || self.cfg.get(&format!("roles.{id}")).is_none() { bail!("no such role"); }
@@ -186,7 +199,12 @@ impl Broker {
                 let model = s(p, "model").trim();
                 if model.is_empty() || model.len() > 200 { bail!("choose a model"); }
                 if crate::llm::gateway_forbidden(s(&all[s(p, "provider")], "base_url"), model) { bail!("GPT and Claude models never go through Vercel: pick ChatGPT plan for GPT, or Anthropic for Claude"); }
-                self.set_setting(&format!("role:{id}"), &json!({"provider": p["provider"], "model": model}).to_string());
+                let effort = s(p, "effort");
+                if !effort.is_empty() && !crate::llm::EFFORTS.contains(&effort) { bail!("thinking is one of {} (or empty for the model's default)", crate::llm::EFFORTS.join(", ")); }
+                let pv = &all[s(p, "provider")];
+                let speed = s(p, "speed");
+                if !crate::llm::speeds(s(pv, "kind"), s(pv, "base_url").contains("ai-gateway.vercel.sh")).iter().any(|(v, _)| *v == speed) { bail!("that speed is not offered for this provider"); }
+                self.set_setting(&format!("role:{id}"), &json!({"provider": p["provider"], "model": model, "effort": effort, "speed": speed}).to_string());
                 json!({"ok": true})
             }
             _ => bail!("unknown method {method}"),
@@ -227,5 +245,10 @@ mod tests {
         b.handle(&pi(), "provider.remove", json!({"id": "mybox"})).await.unwrap();
         assert!(b.target("coder").await.is_err());
         assert!(b.handle(&Caller::Brain, "provider.key", json!({"id": "meta", "key": "x"})).await.is_err());
+        // a thinking level per role, checked
+        b.handle(&pi(), "role.set", json!({"id": "operator", "provider": "vercel", "model": "deepseek/flash", "effort": "medium"})).await.unwrap();
+        assert_eq!(b.role_effort("operator").as_deref(), Some("medium"));
+        assert!(b.handle(&pi(), "role.set", json!({"id": "operator", "provider": "vercel", "model": "deepseek/flash", "effort": "max!"})).await.is_err());
+        assert_eq!(b.handle(&pi(), "role.list", json!({})).await.unwrap().as_array().unwrap().iter().find(|r| r["id"] == "operator").unwrap()["effort"], "medium");
     }
 }

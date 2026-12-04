@@ -1387,7 +1387,7 @@ function drawModels(target) {
     providers.append(button('Add a provider', () => editor('Add a provider', {name:['Name', ''], base_url:['Address, e.g. https://api.example.com/v1', ''], key:['API key (optional)', '', 'password']},
       values => change('provider.add', {...values, kind:'openai'}))));
     await section(roles, 'role.list', {}, rows => {
-      list(roles, rows, 'No roles.', role => entryRow({icon:glyph('Identity'), chip:'chip round', title:roleNames[role.id] || role.id, sub:role.model + ' · ' + titled(role.provider),
+      list(roles, rows, 'No roles.', role => entryRow({icon:glyph('Identity'), chip:'chip round', title:roleNames[role.id] || role.id, sub:role.model + ' · ' + titled(role.provider) + (role.effort ? ' · thinking ' + role.effort : '') + (role.speed ? ' · ' + ({priority:'priority', cost:'lowest cost', ttft:'fastest first reply', tps:'fastest output'}[role.speed] || role.speed) : ''),
         acts:[button('Change', () => modelPicker(role, all, rows))]}));
       roles.append(button('Change every job at once', () => modelPicker(null, all, rows), 'primary'));
     });
@@ -1403,7 +1403,27 @@ function modelPicker(role, providers, roles) {
   const box = el('div', 'models');
   box.setAttribute('role', 'listbox');
   const picked = el('p', 'small muted');
-  const showPicked = () => { picked.textContent = chosen.model ? 'Chosen: ' + chosen.model : 'Pick a model'; };
+  const showPicked = () => { picked.textContent = chosen.model ? 'Chosen: ' + chosen.model : 'Pick a model'; drawOptions(); };
+  // how long the model thinks (only the levels this model offers) and, per provider, faster or cheaper
+  const effortNames = {none:'None', minimal:'Minimal', low:'Low', medium:'Medium', high:'High', xhigh:'Extra high', max:'Maximum'};
+  const effort = el('select'), speed = el('select');
+  const effortLabel = el('label', '', 'Thinking'), speedLabel = el('label', '', 'Speed');
+  effortLabel.append(effort); speedLabel.append(speed);
+  let wantEffort = role?.effort || '', wantSpeed = role?.speed || '';
+  effort.onchange = () => { wantEffort = effort.value; };
+  speed.onchange = () => { wantSpeed = speed.value; };
+  const drawOptions = () => {
+    const model = models.find(entry => entry.id === chosen.model);
+    const levels = Array.isArray(model?.efforts) ? model.efforts : Object.keys(effortNames);
+    effort.replaceChildren(new Option('Model default', ''), ...levels.map(level => new Option(effortNames[level] || level, level)));
+    effort.value = levels.includes(wantEffort) ? wantEffort : '';
+    effortLabel.hidden = Array.isArray(model?.efforts) && !model.efforts.length;
+    const provider = providers.find(entry => entry.id === chosen.provider);
+    const speeds = provider?.speeds?.length ? provider.speeds : [{value:'', label:'Default'}];
+    speed.replaceChildren(...speeds.map(entry => new Option(entry.label, entry.value)));
+    speed.value = speeds.some(entry => entry.value === wantSpeed) ? wantSpeed : '';
+    speedLabel.hidden = speeds.length < 2;
+  };
   const drawTabs = () => tabs.replaceChildren(...providers.map(provider => {
     const name = provider.title.replace(/ \(.*/, '');
     const tab = button(name, () => { chosen.provider = provider.id; chosen.model = ''; drawTabs(); load(); });
@@ -1447,7 +1467,7 @@ function modelPicker(role, providers, roles) {
       return;
     }
     box.replaceChildren(el('p', 'muted', 'Loading models…'));
-    try { models = await rpc('provider.models', {id:provider.id}); }
+    try { models = await rpc('provider.models', {id:provider.id}); drawOptions(); }
     catch (error) { box.replaceChildren(el('p', 'muted', 'Could not load the list: ' + (error.message || error) + '. Type a model name above.')); return; }
     drawList();
   };
@@ -1455,13 +1475,13 @@ function modelPicker(role, providers, roles) {
   const targets = role ? [role] : roles.filter(entry => entry.id !== 'watcher');
   const save = button(role ? 'Use this model' : 'Use for every job', async () => {
     if (!chosen.model) throw new Error('Pick a model first.');
-    for (const entry of targets) await rpc('role.set', {id:entry.id, provider:chosen.provider, model:chosen.model});
+    for (const entry of targets) await rpc('role.set', {id:entry.id, provider:chosen.provider, model:chosen.model, effort:effort.value, speed:speed.value});
     $('dialog').close();
     await refreshPage();
   }, 'primary');
   const reset = role?.custom ? [button('Back to the default', async () => { await rpc('role.set', {id:role.id, provider:''}); $('dialog').close(); await refreshPage(); })] : [];
   dialog(role ? 'Model for ' + (roleNames[role.id] || role.id) : 'Model for every job', el('p', 'muted small', role ? role.about : 'Every job except the background watcher.'),
-    tabs, search.wrapper, box, picked, row(save, ...reset));
+    tabs, search.wrapper, box, picked, effortLabel, speedLabel, row(save, ...reset));
   drawTabs();
   load();
 }

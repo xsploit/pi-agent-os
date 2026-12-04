@@ -9,7 +9,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub struct Target { pub provider: String, pub kind: String, pub base: String, pub key: String, pub model: String, pub account: String }
+/// `speed`: for the gateway a provider preference (cost, ttft, tps); for the ChatGPT plan "priority".
+pub struct Target { pub provider: String, pub kind: String, pub base: String, pub key: String, pub model: String, pub account: String, pub speed: String }
+/// Thinking levels a role may be set to (each model supports only some of them).
+pub const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// Speeds per provider kind: (value sent, label).
+pub fn speeds(kind: &str, gateway: bool) -> &'static [(&'static str, &'static str)] {
+    if kind == "chatgpt" || kind == "codex" { &[("", "Standard"), ("priority", "Priority (faster, uses more of your plan)")] }
+    else if gateway { &[("", "Gateway default"), ("cost", "Lowest cost"), ("ttft", "Fastest first reply"), ("tps", "Fastest output")] }
+    else { &[("", "Default")] }
+}
 
 /// Resolve a team role to an endpoint; walks `fallback` when the provider has no key.
 /// `chosen` is what the human picked for a role in Settings: (provider, model).
@@ -38,7 +47,7 @@ pub fn resolve(cfg: &Config, keys: &HashMap<String, String>, role: &str, chosen:
         }
         return Ok(Target { provider, kind: p["kind"].as_str().unwrap_or("openai").into(),
             base: p["base_url"].as_str().unwrap_or("").trim_end_matches('/').into(), key,
-            model: r["model"].as_str().unwrap_or("").into(), account: String::new() });
+            model: r["model"].as_str().unwrap_or("").into(), account: String::new() , speed: String::new() });
     }
     bail!("fallback loop for role {role}")
 }
@@ -56,6 +65,8 @@ async fn openai(http: &reqwest::Client, t: &Target, messages: &[Value], tools: &
     let mut body = json!({"model": t.model, "messages": msgs});
     if !tools.is_empty() { body["tools"] = json!(tools); body["tool_choice"] = json!("auto"); }
     if let Some(e) = effort { if t.provider != "local" { body["reasoning_effort"] = json!(e); } }
+    // the gateway picks among the providers that serve this model by cost or speed
+    if ["cost", "ttft", "tps"].contains(&t.speed.as_str()) && t.base.contains("ai-gateway.vercel.sh") { body["providerOptions"] = json!({"gateway": {"sort": t.speed}}); }
     let mut rq = http.post(format!("{}/chat/completions", t.base)).json(&body).timeout(Duration::from_secs(600));
     if !t.key.is_empty() { rq = rq.bearer_auth(&t.key); }
     let r = rq.send().await.context("model request failed")?;
@@ -215,6 +226,7 @@ async fn responses(http: &reqwest::Client, t: &Target, messages: &[Value], tools
             "parameters": x["function"]["parameters"], "strict": false})).collect::<Vec<_>>());
     }
     if let Some(e) = effort { body["reasoning"] = json!({"effort": e}); }
+    if t.speed == "priority" { body["service_tier"] = json!("priority"); }
     let mut rq = http.post(format!("{}/responses", t.base)).bearer_auth(&t.key);
     if t.kind == "codex" {
         // the plan signed in by code: ChatGPT's Codex endpoint wants the account and these headers

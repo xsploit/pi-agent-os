@@ -213,6 +213,10 @@ with sync_playwright() as pw:
         assert page.get_by_role('option',name='Gemini Neon').count() == 0
         page.get_by_role('option',name='DeepSeek Flash').click()
         page.get_by_text('Chosen: deepseek/flash').wait_for()
+        # thinking: only the levels this model offers; speed: the provider's choices
+        assert [o.inner_text() for o in page.get_by_label('Thinking').locator('option').all()] == ['Model default', 'Low', 'Medium', 'High']
+        page.get_by_label('Thinking').select_option('medium')
+        page.get_by_label('Speed').locator('option', has_text='Fastest output').wait_for(state='attached')
         page.screenshot(path=out / f'{width}-Models.png')
         page.locator('.provider-tabs').get_by_role('button',name='ChatGPT plan (not set up)').click()
         page.get_by_role('button',name='Sign in with ChatGPT',exact=True).wait_for()
