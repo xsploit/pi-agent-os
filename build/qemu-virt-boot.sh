@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boot the Pi Agent OS root filesystem on QEMU's generic ARM machine (virt)
+# Boot the Tuse root filesystem on QEMU's generic ARM machine (virt)
 # with Debian's arm64 kernel, then smoke-test the agent over SSH.
 #
 # Why not the emulated Raspberry Pi board: QEMU's raspi3b USB/network

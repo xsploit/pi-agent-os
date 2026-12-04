@@ -3,7 +3,7 @@ use crate::broker::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const HELP: &str = "agent - talk to the Pi Agent OS
+const HELP: &str = "agent - talk to the Tuse
   agent \"do something\"          ask the agent and wait for the answer
   agent ask -b \"...\"            queue a task without waiting
   agent status | tasks | task <id>

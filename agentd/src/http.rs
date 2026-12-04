@@ -169,7 +169,7 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
     let result = match method {
         "initialize" => Ok(json!({"protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}}, "serverInfo": {"name": "piagent", "version": crate::VERSION},
-            "instructions": "Tools of the Pi Agent OS. Every call is checked by the OS policy; BLOCKED/DENIED results must not be retried."})),
+            "instructions": "Tools of the Tuse. Every call is checked by the OS policy; BLOCKED/DENIED results must not be retried."})),
         "ping" => Ok(json!({})),
         "tools/list" => b.handle(&caller, "tools.list", json!({})).await.map(|v| json!({"tools": v.as_array().cloned().unwrap_or_default().iter()
             .map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["parameters"]})).collect::<Vec<_>>()})),
@@ -234,7 +234,7 @@ async fn pair(State(w): State<Web>, Json(req): Json<Value>) -> Response {
 
 /// What a phone needs to install the page as an app.
 async fn manifest() -> Response {
-    ([("content-type", "application/manifest+json")], json!({"name": "Pi Agent", "short_name": "Pi Agent", "start_url": "/", "scope": "/", "display": "standalone",
+    ([("content-type", "application/manifest+json")], json!({"name": "Tuse", "short_name": "Tuse", "start_url": "/", "scope": "/", "display": "standalone",
         "background_color": "#111113", "theme_color": "#111113",
         "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"}, {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}).to_string()).into_response()
 }

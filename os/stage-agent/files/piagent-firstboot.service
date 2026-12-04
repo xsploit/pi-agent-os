@@ -1,5 +1,5 @@
 [Unit]
-Description=Set up Pi Agent coding CLIs and optional Ollama
+Description=Set up Tuse coding CLIs and optional Ollama
 Wants=piagent-broker.service
 After=piagent-broker.service
 ConditionPathExists=!/var/lib/piagent/.firstboot-done

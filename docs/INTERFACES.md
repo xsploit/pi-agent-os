@@ -1,4 +1,4 @@
-# Pi Agent OS — interface contract
+# Tuse — interface contract
 
 Every component must follow this file exactly. If you need to change it, say so in your report instead of improvising.
 

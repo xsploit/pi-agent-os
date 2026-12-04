@@ -152,7 +152,7 @@ fn people_index(rows: &Value) -> String {
 
 fn system_prompt(role: &str, memory: &Value, secrets: &Value, user: &str, soul: &str, skills: &str) -> String {
     let mem = memory.as_object().map(|o| o.iter().map(|(k, v)| format!("- {k}: {}", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-    format!(r#"You are the agent built into this Raspberry Pi's operating system (Pi Agent OS). Role: {role}.
+    format!(r#"You are the agent built into this Raspberry Pi's operating system (Tuse). Role: {role}.
 You run all the time. You have your own Linux user ('agent'), your own desktop and your own browser, and broad control of the system through tools. The human's account is '{user}'.
 
 How to work:

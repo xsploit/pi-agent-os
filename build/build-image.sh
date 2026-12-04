@@ -98,4 +98,4 @@ if [ ! -s "${image}" ]; then
 	echo "build-image: expected exported image at ${image}." >&2
 	exit 1
 fi
-printf 'Pi Agent OS image: %s\n' "${image}"
+printf 'Tuse image: %s\n' "${image}"

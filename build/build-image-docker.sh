@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Pi Agent OS image with only Docker (works from Git Bash on Windows
+# Build the Tuse image with only Docker (works from Git Bash on Windows
 # or from Linux). Same steps as pi-gen's build-docker.sh, without needing a
 # Linux host path for the config: the rootfs lives in a Docker volume, the
 # finished image is copied to $OUT.
@@ -36,7 +36,7 @@ touch "$ctx/stage2/SKIP_IMAGES" "$ctx/stage4/SKIP_IMAGES"
 pass="${FIRST_USER_PASS:-}"
 if [ -z "$pass" ]; then
 	pass="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
-	mkdir -p "$OUT"; printf 'Pi Agent OS image\nuser: %s\npassword: %s\n' "$PI_USER" "$pass" > "$OUT/CREDENTIALS.txt"
+	mkdir -p "$OUT"; printf 'Tuse image\nuser: %s\npassword: %s\n' "$PI_USER" "$pass" > "$OUT/CREDENTIALS.txt"
 	echo "generated a password for user $PI_USER -> $OUT/CREDENTIALS.txt"
 fi
 cat > "$ctx/config" <<EOF

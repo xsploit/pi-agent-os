@@ -1,5 +1,5 @@
 [Unit]
-Description=Look for a Pi Agent OS update
+Description=Look for a Tuse update
 
 [Timer]
 OnBootSec=3min

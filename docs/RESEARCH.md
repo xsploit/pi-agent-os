@@ -1,6 +1,6 @@
 # How the always-on computer agents work (research, Dec 2026)
 
-What we studied before building Pi Agent OS, and what we took from each.
+What we studied before building Tuse, and what we took from each.
 
 ## Claude Duet (Anthropic, research preview Oct 21 2026)
 - Runs on **its own cloud computer and browser**, so jobs continue when your devices are off. Clients: iOS, Android, claude.ai. [claude.com](https://claude.com/resources/articles/claude-duet), [flaviocopes](https://flaviocopes.com/claude-duet/)

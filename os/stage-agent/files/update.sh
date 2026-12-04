@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs a signed Pi Agent OS update, checks that the agent still works, and goes back if not.
+# Installs a signed Tuse update, checks that the agent still works, and goes back if not.
 #   update.sh            take the newest package from the drop folder, then from UPDATE_URL (if set)
 # A package is <name>.tar with <name>.tar.sig (ed25519, key /usr/lib/piagent/update.pub). Inside:
 # VERSION (a growing number) and files/ with any of the names in the list below.

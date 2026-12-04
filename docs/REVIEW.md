@@ -1,4 +1,4 @@
-# Pi Agent OS: guide for a reviewer
+# Tuse: guide for a reviewer
 
 A Raspberry Pi OS image (Debian 13, Pi 5) with an always-on agent built in. Running on a real Pi since 2026-12-02.
 One Rust binary, `agentd`, in two roles, plus a web page served by it.

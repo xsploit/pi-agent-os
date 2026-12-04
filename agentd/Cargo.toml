@@ -2,7 +2,7 @@
 name = "agentd"
 version = "0.1.0"
 edition = "2021"
-description = "Pi Agent OS: an always-on agent embedded in Raspberry Pi OS"
+description = "Tuse: an always-on agent embedded in Raspberry Pi OS"
 license = "MIT"
 
 [[bin]]

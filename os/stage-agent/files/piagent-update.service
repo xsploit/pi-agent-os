@@ -1,5 +1,5 @@
 [Unit]
-Description=Install a signed Pi Agent OS update
+Description=Install a signed Tuse update
 After=network-online.target piagent-broker.service
 
 [Service]

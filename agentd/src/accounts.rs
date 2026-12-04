@@ -392,7 +392,7 @@ impl Accounts {
         // no list means "basic" (RFC 8414)
         let offered: Vec<&str> = d["methods"].as_array().map(|m| m.iter().filter_map(|x| x.as_str()).collect()).unwrap_or(vec!["client_secret_basic"]);
         let method = ["none", "client_secret_post", "client_secret_basic"].into_iter().find(|m| offered.contains(m)).context("this service needs a kind of app sign-in that is not supported")?;
-        let r = self.http.post(url).timeout(Duration::from_secs(30)).json(&json!({"client_name": "Pi Agent OS", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+        let r = self.http.post(url).timeout(Duration::from_secs(30)).json(&json!({"client_name": "Tuse", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"], "application_type": "native", "token_endpoint_auth_method": method})).send().await.map_err(|e| e.without_url())?;
         let (st, mut v) = (r.status(), small_json(r).await.unwrap_or(Value::Null));
         if !st.is_success() || s(&v, "client_id").is_empty() { bail!("the service did not accept this app (HTTP {}). It may only allow approved apps", st.as_u16()); }
@@ -426,7 +426,7 @@ impl Accounts {
                 // the first sign-in registers this app; later ones reuse the client ID OpenAI issued
                 match self.chatgpt_client() {
                     Some(id) => { a["client_id"] = json!(id); extra = vec![("ext_agent_host_id", &host_id), ("nonce", &nonce)]; }
-                    None => { a["client_id"] = json!("dynamic_agent_client"); extra = vec![("agent_name_hint", "Pi Agent OS"), ("ext_agent_host_id", &host_id), ("nonce", &nonce)]; }
+                    None => { a["client_id"] = json!("dynamic_agent_client"); extra = vec![("agent_name_hint", "Tuse"), ("ext_agent_host_id", &host_id), ("nonce", &nonce)]; }
                 }
                 issuer = String::new();
             }

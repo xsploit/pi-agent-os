@@ -176,14 +176,14 @@ pub async fn clipboard(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
 pub async fn notify(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let title = a["title"].as_str().unwrap_or("Agent");
     let body = a["body"].as_str().unwrap_or("");
-    let (code, out) = run(user_cmd(ctx, "user", "notify-send", &["-a", "Pi Agent", "-i", "piagent", title, body]), T).await?;
+    let (code, out) = run(user_cmd(ctx, "user", "notify-send", &["-a", "Tuse", "-i", "piagent", title, body]), T).await?;
     Ok(ToolOut::text(if code == 0 { "notified".to_string() } else { format!("notify failed: {out}") }))
 }
 
 /// Out-of-band approval prompt on the human's desktop (never in the chat).
 /// Returns the chosen action id, if any, within the timeout.
 pub async fn approval_prompt(ctx: &Ctx, title: &str, body: &str, secs: u64) -> Option<String> {
-    let mut c = user_cmd(ctx, "user", "notify-send", &["-a", "Pi Agent", "-u", "critical", "-i", "dialog-warning",
+    let mut c = user_cmd(ctx, "user", "notify-send", &["-a", "Tuse", "-u", "critical", "-i", "dialog-warning",
         "--action=allow_once=Allow once", "--action=allow_task=Allow for this task", "--action=deny=Deny",
         "--wait", "-t", &(secs * 1000).to_string(), title, body]);
     c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());

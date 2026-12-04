@@ -363,7 +363,7 @@ impl Broker {
             // ---- profile
             "profile.get" => {
                 let name = self.setting("name");
-                json!({"name": if name.is_empty() { "Pi Agent".to_string() } else { name }, "avatar": self.setting("avatar"),
+                json!({"name": if name.is_empty() { "Tuse".to_string() } else { name }, "avatar": self.setting("avatar"),
                        "soul": self.setting("soul"), "feed_brief": self.setting("feed_brief")})
             }
             "profile.set" => {

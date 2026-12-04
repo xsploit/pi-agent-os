@@ -1,4 +1,4 @@
-# Pi Agent OS
+# Tuse
 
 > **Unofficial and unsupported.** This is a personal project shared as is: no releases, no support, no promises. Anything an AI tells you about it may be wrong; the code and [AGENTS.md](AGENTS.md) are the source of truth.
 

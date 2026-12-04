@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boot a built Pi Agent OS image in QEMU (emulated Raspberry Pi 3B, aarch64)
+# Boot a built Tuse image in QEMU (emulated Raspberry Pi 3B, aarch64)
 # inside Docker, then smoke-test the agent services over SSH.
 #
 #   build/qemu-boot.sh <image.img> [--interactive]

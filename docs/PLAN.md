@@ -1,4 +1,4 @@
-# Pi Agent OS — how the AI is embedded in the OS
+# Tuse — how the AI is embedded in the OS
 
 Goal: a Raspberry Pi OS image where an always-on agent team is part of the operating system itself — a boot-time system service with its own user, desktop and browser, reachable from every app, able to do anything the machine can do, and governed by a policy layer it cannot rewrite.
 

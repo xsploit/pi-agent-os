@@ -28,7 +28,7 @@ fn env_file(env: &Value) -> anyhow::Result<String> {
 
 fn unit_text(name: &str) -> String {
     let (conf, code) = (conf(), format!("/var/lib/piagent-apps/{name}"));
-    format!("[Unit]\nDescription=Pi Agent app {name}\nAfter=network-online.target piagent-tailnet.service\nRequires=piagent-tailnet.service\nStartLimitIntervalSec=600\nStartLimitBurst=10\n\n\
+    format!("[Unit]\nDescription=Tuse app {name}\nAfter=network-online.target piagent-tailnet.service\nRequires=piagent-tailnet.service\nStartLimitIntervalSec=600\nStartLimitBurst=10\n\n\
         [Service]\nUser=agentapp\nGroup=agentapp\nWorkingDirectory={code}/code\nEnvironment=HOME={code}/data DATA_DIR={code}/data PYTHONUNBUFFERED=1\nEnvironmentFile={c}/{name}.env\nExecStart=/bin/bash {c}/{name}.sh\n\
         Restart=always\nRestartSec=10\nMemoryMax=768M\nTasksMax=256\nCPUQuota=150%\nNoNewPrivileges=yes\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nReadWritePaths={code}/data\nInaccessiblePaths=-/run/piagent -/run/dbus\n\n[Install]\nWantedBy=multi-user.target\n", c = conf.display())
 }

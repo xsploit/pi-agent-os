@@ -276,7 +276,7 @@ const server = createServer(async (request,response) => {
       return send(response,200,'image/png',await readFile(new URL('../../agentd/web' + url.pathname,import.meta.url)));
     }
     if (url.pathname === '/manifest.webmanifest') {
-      return send(response,200,'application/manifest+json',JSON.stringify({name:'Pi Agent', start_url:'/', display:'standalone', icons:[{src:'/icon-192.png', sizes:'192x192', type:'image/png'}]}));
+      return send(response,200,'application/manifest+json',JSON.stringify({name:'Tuse', start_url:'/', display:'standalone', icons:[{src:'/icon-192.png', sizes:'192x192', type:'image/png'}]}));
     }
     if (url.pathname === '/screen/vnc.html') {
       return send(response,200,'text/html; charset=utf-8',

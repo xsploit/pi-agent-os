@@ -8,7 +8,7 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#111113">
-<title>Pi Agent OS</title>
+<title>Tuse</title>
 <style>
 :root{color-scheme:dark;font:16px/1.45 system-ui;background:#181819;color:#fff;--line:#2c2c2e;--raised:#262628;--muted:#98989d;--blue:#0a84ff}
 *{box-sizing:border-box}
@@ -126,7 +126,7 @@ a.button{display:inline-block;padding:8px 14px;border-radius:999px;background:#0
 </style>
 </head>
 <body>
-<section id="auth" class="card" hidden><h1>Pi Agent</h1><p>Open the agent launcher to connect.</p></section>
+<section id="auth" class="card" hidden><h1>Tuse</h1><p>Open the agent launcher to connect.</p></section>
 <div id="app" hidden>
   <nav aria-label="Pages"><button id="avatar" class="icon-button" aria-label="Open profile"></button><div id="links"></div><button id="settings" class="icon-button" aria-label="Settings"></button></nav>
   <main>
@@ -482,7 +482,7 @@ function avatar() {
   }
   return el('span', 'avatar', value && !String(value).startsWith('data:') ? String(value).slice(0, 16) : '◈');
 }
-function profileName() { return state.profile.name || 'Pi Agent'; }
+function profileName() { return state.profile.name || 'Tuse'; }
 function drawProfileHead() {
   $('avatar').replaceChildren(avatar());
   const big = el('div', 'big');
@@ -1471,7 +1471,7 @@ function drawPhones(target) {
       const qr = el('div', 'qr');
       // drawn by the broker from the pairing address only
       if (pairing.qr) qr.innerHTML = pairing.qr;
-      dialog('Pair a phone', el('p', 'copy', 'On the phone, open the Pi Agent app (or ' + location.host + ') and type this code, or scan the QR with its camera. It works once, for ' + pairing.minutes + ' minutes.'),
+      dialog('Pair a phone', el('p', 'copy', 'On the phone, open the Tuse app (or ' + location.host + ') and type this code, or scan the QR with its camera. It works once, for ' + pairing.minutes + ' minutes.'),
         el('h2', 'device-code', pairing.code), qr);
     }, 'primary'));
   });

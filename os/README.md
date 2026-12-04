@@ -1,6 +1,6 @@
-# Pi Agent OS image
+# Tuse image
 
-The image adds the Pi Agent services and tools to the Raspberry Pi OS Trixie
+The image adds the Tuse services and tools to the Raspberry Pi OS Trixie
 desktop. The human account is `pi` (`PI_USER` changes it). The unprivileged `agent` account has its
 own headless Wayland desktop and runs the brain and coding CLIs.
 
@@ -46,7 +46,7 @@ adds the launcher and file action.
 
 On Raspberry Pi OS, `labwc-pi` starts labwc with `--merge-config`. The stage
 adds Super+Space to the existing system `rc.xml` and keeps the user's
-`~/.config/labwc/rc.xml` precedence. The **Pi Agent** app in the menu is also
+`~/.config/labwc/rc.xml` precedence. The **Tuse** app in the menu is also
 available if the user has assigned the shortcut elsewhere. In PCManFM,
 right-click a file and choose **Ask the agent about this**.
 
@@ -70,7 +70,7 @@ right-click a file and choose **Ask the agent about this**.
 
 ## Watch the agent's desktop
 
-Press **Super+Space** or open **Pi Agent** for the broker UI. To view the
+Press **Super+Space** or open **Tuse** for the broker UI. To view the
 agent's desktop directly on the Pi, open
 `http://127.0.0.1:6080/vnc.html?autoconnect=1`. From another machine,
 forward the noVNC port over SSH:

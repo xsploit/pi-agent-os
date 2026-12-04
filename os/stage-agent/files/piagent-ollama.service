@@ -1,5 +1,5 @@
 [Unit]
-Description=Ollama for Pi Agent
+Description=Ollama for Tuse
 # optional: only when firstboot installed it (OLLAMA=1)
 ConditionPathExists=/opt/piagent/ollama/bin/ollama
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Pi Agent broker
+Description=Tuse broker
 # No network-online dependency: the agent must come up offline too
 # (local model, OS tools); model calls simply fail until the network is up.
 After=network.target dbus.service

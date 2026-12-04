@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Pi Agent
+Name=Tuse
 Exec=/usr/bin/agent-summon
 Icon=piagent
 Terminal=false

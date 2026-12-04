@@ -1,4 +1,4 @@
-// Builds the Pi Agent Android app: a Trusted Web Activity that opens the Pi's own page full
+// Builds the Tuse Android app: a Trusted Web Activity that opens the Pi's own page full
 // screen in Chrome. The page (and so the app) updates with every Pi update; this APK only needs
 // rebuilding for a new icon or name. Output in /out: pi-agent.apk and assetlinks.json.
 // The signing key is made once and kept in /out: every later version must be signed with it.
@@ -22,12 +22,12 @@ const ID = 'net.piagent.app';
   const jdk = new JdkHelper(process, config);
   if (!fs.existsSync(keystore)) {
     await new KeyTool(jdk, log).createSigningKey({ path: keystore, alias: 'piagent', password: pw, keypassword: pw,
-      fullName: 'Pi Agent', organizationalUnit: 'Home', organization: 'Pi Agent', country: 'US' });
+      fullName: 'Tuse', organizationalUnit: 'Home', organization: 'Tuse', country: 'US' });
   }
   const manifest = await TwaManifest.fromWebManifest(url + '/manifest.webmanifest');
   manifest.packageId = ID;
-  manifest.name = 'Pi Agent';
-  manifest.launcherName = 'Pi Agent';
+  manifest.name = 'Tuse';
+  manifest.launcherName = 'Tuse';
   manifest.signingKey = { path: keystore, alias: 'piagent' };
   const version = Number(process.env.APP_VERSION || 1);
   manifest.appVersionCode = version;

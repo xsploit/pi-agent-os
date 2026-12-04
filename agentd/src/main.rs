@@ -1,4 +1,4 @@
-//! agentd - Pi Agent OS. One binary, chosen by subcommand or by the name it
+//! agentd - Tuse. One binary, chosen by subcommand or by the name it
 //! is started as:
 //!   agentd broker   root daemon (policy, tools, keys, D-Bus, socket, web UI)
 //!   agentd brain    the agent team (runs as user `agent`)
