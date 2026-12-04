@@ -21,6 +21,16 @@ const BUILTIN: &[(&str, &str)] = &[
     ("coding-projects", include_str!("../skills/coding-projects.md")),
     ("bots-and-relays", include_str!("../skills/bots-and-relays.md")),
     ("pi-care", include_str!("../skills/pi-care.md")),
+    ("inbox-and-replies", include_str!("../skills/inbox-and-replies.md")),
+    ("calendar", include_str!("../skills/calendar.md")),
+    ("messaging-people", include_str!("../skills/messaging-people.md")),
+    ("groceries", include_str!("../skills/groceries.md")),
+    ("notes-and-lists", include_str!("../skills/notes-and-lists.md")),
+    ("translation", include_str!("../skills/translation.md")),
+    ("restaurant-reservations", include_str!("../skills/restaurant-reservations.md")),
+    ("home-devices", include_str!("../skills/home-devices.md")),
+    ("forgetting", include_str!("../skills/forgetting.md")),
+    ("meeting-follow-up", include_str!("../skills/meeting-follow-up.md")),
 ];
 
 fn hash(t: &str) -> String { format!("{:x}", Sha256::digest(t)) }

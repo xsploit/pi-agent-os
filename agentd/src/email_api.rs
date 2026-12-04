@@ -335,7 +335,7 @@ async fn outlook(http: &reqwest::Client, token: &Auth<'_>, method: &str, p: &Val
 fn iso(t: i64) -> String { mail_parser::DateTime::from_timestamp(t).to_rfc3339() }
 
 /// A date ("2026-12-03") or a time, local unless it carries an offset: (unix seconds, is a date).
-fn when(text: &str) -> anyhow::Result<(i64, bool)> {
+pub fn when(text: &str) -> anyhow::Result<(i64, bool)> {
     static R: OnceLock<Regex> = OnceLock::new();
     let c = R.get_or_init(|| Regex::new(r"^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?$").unwrap())
         .captures(text.trim()).with_context(|| format!("'{}' is not a date like 2026-12-03 or a time like 2026-12-03T14:00", text.chars().take(40).collect::<String>()))?;

@@ -57,7 +57,7 @@ pub fn new_id(prefix: &str) -> String {
 fn migrate(db: &Connection) {
     for c in ["approvals ADD COLUMN risk TEXT DEFAULT ''", "tasks ADD COLUMN chat_id TEXT DEFAULT 'main'",
               "tasks ADD COLUMN attachments TEXT DEFAULT '[]'", "tasks ADD COLUMN reaction TEXT DEFAULT ''",
-              "goals ADD COLUMN parent TEXT DEFAULT ''", "goals ADD COLUMN note TEXT DEFAULT ''",
+              "goals ADD COLUMN parent TEXT DEFAULT ''", "goals ADD COLUMN once_at REAL DEFAULT 0", "goals ADD COLUMN note TEXT DEFAULT ''",
               // handoff: '' = not delivered yet, 'none' = never will be, else the id of the handoff turn
               "tasks ADD COLUMN tainted INTEGER DEFAULT 0", "tasks ADD COLUMN handoff TEXT DEFAULT ''",
               // when the agent speaks first: 'shown', 'urgent', 'held', or the id of the digest that delivered it

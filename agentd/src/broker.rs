@@ -87,7 +87,11 @@ pub fn fence(text: &str) -> String {
 }
 
 /// The agent's way of saying it has nothing to tell the human.
-pub fn nothing(result: &str) -> bool { result.trim().is_empty() || result.trim_start().to_lowercase().starts_with("nothing") }
+pub fn nothing(result: &str) -> bool {
+    let first = result.trim().lines().next().unwrap_or("").to_lowercase();
+    // "Nothing loaded; the check failed" must still reach the human
+    result.trim().is_empty() || (first.starts_with("nothing") && !["fail", "error", "could not", "couldn't", "can't", "cannot", "broke", "down", "unreachable"].iter().any(|w| first.contains(w)))
+}
 
 /// Does this output look like a command that missed the network?
 fn no_network(text: &str) -> bool {
@@ -316,7 +320,7 @@ impl Broker {
                 }
                 Some(_) if self.store.receipt_warn(task_id, run, &key, name) => {
                     self.store.audit(task_id, &caller.name(), name, &args, "receipt", false, "cut off by a restart");
-                    return Ok(json!({"text": "NOT DONE: this exact action was under way when the Pi restarted, so it may or may not have happened. Check whether it took effect without redoing it (look at the page, the file, the sent message, the order). If it did not happen, call it again the same way and it will run.", "ok": false}));
+                    return Ok(json!({"text": "OUTCOME UNKNOWN: this exact action was under way when the Pi restarted, so it may or may not have happened. Check whether it took effect without redoing it (look at the page, the file, the sent message, the order). If it did not happen, call it again the same way and it will run.", "ok": false}));
                 }
                 _ => {}
             }
@@ -614,9 +618,18 @@ impl Broker {
                 let id = new_id("goal");
                 let parent = p["parent"].as_str().unwrap_or("");
                 if !parent.is_empty() && self.store.one("SELECT id FROM goals WHERE id=? AND parent=''", params![parent]).is_none() { bail!("a subgoal needs a top-level parent goal"); }
-                self.store.exec("INSERT INTO goals(id,created,text,status,every_s,at_hhmm,allow_actions,parent) VALUES(?,?,?,'active',?,?,?,?)",
-                    params![id, now(), p["text"].as_str().context("text")?, p["every_s"].as_i64().unwrap_or(0),
-                            p["at"].as_str().unwrap_or(""), allow as i64, parent]);
+                // one single time (local, like 2026-12-05T16:00); it runs once and is then done
+                let once = match p["once_at"].as_str().filter(|x| !x.trim().is_empty()) {
+                    Some(x) => { let (t, date) = crate::email_api::when(x).context("once_at: a local time like 2026-12-05T16:00")?;
+                                 if date { bail!("once_at needs a time of day, like 2026-12-05T09:00"); }
+                                 if (t as f64) < now() - 60.0 { bail!("once_at is in the past"); }
+                                 t as f64 }
+                    None => 0.0,
+                };
+                let (every, at) = if once > 0.0 { (0, String::new()) } else { (p["every_s"].as_i64().unwrap_or(0).max(0), p["at"].as_str().unwrap_or("").to_string()) };
+                // a repeating goal first runs one interval from now, not at once
+                self.store.exec("INSERT INTO goals(id,created,text,status,every_s,at_hhmm,allow_actions,parent,once_at,last_run) VALUES(?,?,?,'active',?,?,?,?,?,?)",
+                    params![id, now(), p["text"].as_str().context("text")?, every, at, allow as i64, parent, once, if every > 0 { now() } else { 0.0 }]);
                 self.emit(json!({"event": "goal", "id": id}));
                 json!({"id": id, "allow_actions": allow})
             }
@@ -773,6 +786,24 @@ mod tests {
         let r = b.handle(&Caller::Mcp("codex".into()), "tool.call", json!({"name": "screenshot", "args": {"screen": "user"}})).await;
         let text = match r { Ok(v) => v.to_string(), Err(e) => e.to_string() };
         assert!(text.contains("is off"), "{text}");
+    }
+    #[test] fn only_a_real_nothing_keeps_quiet() {
+        for quiet in ["", "nothing", "Nothing new", "nothing important", "Nothing new.
+Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
+        for loud in ["Nothing loaded; the check failed", "nothing could be fetched: error 503", "The brain failed", "Nothing works, the site is down"] { assert!(!nothing(loud), "{loud}"); }
+    }
+    #[tokio::test] async fn a_new_repeating_goal_waits_one_interval_and_a_one_time_goal_waits_for_its_moment() {
+        let b = test_broker();
+        let g = b.handle(&Caller::Brain, "goal.add", json!({"text": "check", "every_s": 1800})).await.unwrap();
+        let row = b.store.one("SELECT * FROM goals WHERE id=?", params![g["id"].as_str().unwrap()]).unwrap();
+        assert!(!crate::events::due(&row, now() + 5.0, "08:00"), "not right away");
+        assert!(crate::events::due(&row, now() + 1801.0, "08:00"));
+        assert!(b.handle(&Caller::Brain, "goal.add", json!({"text": "x", "once_at": "2020-01-01T09:00"})).await.is_err(), "the past");
+        assert!(b.handle(&Caller::Brain, "goal.add", json!({"text": "x", "once_at": "2099-01-01"})).await.is_err(), "needs a time");
+        let o = b.handle(&Caller::Brain, "goal.add", json!({"text": "call mum", "once_at": "2099-01-01T09:00"})).await.unwrap();
+        let row = b.store.one("SELECT * FROM goals WHERE id=?", params![o["id"].as_str().unwrap()]).unwrap();
+        assert!(row["once_at"].as_f64().unwrap() > now() && row["every_s"] == 0);
+        assert!(!crate::events::due(&row, now(), "09:00"));
     }
     #[test] fn peers() {
         // the agent uid is always brain; an unknown non-root user without agentctl gets brain rights
@@ -946,11 +977,11 @@ mod tests {
         assert_eq!(rows(&b, "started") + rows(&b, "failed"), 1, "nothing ran");
         // a cut-off one is not repeated blindly: first a warning, then it runs if asked again
         let warn = call(&b, "two").await;
-        assert!(warn["text"].as_str().unwrap().starts_with("NOT DONE") && warn["ok"] == false);
+        assert!(warn["text"].as_str().unwrap().starts_with("OUTCOME UNKNOWN") && warn["ok"] == false);
         let ran = call(&b, "two").await;
-        assert!(!ran["text"].as_str().unwrap().starts_with("NOT DONE"), "{ran}");
+        assert!(!ran["text"].as_str().unwrap().starts_with("OUTCOME UNKNOWN"), "{ran}");
         // so is one whose outcome was unknown
-        assert!(call(&b, "five").await["text"].as_str().unwrap().starts_with("NOT DONE"));
+        assert!(call(&b, "five").await["text"].as_str().unwrap().starts_with("OUTCOME UNKNOWN"));
         // a different action is not affected, and reading never needs a receipt
         assert!(!call(&b, "three").await["text"].as_str().unwrap().starts_with("Already"));
         brain(&b, "tool.call", json!({"task_id": t, "name": "system_info", "args": {}})).await;

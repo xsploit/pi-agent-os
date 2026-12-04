@@ -26,6 +26,18 @@ fn local(t: f64) -> libc::tm {
     }
 }
 pub fn local_hhmm() -> String { hhmm(now()) }
+/// "Friday 2026-12-04, 9:05 AM, time zone America/Vancouver (UTC-07:00)": what a task needs to resolve "tomorrow at nine".
+pub fn clock_line(t: f64) -> String {
+    let tm = local(t);
+    let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][(tm.tm_wday.clamp(0, 6)) as usize];
+    let (h, m) = (tm.tm_hour, tm.tm_min);
+    let zone = std::fs::read_to_string("/etc/timezone").ok().map(|z| z.trim().to_string()).filter(|z| !z.is_empty())
+        .or_else(|| std::fs::read_link("/etc/localtime").ok().and_then(|p| p.to_str().and_then(|s| s.split("zoneinfo/").nth(1)).map(String::from)))
+        .unwrap_or_else(|| "local".into());
+    let off = tm.tm_gmtoff as i64;
+    format!("{day} {}, {}:{m:02} {}, time zone {zone} (UTC{}{:02}:{:02})", local_date(t), if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" },
+            if off < 0 { '-' } else { '+' }, off.abs() / 3600, off.abs() % 3600 / 60)
+}
 /// This device's offset from UTC in seconds: the web page shows times on the Pi's clock,
 /// whatever time zone the phone or browser believes in.
 pub fn utc_offset(t: f64) -> i64 { local(t).tm_gmtoff as i64 }
@@ -46,6 +58,9 @@ pub fn minutes(x: &str) -> Option<f64> { x.split_once(':').and_then(|(h, m)| Som
 
 pub fn due(goal: &Value, t: f64, hhmm: &str) -> bool {
     let last = goal["last_run"].as_f64().unwrap_or(0.0);
+    // a one-time goal: due once its moment has come, if it has not run since
+    let once = goal["once_at"].as_f64().unwrap_or(0.0);
+    if once > 0.0 { return t >= once && last < once; }
     let every = goal["every_s"].as_f64().unwrap_or(0.0);
     let at = goal["at_hhmm"].as_str().unwrap_or("");
     if every > 0.0 && t - last >= every { return true; }
@@ -69,6 +84,8 @@ pub async fn scheduler(b: Arc<Broker>) {
                                      g["id"].as_str().unwrap_or(""), g["text"].as_str().unwrap_or(""));
                 // routine checks use the research model, not the (often dearer) one the human talks to
                 b.submit(&prompt, "goal", "researcher", true, g["allow_actions"].as_i64() == Some(1), g["id"].as_str().unwrap_or(""), "");
+                // a one-time goal is finished once it has run
+                if g["once_at"].as_f64().unwrap_or(0.0) > 0.0 { b.store.exec("UPDATE goals SET status='done' WHERE id=?", params![g["id"].as_str().unwrap_or("")]); }
             }
         }
         // triage the inbox every 5 minutes if anything new arrived
@@ -81,7 +98,7 @@ pub async fn scheduler(b: Arc<Broker>) {
             let kept = b.gate_events(events).await;
             if !kept.is_empty() {
                 let items: Vec<String> = kept.iter().map(|e| format!("- {e}")).collect();
-                let t = b.submit(&format!("Triage these system events. Notify the human only about things that matter (failures, security, full disk, overheating, new device they likely care about). Otherwise finish with 'nothing important'.\n{}", items.join("\n")),
+                let t = b.submit(&format!("Triage these system events. Notify the human only about things that matter (failures, security, full disk, overheating, new device they likely care about). Otherwise finish with 'nothing important'.\n{}", crate::broker::fence(&items.join("\n"))),
                          "triage", "watcher", true, false, "", "");
                 b.decider_link(t["id"].as_str().unwrap_or(""));
             }
@@ -105,7 +122,7 @@ fn on_event(b: &Arc<Broker>, trig: &[Trigger], kind: &str, text: &str) {
     let _ = b.events.send(json!({"event": "os", "kind": kind, "text": text}));
     for t in trig {
         if t.kind == kind && t.re.is_match(&text) {
-            b.submit(&format!("{}\n\nEvent ({kind}): {text}", t.prompt), "trigger", "", true, t.allow_actions, "", "");
+            b.submit(&format!("{}\n\nEvent ({kind}):\n{}", t.prompt, crate::broker::fence(&text)), "trigger", "", true, t.allow_actions, "", "");
             return;
         }
     }
@@ -174,6 +191,13 @@ async fn thermal(b: Arc<Broker>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn one_time_goals_fire_once_at_their_moment() {
+        let g = |last: f64| json!({"once_at": 1000.0, "last_run": last, "every_s": 0, "at_hhmm": ""});
+        assert!(!due(&g(0.0), 999.0, "08:00"));
+        assert!(due(&g(0.0), 1000.0, "08:00"));
+        assert!(due(&g(0.0), 5000.0, "08:00"), "late (the Pi was off): still once");
+        assert!(!due(&g(1000.0), 5000.0, "08:00"));
+    }
     #[test] fn goal_due() {
         let g = json!({"every_s": 3600, "last_run": 1000.0, "at_hhmm": ""});
         assert!(!due(&g, 2000.0, "08:00"));
