@@ -63,6 +63,9 @@ impl Conn {
     }
 }
 
+/// The longest one browser step may take (opening a page waits up to 45 s for it to load).
+const STEP_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
+
 impl Browser {
     pub fn new(port: u16) -> Self { Browser { port, labels: Default::default(), hosts: Default::default(), start: Default::default() } }
     fn base(&self) -> String { format!("http://127.0.0.1:{}", self.port) }
@@ -197,7 +200,22 @@ impl Browser {
         Ok(())
     }
 
+    /// Every browser step has a time limit: a crashed or hung page must not hold a task forever.
+    /// When the browser itself stopped answering, it is restarted so the next step works.
     pub async fn call(&self, ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut> {
+        match tokio::time::timeout(STEP_LIMIT, self.call_inner(ctx, name, a)).await {
+            Ok(r) => r,
+            Err(_) => {
+                if !self.alive(ctx).await && std::path::Path::new("/etc/systemd/system/piagent-browser.service").exists() {
+                    let _ = tokio::process::Command::new("systemctl").args(["restart", "piagent-browser.service"]).status().await;
+                    bail!("the browser stopped answering and was restarted; this step was not finished. Open the page again")
+                }
+                bail!("the page did not finish within {} seconds; try another page or try again later", STEP_LIMIT.as_secs())
+            }
+        }
+    }
+
+    async fn call_inner(&self, ctx: &Ctx, name: &str, a: &Value) -> anyhow::Result<ToolOut> {
         let tab = a["tab"].as_str();
         match name {
             "browser_open" => {
@@ -280,5 +298,24 @@ impl Browser {
             }
             _ => bail!("unknown browser tool {name}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod hang_tests {
+    use super::*;
+    #[tokio::test] async fn a_hung_browser_never_holds_a_task() {
+        // answers the health check, then hangs on everything a step needs
+        let app = axum::Router::new()
+            .route("/json/version", axum::routing::get(|| async { axum::Json(json!({"Browser": "fake"})) }))
+            .route("/json/list", axum::routing::get(|| async { tokio::time::sleep(Duration::from_secs(600)).await; axum::Json(json!([])) }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let b = crate::broker::test_broker();
+        let browser = Browser::new(port);
+        let started = std::time::Instant::now();
+        let e = browser.call(&b.ctx, "browser_snapshot", &json!({})).await.err().expect("timed out").to_string();
+        assert!(e.contains("did not finish") && started.elapsed() < Duration::from_secs(10), "{e}");
     }
 }
