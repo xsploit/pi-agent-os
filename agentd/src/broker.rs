@@ -135,7 +135,8 @@ impl Broker {
         let policy = Policy::new(cfg.clone(), store.clone(), sentinel, events.clone());
         let http = reqwest::Client::builder().user_agent("piagent/0.1").build()?;
         let http_no_redirect = reqwest::Client::builder().user_agent("piagent/0.1").redirect(reqwest::redirect::Policy::none()).build()?;
-        let ctx = Ctx { cfg: cfg.clone(), store: store.clone(), http, http_no_redirect, browser: tools::browser::Browser::new(9222), jobs: Default::default() };
+        let (web, web_no_redirect) = (tools::sys::web_client(true), tools::sys::web_client(false));
+        let ctx = Ctx { cfg: cfg.clone(), store: store.clone(), http, http_no_redirect, web, web_no_redirect, browser: tools::browser::Browser::new(9222), jobs: Default::default() };
         let agent_uid = config::lookup_user(&cfg.s("general.agent_user")).map(|u| u.0).unwrap_or(u32::MAX);
         let web_token = read_or_make_token(&st.join("web.token"));
         let mcp_token = read_or_make_token(&st.join("mcp.token"));

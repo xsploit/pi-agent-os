@@ -19,6 +19,9 @@ agent_user = "agent"         # the agent's own Linux user + its own desktop
 approval_timeout_s = 300
 web_bind = "127.0.0.1:47800"
 max_steps = 60
+# http_request reaches only the public internet; list private addresses the agent may
+# reach anyway, as "host:port" (e.g. "homeassistant.local:8123")
+local_hosts = []
 
 # Model endpoints. Keys live in /etc/piagent/keys.env (root-only) and are
 # attached by the broker. The brain never sees them.

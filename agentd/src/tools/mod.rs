@@ -27,6 +27,9 @@ pub struct Ctx {
     pub store: Arc<crate::store::Store>,
     pub http: reqwest::Client,
     pub http_no_redirect: reqwest::Client,
+    /// for http_request: public internet only, also after redirects
+    pub web: reqwest::Client,
+    pub web_no_redirect: reqwest::Client,
     pub browser: browser::Browser,
     pub jobs: sys::Jobs,
 }

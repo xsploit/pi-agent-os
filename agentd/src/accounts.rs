@@ -69,7 +69,7 @@ fn random() -> String { format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uui
 
 /// Resolves names to public addresses only, so a service's answers cannot point the
 /// root broker at this device or the home network.
-struct PublicOnly;
+pub struct PublicOnly;
 impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
@@ -80,7 +80,7 @@ impl reqwest::dns::Resolve for PublicOnly {
     }
 }
 
-fn public_ip(ip: IpAddr) -> bool {
+pub fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let o = a.octets();

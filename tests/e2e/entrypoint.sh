@@ -15,6 +15,7 @@ provider = "vercel"
 computer_use = true
 [general]
 approval_timeout_s = 30
+local_hosts = ["127.0.0.1:47801"]
 TOML
 (umask 077
  echo 'AI_GATEWAY_API_KEY=dummy-e2e-gateway' > "$PIAGENT_ETC/keys.env"

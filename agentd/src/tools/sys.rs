@@ -271,11 +271,44 @@ pub async fn system_info(_ctx: &Ctx) -> anyhow::Result<ToolOut> {
     })))
 }
 
+/// An address on the public internet (names are checked again when they resolve).
+pub fn public_url(u: &reqwest::Url) -> bool {
+    use url::Host;
+    ["http", "https"].contains(&u.scheme()) && u.username().is_empty() && u.password().is_none() && match u.host() {
+        Some(Host::Ipv4(a)) => crate::accounts::public_ip(a.into()),
+        Some(Host::Ipv6(a)) => crate::accounts::public_ip(a.into()),
+        Some(Host::Domain(d)) => !d.is_empty() && d != "localhost" && !d.ends_with(".localhost"),
+        None => false,
+    }
+}
+/// The client http_request uses: the broker is root, so it must not reach this device or the home network.
+pub fn web_client(follow: bool) -> reqwest::Client {
+    let policy = if follow {
+        reqwest::redirect::Policy::custom(|a| {
+            if a.previous().len() >= 5 { a.error("too many redirects") }
+            else if !public_url(a.url()) { a.error("it redirects to an address that is not on the public internet") }
+            else { a.follow() }
+        })
+    } else { reqwest::redirect::Policy::none() };
+    reqwest::Client::builder().user_agent("tuse/0.1").redirect(policy).no_proxy().dns_resolver(std::sync::Arc::new(crate::accounts::PublicOnly)).build().expect("http client")
+}
+/// host:port of a URL, for the owner's list of private addresses the agent may reach.
+fn host_port(u: &reqwest::Url) -> String { format!("{}:{}", u.host_str().unwrap_or("").trim_matches(['[', ']']).to_lowercase(), u.port_or_known_default().unwrap_or(0)) }
+
 pub async fn http_request(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
-    let url = a["url"].as_str().context("url")?;
+    let url = reqwest::Url::parse(a["url"].as_str().context("url")?).context("not a web address")?;
+    if !["http", "https"].contains(&url.scheme()) || !url.username().is_empty() || url.password().is_some() { bail!("only plain http(s) addresses, without a user name or password in them"); }
     let method = reqwest::Method::from_bytes(a["method"].as_str().unwrap_or("GET").to_uppercase().as_bytes())?;
     // headers may carry credentials, and a redirect would hand them to another host
-    let client = if a["headers"].as_object().map(|h| !h.is_empty()).unwrap_or(false) { &ctx.http_no_redirect } else { &ctx.http };
+    let creds = a["headers"].as_object().map(|h| !h.is_empty()).unwrap_or(false);
+    let local = ctx.cfg.get("general.local_hosts").and_then(|v| v.as_array()).map(|l| l.iter().any(|x| x.as_str().map(|x| x.to_lowercase()) == Some(host_port(&url)))).unwrap_or(false);
+    let client = match (local, creds) {
+        (true, true) => &ctx.http_no_redirect,
+        (true, false) => &ctx.http,
+        (false, _) if !public_url(&url) => bail!("{} is not on the public internet; the owner can allow it under general.local_hosts", host_port(&url)),
+        (false, true) => &ctx.web_no_redirect,
+        (false, false) => &ctx.web,
+    };
     let mut rq = client.request(method, url).timeout(Duration::from_secs(60));
     if let Some(h) = a["headers"].as_object() { for (k, v) in h { rq = rq.header(k, v.as_str().unwrap_or("")); } }
     if let Some(b) = a["body"].as_str() { rq = rq.body(b.to_string()); }
@@ -408,5 +441,28 @@ pub fn taints(name: &str, a: &Value) -> bool {
         // the agent's own home is not private to the human, and it cannot read theirs as itself
         "shell" => a["run_as"].is_string() && a["run_as"] != "agent" || a["command"].as_str().map(|c| c.replace("/home/agent", "").contains("/home/")).unwrap_or(false),
         _ => super::spec(name).map(|s| s.taints).unwrap_or(false),
+    }
+}
+
+#[cfg(test)]
+mod web_tests {
+    use super::*;
+    #[test] fn only_the_public_internet() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        for ok in ["https://example.com/x", "http://8.8.8.8/", "https://[2606:4700::1111]/"] { assert!(public_url(&u(ok)), "{ok}"); }
+        for bad in ["http://127.0.0.1:9222/json", "http://localhost/", "http://a.localhost/", "http://192.168.1.1/", "http://10.0.0.2/", "http://169.254.169.254/latest",
+                    "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://100.100.100.100/", "http://0.0.0.0/", "https://user:pw@example.com/", "file:///etc/shadow", "ftp://example.com/"] {
+            assert!(!public_url(&u(bad)), "{bad}");
+        }
+        assert_eq!(host_port(&u("https://Home.LOCAL:8123/api")), "home.local:8123");
+        assert_eq!(host_port(&u("http://[::1]/")), "::1:80");
+    }
+    #[tokio::test] async fn a_request_to_this_device_is_refused_before_it_is_sent() {
+        let b = crate::broker::test_broker();
+        for url in ["http://127.0.0.1:47800/api/rpc", "http://localhost:9222/json/list", "http://192.168.1.1/"] {
+            let e = http_request(&b.ctx, &json!({"url": url})).await.err().expect("refused").to_string();
+            assert!(e.contains("not on the public internet"), "{url}: {e}");
+        }
+        assert!(http_request(&b.ctx, &json!({"url": "https://u:p@example.com/"})).await.is_err());
     }
 }
