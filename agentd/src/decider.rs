@@ -31,15 +31,18 @@ pub fn allowed(model: &str) -> bool {
 }
 
 impl Broker {
+    /// `mode`: the watcher gate; `route`: sort each message from the human into a level (budget.rs).
     pub fn decider(&self) -> Value {
         let v: Value = serde_json::from_str(&self.setting("decider")).unwrap_or(json!({}));
-        json!({"mode": if MODES.contains(&s(&v, "mode")) { s(&v, "mode") } else { "off" }, "model": if s(&v, "model").is_empty() { DEFAULT_MODEL } else { s(&v, "model") }})
+        json!({"mode": if MODES.contains(&s(&v, "mode")) { s(&v, "mode") } else { "off" }, "model": if s(&v, "model").is_empty() { DEFAULT_MODEL } else { s(&v, "model") },
+               "route": v["route"] == true})
     }
     pub fn decider_set(&self, p: &Value) -> anyhow::Result<Value> {
         let mut v = self.decider();
         if let Some(m) = p["mode"].as_str() { if !MODES.contains(&m) { bail!("mode is off, shadow or on"); } v["mode"] = json!(m); }
         if let Some(m) = p["model"].as_str() { if !allowed(m) { bail!("pick a decision model (GPT and Claude models are not used through the gateway)"); } v["model"] = json!(m); }
-        if v["mode"] != "off" && !self.provider_ready("vercel") { bail!("the decider runs on Vercel AI Gateway: add its key under Providers first"); }
+        if let Some(r) = p["route"].as_bool() { v["route"] = json!(r); }
+        if (v["mode"] != "off" || v["route"] == true) && !self.provider_ready("vercel") { bail!("the decider runs on Vercel AI Gateway: add its key under Providers first"); }
         self.set_setting("decider", &v.to_string());
         Ok(v)
     }
@@ -72,7 +75,8 @@ impl Broker {
         for chunk in events.chunks(MAX_QUESTIONS) {
             let input = chunk.iter().enumerate().map(|(i, e)| format!("Event {}: {e}", i + 1)).collect::<Vec<_>>().join("\n");
             let questions: Vec<Value> = (0..chunk.len()).map(|i| json!({"type": "predicate", "name": format!("e{}", i + 1), "instructions": format!("About event {} only. {QUESTION}", i + 1)})).collect();
-            let body = json!({"model": model, "input": input, "questions": questions, "providerOptions": {"gateway": {"zeroDataRetention": true}}});
+            // not zeroDataRetention: no provider of the decision models offers it, so asking for it failed every call
+            let body = json!({"model": model, "input": input, "questions": questions});
             let r = self.ctx.http_no_redirect.post(format!("{base}/decisions")).bearer_auth(&key).json(&body).timeout(Duration::from_secs(30)).send().await.map_err(|e| e.without_url())?;
             let st = r.status();
             let v: Value = serde_json::from_str(&crate::tools::sys::limited_body(r, 1 << 20).await.0).unwrap_or_default();
@@ -84,6 +88,19 @@ impl Broker {
             }
         }
         Ok(out)
+    }
+
+    /// One choice question: the value picked and how sure the model is (0..1).
+    pub async fn decide_choice(&self, model: &str, input: &str, question: &str, choices: Vec<Value>) -> anyhow::Result<(String, f64)> {
+        let (base, key) = self.gateway()?;
+        let body = json!({"model": model, "input": input, "questions": [{"type": "choice", "name": "q", "instructions": question, "choices": choices}]});
+        let r = self.ctx.http_no_redirect.post(format!("{base}/decisions")).bearer_auth(&key).json(&body).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.without_url())?;
+        let st = r.status();
+        let v: Value = serde_json::from_str(&crate::tools::sys::limited_body(r, 1 << 20).await.0).unwrap_or_default();
+        if !st.is_success() { bail!("the decider answered {}: {}", st.as_u16(), s(&v["error"], "message").chars().take(200).collect::<String>()); }
+        let a = v["answers"].as_array().and_then(|a| a.first()).cloned().unwrap_or_default();
+        let choice = a["choice"].as_str().context("the decider gave no choice")?.to_string();
+        Ok((choice, a["confidence"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0)))
     }
 
     /// Run the gate on a batch of events. Returns the events the watcher should look at.

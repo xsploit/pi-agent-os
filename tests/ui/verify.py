@@ -183,6 +183,18 @@ with sync_playwright() as pw:
         open_settings('Interruptions')
         page.get_by_text('Quiet from 10:00 PM to 8:00 AM').wait_for()
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
+        # effort limits: every one can be changed, with its default shown
+        open_settings('Effort limits')
+        own = page.get_by_label('Its own tool calls, before it must answer or hand off · default 5').first
+        assert own.input_value() == '5'
+        own.fill('8')
+        page.get_by_role('button',name='Save',exact=True).click()
+        page.get_by_label('Its own tool calls, before it must answer or hand off · default 5').first.wait_for()
+        assert page.get_by_label('Its own tool calls, before it must answer or hand off · default 5').first.input_value() == '8'
+        page.screenshot(path=out / f'{width}-Limits.png', full_page=True)
+        page.get_by_role('button',name='Back to defaults',exact=True).click()
+        page.wait_for_timeout(300)
+        assert page.get_by_label('Its own tool calls, before it must answer or hand off · default 5').first.input_value() == '5'
         open_settings('Hooks')
         # a hook cannot be switched on before a test; the test shows what it would do
         hook = page.locator('.card',has=page.get_by_role('heading',name='door',exact=True))

@@ -616,6 +616,7 @@ impl Broker {
             "chat.working" => { need(brain)?; let tid = p["task_id"].as_str().unwrap_or("");
                 if !self.running.lock().unwrap().contains(tid) { bail!("not a running task"); }
                 self.chat_working(tid)? }
+            "task.route" => { need(brain)?; self.task_route(p["id"].as_str().unwrap_or("")).await? }
             "task.research" => { need(brain)?; self.task_research(p["id"].as_str().unwrap_or(""), p["why"].as_str().unwrap_or(""))? }
             "web.search" => { need(brain)?; json!({"text": self.web_search(p["task_id"].as_str().unwrap_or(""), p["query"].as_str().unwrap_or(""), p["recency"].as_str().unwrap_or("")).await?}) }
             // ---- approvals / rules (humans only: the agent never approves itself)

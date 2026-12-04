@@ -115,11 +115,22 @@ function submit(params) {
   }, /slowly/.test(task.prompt) ? 1500 : 250);
   return task;
 }
+const budget = {off:false, chat:{own_tools:5, tools:25, minutes:3, dollars:0.5}, research:{own_tools:10, tools:200, minutes:30, dollars:3},
+  defaults:{chat:{own_tools:5, tools:25, minutes:3, dollars:0.5}, research:{own_tools:10, tools:200, minutes:30, dollars:3}}};
+let lastBudget = null;
 function rpc(method, p) {
   switch (method) {
     case 'decider.get': return {mode:'shadow', model:'perplexity/pplx-decider-flash-v1.3', stats:{batches:12, compared:10, agreed:9, errors:0, skipped:0}, recent:[{ts:Date.now()/1000, events:3, decider:true, watcher:true}]};
     case 'decider.models': return [{id:'perplexity/pplx-decider-flash-v1.3', name:'Decider Flash V1.3', price:0.01}, {id:'liquid/d1.2', name:'Liquid d1.2', price:0.02}];
-    case 'decider.set': return {mode:params.mode, model:params.model};
+    case 'decider.set': return {mode:p.mode, model:p.model, route:p.route};
+    case 'budget.get': return budget;
+    case 'budget.set': {
+      if (p.chat?.own_tools > 100) throw new Error('own_tools must be between 1 and 100');
+      budget.off = !!p.off;
+      for (const key of ['chat', 'research']) for (const [name, value] of Object.entries(p[key] || {})) budget[key][name] = value || budget.defaults[key][name];
+      lastBudget = p;
+      return budget;
+    }
     case 'combo.list': return [{id:'deepseek', title:'DeepSeek only', about:'Cheapest.', own:false, active:true}, {id:'best', title:'Best models', about:'Costs the most.', own:false, active:false}];
     case 'combo.use': return {ok:true};
     case 'smart.get': return {on:false, model:'', keep:20, signed_in:true, using:false};

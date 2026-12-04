@@ -453,6 +453,9 @@ impl Broker {
             "decider.get" => { need_human()?; self.decider_status() }
             "decider.set" => { need_human()?; self.decider_set(p)? }
             "decider.models" => { need_human()?; self.decider_models().await? }
+            // ---- the per-task limits (budget.rs)
+            "budget.get" => { need_human()?; self.budget_get() }
+            "budget.set" => { need_human()?; self.budget_set(p)? }
             // ---- hooks: only the human writes, tests and switches them
             "hook.list" => { need_human()?; self.hook_list() }
             "hook.save" => { need_human()?; self.hook_save(s(p, "name"), s(p, "script"))? }

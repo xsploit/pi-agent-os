@@ -91,7 +91,7 @@ header{padding:14px clamp(14px,3vw,32px);border-bottom:1px solid var(--line)}
 iframe{width:100%;min-height:180px;background:#222224;border:1px solid var(--line);border-radius:10px}
 dialog{width:min(550px,calc(100% - 24px));max-height:85dvh;background:#222224;color:inherit;border:1px solid #444;border-radius:16px;padding:18px}
 dialog.drawer{inset:0 auto 0 72px;margin:0;height:100dvh;max-height:100dvh;width:min(380px,calc(100vw - 72px));border-radius:0 16px 16px 0}
-dialog::backdrop{background:#0009} dialog textarea,dialog input:not([type=checkbox]){width:100%} label{display:grid;gap:4px}
+dialog::backdrop{background:#0009} dialog textarea,dialog input:not([type=checkbox]){width:100%} label{display:grid;gap:4px} label.check{display:flex;align-items:flex-start;gap:10px} label.check input{flex:none;width:20px;height:20px;margin-top:2px}
 #auth{max-width:420px;margin:12vh auto}
 @media(max-width:720px){
  #app{grid-template: minmax(0,1fr) auto / minmax(0,1fr)}
@@ -1319,7 +1319,7 @@ function drawAccounts(target) {
 /** The optional decision model in front of the watcher: off, shadow (compare only) or on. */
 function drawDecider(target) {
   return section(target, 'decider.get', {}, d => {
-    target.append(el('p', 'muted copy', 'A decision model writes no text: it answers yes or no with a probability you can trust, for a tiny price. Here it looks at system events first: what it is sure is noise never reaches the watcher model. Shadow mode only compares the two.'));
+    target.append(el('p', 'muted copy', 'A decision model writes no text: it answers yes or no with a probability you can trust, for a tiny price. Here it looks at system events first: what it is sure is noise never reaches the watcher model. Shadow mode only compares the two. It can also sort each of your messages by how much work it needs, so simple ones get a quick answer.));
     const mode = el('select');
     for (const [value, label] of [['off', 'Off'], ['shadow', 'Shadow (compare, change nothing)'], ['on', 'On']]) mode.append(new Option(label, value));
     mode.value = d.mode;
@@ -1333,6 +1333,8 @@ function drawDecider(target) {
       model.value = d.model;
     }).catch(() => {});
     const modeLabel = el('label', '', 'Mode'); modeLabel.append(mode);
+    const route = el('input'); route.type = 'checkbox'; route.checked = !!d.route;
+    const routeLabel = el('label', 'check', ''); routeLabel.append(route, document.createTextNode(' Also judge how much work each message needs (answer, look it up, split between helpers, or run in the background)'));
     const modelLabel = el('label', '', 'Decision model'); modelLabel.append(model);
     const st = d.stats || {};
     const facts = [];
@@ -1341,8 +1343,33 @@ function drawDecider(target) {
     if (st.errors) facts.push(st.errors + ' errors (the watcher got those events)');
     const says = v => v === true ? 'tell' : v === false ? 'quiet' : '…';
     const recent = (d.recent || []).map(r => el('p', 'muted small', time(r.ts) + ' · ' + r.events + ' events · decider: ' + (r.error ? 'error' : says(r.decider)) + ' · watcher: ' + says(r.watcher)));
-    target.append(card(modeLabel, modelLabel, ...(facts.length ? facts.map(f => el('p', 'copy', f)) : [el('p', 'muted', d.mode === 'off' ? 'Off: only the watcher decides.' : 'No events scored yet.')]), ...recent,
-      button('Save', () => change('decider.set', {mode:mode.value, model:model.value}), 'primary')));
+    target.append(card(modeLabel, routeLabel, modelLabel, ...(facts.length ? facts.map(f => el('p', 'copy', f)) : [el('p', 'muted', d.mode === 'off' ? 'Off: only the watcher decides.' : 'No events scored yet.')]), ...recent,
+      button('Save', () => change('decider.set', {mode:mode.value, model:model.value, route:route.checked}), 'primary')));
+  });
+}
+function drawLimits(target) {
+  return section(target, 'budget.get', {}, b => {
+    target.append(el('p', 'muted copy', 'Simple things get answered right away. Bigger ones are split between helpers or sent to the background, so the chat never runs for ages. When a message reaches a limit, it answers with what it found and asks whether to keep going.'));
+    const on = el('input'); on.type = 'checkbox'; on.checked = !b.off;
+    const onLabel = el('label', 'check', ''); onLabel.append(on, document.createTextNode(' Use these limits'));
+    const names = [['own_tools', 'Its own tool calls, before it must answer or hand off'], ['tools', 'Tool calls in total, helpers included'], ['minutes', 'Minutes (waiting for your approval does not count)'], ['dollars', 'Dollars of model and search costs']];
+    const inputs = {};
+    const block = (key, title, sub) => {
+      inputs[key] = {};
+      const rows = names.map(([name, label]) => {
+        const f = field(label + ' · default ' + b.defaults[key][name], b[key][name], 'number');
+        f.input.step = name === 'dollars' ? '0.05' : name === 'minutes' ? '0.5' : '1';
+        f.input.min = '0';
+        inputs[key][name] = f.input;
+        return f.wrapper;
+      });
+      return card(el('h3', '', title), el('p', 'muted small', sub), ...rows);
+    };
+    const values = () => Object.fromEntries(Object.entries(inputs).map(([key, row]) => [key, Object.fromEntries(Object.entries(row).map(([name, input]) => [name, Number(input.value)]))]));
+    target.append(card(onLabel), block('chat', 'One message', 'Every message you send, with all its helpers.'),
+      block('research', 'Deep research', 'Only when you ask it to dig deep or keep going, and for background helpers.'),
+      row(button('Save', () => change('budget.set', {off:!on.checked, ...values()}), 'primary'),
+        button('Back to defaults', () => change('budget.set', {chat:{own_tools:0, tools:0, minutes:0, dollars:0}, research:{own_tools:0, tools:0, minutes:0, dollars:0}}))));
   });
 }
 function drawCombos(target) {
@@ -1627,6 +1654,7 @@ const SETTINGS = [
   ['How it behaves', [
     ['interruptions', 'Interruptions', 'Bell', 'Quiet hours and how often it may message you'],
     ['permissions', 'Permissions', 'Approvals', 'What it may do without asking, and saved secrets'],
+    ['limits', 'Effort limits', 'Activity', 'How much work one message may take before it answers'],
     ['jobs', 'Background jobs', 'Clock', 'Inbox watch, feed, ideas, dreaming'],
     ['hooks', 'Hooks', 'Bolt', 'Small scripts that wake it when something happens'],
   ]],
@@ -1697,6 +1725,7 @@ function drawSettings(target) {
       return section(jobs, 'job.list', {}, entries => list(jobs, entries, 'No background jobs.', job => jobCard(job, true)));
     }
     case 'hooks': return drawHooks(part('Hooks'));
+    case 'limits': return drawLimits(part('Effort limits'));
     case 'status': {
       const models = part('Status');
       return section(models, 'status', {}, status => {
