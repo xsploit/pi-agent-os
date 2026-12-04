@@ -1168,7 +1168,9 @@ async function appSignIn(preset, request, another = false) {
   open.target = '_blank';
   open.rel = 'noopener noreferrer';
   const status = el('p', 'small muted', 'Waiting for you…');
+  const code = el('p', 'small muted');
   const show = (kind, url) => {
+    code.textContent = kind === 'signin' && start.code ? 'Composio shows a confirmation code: it should be ' + start.code + '.' : '';
     if (url && new URL(url).protocol === 'https:') open.href = url;
     const first = kind === 'signin';
     step.textContent = first ? 'Step 1 of 2' : start.step === 'signin' ? 'Step 2 of 2' : '';
@@ -1177,7 +1179,7 @@ async function appSignIn(preset, request, another = false) {
     open.textContent = first ? 'Sign in to Composio' : 'Choose your Google account';
   };
   show(start.step, start.url);
-  dialog('Connect ' + preset.title, step, say, open, status);
+  dialog('Connect ' + preset.title, step, say, open, code, status);
   let shown = start.step;
   const until = Date.now() + 15 * 60 * 1000;
   while ($('dialog').open && Date.now() < until) {

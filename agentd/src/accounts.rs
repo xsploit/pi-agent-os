@@ -557,8 +557,10 @@ impl Accounts {
         let toolkit = s(p, "toolkit");
         if !COMPOSIO_APPS.contains(&toolkit) { bail!("{toolkit} cannot be connected this way yet"); }
         let request: String = s(p, "request").chars().take(64).collect();
+        let mut code = String::new();
         let (cli, url, known, step) = if self.composio_id().is_none() {
-            let (cli, url) = crate::composio::login_start(&self.http).await?;
+            let (cli, url, c) = crate::composio::login_start(&self.http).await?;
+            code = c;
             (cli, url, vec![], "signin")
         } else {
             let unused = self.app_unused(toolkit).await?;
@@ -577,7 +579,7 @@ impl Accounts {
         m.retain(|_, x| now() - x.created < PENDING_S);
         if m.len() >= 5 { bail!("too many unfinished sign-ins; try again in a few minutes"); }
         m.insert(id.clone(), AppLink { created: now(), toolkit: toolkit.into(), cli, url: url.clone(), known, request });
-        Ok(json!({"id": id, "url": url, "step": step}))
+        Ok(json!({"id": id, "url": url, "step": step, "code": code}))
     }
 
     /// One look how far the human got. Signing in to Composio leads straight on to Google's page.
@@ -856,7 +858,7 @@ mod tests {
         assert!(a.handle("account.app_start", &json!({"toolkit": "slack"})).await.is_err(), "only apps the Pi has a client for");
         // step 1: Composio's own sign-in page
         let start = a.handle("account.app_start", &json!({"toolkit": "gmail", "request": "item_3"})).await.unwrap();
-        assert_eq!((start["step"].as_str(), start["url"].as_str()), (Some("signin"), Some("https://dashboard.composio.dev/?cliKey=sess-1")));
+        assert_eq!((start["step"].as_str(), start["url"].as_str(), start["code"].as_str()), (Some("signin"), Some("https://dashboard.composio.dev/?cliKey=sess-1"), Some("F00D42")));
         let id = s(&start, "id").to_string();
         assert_eq!(a.handle("account.app_poll", &json!({"id": id})).await.unwrap()["pending"], true);
         // approved: straight on to Google's Allow page
@@ -869,7 +871,7 @@ mod tests {
         let done = a.handle("account.app_poll", &json!({"id": id})).await.unwrap();
         assert_eq!((done["request"].as_str(), done["connected"].as_str()), (Some("item_3"), Some("acct_gmail")));
         let list = a.list().to_string();
-        assert!(list.contains("ca_one@gmail.com") && !list.contains("uak_test_key_123"), "the key never leaves: {list}");
+        assert!(list.contains("ca_one@gmail.com") && list.contains("me@example.com") && !list.contains("uak_test_key_123"), "the key never leaves: {list}");
         assert!(!list.contains("calendar_"), "no calendar through this sign-in");
         // the Pi's own Gmail client works through it, and reading is allowed by default
         assert_eq!(a.risk(&json!({"service": "acct_gmail", "method": "list"})).unwrap(), Risk::Read);

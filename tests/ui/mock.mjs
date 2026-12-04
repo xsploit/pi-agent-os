@@ -130,7 +130,7 @@ function rpc(method, p) {
     case 'device.remove': return {ok:true};
     case 'account.device_start': return {id:'d1', code:'ABCD-1234', url:'https://auth.example.invalid/codex/device', interval:1};
     case 'account.device_poll': return {pending:true};
-    case 'account.app_start': appPolls = 0; return {id:'a1', step:'signin', url:'https://dashboard.composio.dev/?cliKey=s1'};
+    case 'account.app_start': appPolls = 0; return {id:'a1', step:'signin', code:'F00D42', url:'https://dashboard.composio.dev/?cliKey=s1'};
     case 'account.app_poll': return ++appPolls < 2 ? {pending:true, step:'signin'} : {pending:true, step:'link', url:'https://connect.composio.dev/link/lk_1'};
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
     case 'account.finish': case 'account.add_mail': case 'account.permission': case 'account.review': case 'account.remove': case 'role.set': case 'provider.key': return {ok:true};

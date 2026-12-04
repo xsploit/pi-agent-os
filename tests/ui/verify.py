@@ -108,6 +108,7 @@ with sync_playwright() as pw:
         page.get_by_text('Step 1 of 2',exact=True).wait_for()
         assert page.get_by_role('link',name='Sign in to Composio',exact=True).get_attribute('href') == 'https://dashboard.composio.dev/?cliKey=s1'
         assert not page.locator('#dialog input[type=password]').count(), 'no password field'
+        page.get_by_text('it should be F00D42',exact=False).wait_for()
         page.get_by_role('link',name='Choose your Google account',exact=True).wait_for(timeout=15000)
         page.get_by_text('Step 2 of 2',exact=True).wait_for()
         assert page.get_by_role('link',name='Choose your Google account',exact=True).get_attribute('href') == 'https://connect.composio.dev/link/lk_1'

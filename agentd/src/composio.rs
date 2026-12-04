@@ -40,12 +40,13 @@ async fn answer(rq: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     Ok(v)
 }
 
-/// Start a sign-in: an id to ask about, and the page the human approves it on.
-pub async fn login_start(http: &reqwest::Client) -> anyhow::Result<(String, String)> {
+/// Start a sign-in: an id to ask about, the page the human approves it on, and the code that page shows.
+pub async fn login_start(http: &reqwest::Client) -> anyhow::Result<(String, String, String)> {
     let v = answer(http.post(format!("{}/cli/create-session", api())).json(&json!({"scope": "user"}))).await?;
     let id = s(&v, "id").to_string();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { bail!("Composio sent no sign-in session"); }
-    Ok((id.clone(), format!("{DASHBOARD}/?cliKey={id}")))
+    let code: String = s(&v, "code").chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+    Ok((id.clone(), format!("{DASHBOARD}/?cliKey={id}"), code))
 }
 
 /// One look whether the human approved; then the sign-in itself (key, workspace, project, user).
@@ -65,7 +66,7 @@ pub async fn login_poll(http: &reqwest::Client, id: &str) -> anyhow::Result<Opti
     r.project = s(&p, "project_nano_id").to_string();
     r.user = s(&p, "consumer_user_id").to_string();
     if r.project.is_empty() || r.user.is_empty() { bail!("Composio did not say where your connections live"); }
-    let who = s(&info["project"], "email").to_string();
+    let who = [s(&info["org_member"], "email"), s(&info["project"], "email")].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string();
     Ok(Some((r, who)))
 }
 
@@ -116,14 +117,14 @@ pub mod fake {
     pub async fn start() -> (String, Shared) {
         let w: Shared = Arc::default();
         let app = Router::new()
-            .route("/cli/create-session", post(|| async { Json(json!({"id": "sess-1", "status": "pending"})) }))
+            .route("/cli/create-session", post(|| async { Json(json!({"id": "sess-1", "code": "F00D42", "status": "pending"})) }))
             .route("/cli/get-session", get(|State(w): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
                 let ok = w.lock().unwrap().approved && q.get("id").map(|x| x == "sess-1").unwrap_or(false);
                 Json(json!({"status": if ok { "linked" } else { "pending" }, "api_key": if ok { json!("uak_test_key_123") } else { Value::Null }}))
             }))
             .route("/auth/session/info", get(|h: axum::http::HeaderMap| async move {
                 if !key_ok(&h) { return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({}))); }
-                (axum::http::StatusCode::OK, Json(json!({"project": {"email": "me@example.com", "org": {"id": "ok_1"}}})))
+                (axum::http::StatusCode::OK, Json(json!({"project": {"email": "proj-1@composio.dev", "org": {"id": "ok_1"}}, "org_member": {"email": "me@example.com"}})))
             }))
             .route("/org/consumer/project/resolve", post(|| async { Json(json!({"project_nano_id": "pr_1", "consumer_user_id": "consumer-u1"})) }))
             .route("/tool_router/session", post(|| async { Json(json!({"session_id": "trs_1"})) }))
