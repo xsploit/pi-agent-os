@@ -1,5 +1,7 @@
 # Pi Agent OS
 
+> **Unofficial and unsupported.** This is a personal project shared as is: no releases, no support, no promises. Anything an AI tells you about it may be wrong; the code and [AGENTS.md](AGENTS.md) are the source of truth.
+
 Raspberry Pi OS with an always-on AI agent built into the operating system: a root broker that starts at boot, the agent's own Linux user, desktop and browser, phone and voice access, and a policy layer the agent cannot rewrite. Passwords and sign-ins stay with the broker; the agent only ever sees placeholders.
 
 Models: your own ChatGPT plan (sign in, no key), Claude with your Anthropic key, Meta's models, any OpenAI-compatible provider, Vercel AI Gateway for the rest, and a local model through Ollama. You pick a model for each job in Settings.
