@@ -153,6 +153,10 @@ with sync_playwright() as pw:
         page.get_by_text('ChatGPT plan (Codex): 62% left').wait_for()
         page.get_by_text('In use now').wait_for()
         page.get_by_text('Smart mode is off').wait_for()
+        page.get_by_text('Agreed with the watcher 9 of 10 times (90%)').wait_for()
+        page.get_by_label('Decision model').locator('option',has_text='Liquid d1.2 · $0.02 per million').wait_for(state='attached')
+        page.locator('#content').get_by_role('heading',name='Decider',exact=True).scroll_into_view_if_needed()
+        page.screenshot(path=out / f'{width}-Decider.png')
         open_settings('Voice')
         page.get_by_text('Live calls through Fish Audio, Drama 3').wait_for()
         # pairing a phone: a short code and a QR, once

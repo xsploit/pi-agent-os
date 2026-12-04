@@ -13,6 +13,7 @@ mod config;
 mod connectors;
 mod ctl;
 mod dbus;
+mod decider;
 mod devices;
 mod email_api;
 mod events;

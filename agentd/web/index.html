@@ -1276,6 +1276,35 @@ function drawAccounts(target) {
       .map(preset => button(preset.title, () => connectDialog(preset)))))
   ]);
 }
+/** The optional decision model in front of the watcher: off, shadow (compare only) or on. */
+function drawDecider(target) {
+  return section(target, 'decider.get', {}, d => {
+    target.append(el('p', 'muted copy', 'A decision model writes no text: it answers yes or no with a probability you can trust, for a tiny price. Here it looks at system events first: what it is sure is noise never reaches the watcher model. Shadow mode only compares the two.'));
+    const mode = el('select');
+    for (const [value, label] of [['off', 'Off'], ['shadow', 'Shadow (compare, change nothing)'], ['on', 'On']]) mode.append(new Option(label, value));
+    mode.value = d.mode;
+    const model = el('select');
+    model.append(new Option(d.model, d.model));
+    model.value = d.model;
+    rpc('decider.models').then(rows => {
+      if (!rows?.length) return;
+      model.replaceChildren(...rows.map(m => new Option((m.name || m.id) + ' · $' + m.price + ' per million', m.id)));
+      if (!rows.some(m => m.id === d.model)) model.prepend(new Option(d.model, d.model));
+      model.value = d.model;
+    }).catch(() => {});
+    const modeLabel = el('label', '', 'Mode'); modeLabel.append(mode);
+    const modelLabel = el('label', '', 'Decision model'); modelLabel.append(model);
+    const st = d.stats || {};
+    const facts = [];
+    if (st.compared) facts.push('Agreed with the watcher ' + st.agreed + ' of ' + st.compared + ' times (' + Math.round(100 * st.agreed / st.compared) + '%)');
+    if (st.skipped) facts.push(st.skipped + ' batches of noise skipped');
+    if (st.errors) facts.push(st.errors + ' errors (the watcher got those events)');
+    const says = v => v === true ? 'tell' : v === false ? 'quiet' : '…';
+    const recent = (d.recent || []).map(r => el('p', 'muted small', time(r.ts) + ' · ' + r.events + ' events · decider: ' + (r.error ? 'error' : says(r.decider)) + ' · watcher: ' + says(r.watcher)));
+    target.append(card(modeLabel, modelLabel, ...(facts.length ? facts.map(f => el('p', 'copy', f)) : [el('p', 'muted', d.mode === 'off' ? 'Off: only the watcher decides.' : 'No events scored yet.')]), ...recent,
+      button('Save', () => change('decider.set', {mode:mode.value, model:model.value}), 'primary')));
+  });
+}
 function drawCombos(target) {
   return section(target, 'combo.list', {}, async combos => {
     target.append(list2(combos.map(combo => entryRow({icon:glyph(combo.active ? 'Done' : 'Identity'), chip:'chip round', title:combo.title, sub:combo.active ? 'In use now' : combo.about,
@@ -1578,8 +1607,8 @@ function drawSettings(target) {
         section(connectors, 'connector.list', {}, rows => list(connectors, rows, 'No connectors installed.', connectorCard))]);
     }
     case 'models': {
-      const combos = part('Model combos'), roles = part('Models'), usage = part('Usage left');
-      return Promise.all([drawCombos(combos), drawModels(roles), drawUsage(usage)]);
+      const combos = part('Model combos'), roles = part('Models'), decider = part('Decider'), usage = part('Usage left');
+      return Promise.all([drawCombos(combos), drawModels(roles), drawDecider(decider), drawUsage(usage)]);
     }
     case 'voice': return drawVoice(part('Voice'));
     case 'phones': return drawPhones(part('Phones'));

@@ -751,12 +751,15 @@ pub fn test_broker() -> Arc<Broker> {
     test_broker_at(&std::env::temp_dir().join(format!("piagent-test-{}", uuid::Uuid::new_v4())))
 }
 #[cfg(test)]
-pub fn test_broker_at(dir: &std::path::Path) -> Arc<Broker> {
+pub fn test_broker_at(dir: &std::path::Path) -> Arc<Broker> { test_broker_with(dir, "") }
+/// A test broker with these config overrides (TOML).
+#[cfg(test)]
+pub fn test_broker_with(dir: &std::path::Path, cfg: &str) -> Arc<Broker> {
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _g = L.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("PIAGENT_STATE", dir.join("state"));
     std::env::set_var("PIAGENT_ETC", dir.join("etc"));
-    Broker::new(Config::from_str("").unwrap()).unwrap()
+    Broker::new(Config::from_str(cfg).unwrap()).unwrap()
 }
 
 #[cfg(test)]

@@ -449,6 +449,10 @@ impl Broker {
 
             // ---- live voice calls (voice.rs)
             m if m.starts_with("voice.") => { need_human()?; self.handle_voice(m, p).await? }
+            // ---- the optional decision model in front of the watcher
+            "decider.get" => { need_human()?; self.decider_status() }
+            "decider.set" => { need_human()?; self.decider_set(p)? }
+            "decider.models" => { need_human()?; self.decider_models().await? }
             // ---- hooks: only the human writes, tests and switches them
             "hook.list" => { need_human()?; self.hook_list() }
             "hook.save" => { need_human()?; self.hook_save(s(p, "name"), s(p, "script"))? }

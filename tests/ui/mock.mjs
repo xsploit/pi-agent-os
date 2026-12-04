@@ -116,6 +116,9 @@ function submit(params) {
 }
 function rpc(method, p) {
   switch (method) {
+    case 'decider.get': return {mode:'shadow', model:'perplexity/pplx-decider-flash-v1.3', stats:{batches:12, compared:10, agreed:9, errors:0, skipped:0}, recent:[{ts:Date.now()/1000, events:3, decider:true, watcher:true}]};
+    case 'decider.models': return [{id:'perplexity/pplx-decider-flash-v1.3', name:'Decider Flash V1.3', price:0.01}, {id:'liquid/d1.2', name:'Liquid d1.2', price:0.02}];
+    case 'decider.set': return {mode:params.mode, model:params.model};
     case 'combo.list': return [{id:'deepseek', title:'DeepSeek only', about:'Cheapest.', own:false, active:true}, {id:'best', title:'Best models', about:'Costs the most.', own:false, active:false}];
     case 'combo.use': return {ok:true};
     case 'smart.get': return {on:false, model:'', keep:20, signed_in:true, using:false};

@@ -72,10 +72,16 @@ pub async fn scheduler(b: Arc<Broker>) {
         let new = b.store.q("SELECT * FROM inbox WHERE status='new' ORDER BY created LIMIT 40", params![]);
         let last_triage = b.store.one("SELECT max(created) t FROM tasks WHERE source='triage'", params![]).and_then(|r| r["t"].as_f64()).unwrap_or(0.0);
         if !new.is_empty() && t - last_triage > 300.0 {
-            let items: Vec<String> = new.iter().map(|e| format!("- [{}] {}", e["kind"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or(""))).collect();
+            let events: Vec<String> = new.iter().map(|e| format!("[{}] {}", e["kind"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or(""))).collect();
             for e in &new { b.store.exec("UPDATE inbox SET status='triaged' WHERE id=?", params![e["id"].as_str().unwrap_or("")]); }
-            b.submit(&format!("Triage these system events. Notify the human only about things that matter (failures, security, full disk, overheating, new device they likely care about). Otherwise finish with 'nothing important'.\n{}", items.join("\n")),
-                     "triage", "watcher", true, false, "", "");
+            // an optional decision model drops what it is sure is noise (Settings > Models > Decider)
+            let kept = b.gate_events(events).await;
+            if !kept.is_empty() {
+                let items: Vec<String> = kept.iter().map(|e| format!("- {e}")).collect();
+                let t = b.submit(&format!("Triage these system events. Notify the human only about things that matter (failures, security, full disk, overheating, new device they likely care about). Otherwise finish with 'nothing important'.\n{}", items.join("\n")),
+                         "triage", "watcher", true, false, "", "");
+                b.decider_link(t["id"].as_str().unwrap_or(""));
+            }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
