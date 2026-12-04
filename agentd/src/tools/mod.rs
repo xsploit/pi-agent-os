@@ -143,6 +143,8 @@ fn risk_inner(sp: &Spec, a: &Value, act: &str) -> Risk {
     match sp.name {
         "http_request" if a["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case("GET") && a.get("body").is_none() => Risk::Read,
         "app" if apps::risk_is_read(a) => Risk::Read,
+        // stopping a job changes something; reading one does not
+        "job" if a["kill"] == true => Risk::Act,
         "service" if matches!(act, "status" | "logs") => Risk::Read,
         "service" if matches!(act, "stop" | "disable" | "enable") => Risk::Danger,
         "kill_process" => {

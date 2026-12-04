@@ -177,6 +177,8 @@ pub async fn shell(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
             Ok(Ok(s)) => s.code().unwrap_or(-1),
             _ => { let _ = child.kill().await; -9 }
         };
+        // reaped: the number may now belong to another process, so it is never signalled again
+        st2.lock().unwrap().pid = 0;
         tokio::time::sleep(Duration::from_millis(50)).await; // let readers drain
         st2.lock().unwrap().code = Some(code);
     });
@@ -200,8 +202,9 @@ pub async fn job(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let id = a["id"].as_str().context("id")?;
     let st = ctx.jobs.0.lock().unwrap().get(id).cloned().context("no such job")?;
     if a["kill"].as_bool().unwrap_or(false) {
-        let pid = st.lock().unwrap().pid as i32;
-        if pid > 0 { unsafe { libc::kill(-pid, libc::SIGTERM); libc::kill(pid, libc::SIGTERM); } }
+        let s = st.lock().unwrap();
+        // only a job still running under our own unreaped child: its number cannot have been reused
+        if s.code.is_none() && s.pid > 0 { unsafe { libc::kill(-(s.pid as i32), libc::SIGTERM); libc::kill(s.pid as i32, libc::SIGTERM); } }
     }
     let s = st.lock().unwrap();
     Ok(ToolOut::json(json!({"id": id, "command": s.command, "running": s.code.is_none(), "exit": s.code, "output": clip(&s.out)})))
@@ -464,5 +467,25 @@ mod web_tests {
             assert!(e.contains("not on the public internet"), "{url}: {e}");
         }
         assert!(http_request(&b.ctx, &json!({"url": "https://u:p@example.com/"})).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    #[tokio::test] async fn a_finished_job_never_signals_whatever_process_has_its_number_now() {
+        let b = crate::broker::test_broker();
+        // a live process standing in for one that reused the finished job's number
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let st = Arc::new(Mutex::new(JobState { pid: other.id(), code: Some(0), command: "done long ago".into(), ..Default::default() }));
+        b.ctx.jobs.0.lock().unwrap().insert("job_old".into(), st);
+        job(&b.ctx, &json!({"id": "job_old", "kill": true})).await.ok().expect("job status");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(other.try_wait().unwrap().is_none(), "the other process was signalled");
+        other.kill().unwrap();
+        // and stopping a job is not a read
+        let sp = crate::tools::spec("job").unwrap();
+        assert_eq!(crate::tools::risk_for(&sp, &json!({"id": "x", "kill": true})), crate::policy::Risk::Act);
+        assert_eq!(crate::tools::risk_for(&sp, &json!({"id": "x"})), crate::policy::Risk::Read);
     }
 }

@@ -43,9 +43,17 @@ for _ in $(seq 1 120); do [ "$(running)" = 0 ] && break; sleep 30; done
 healthy() {
 	for _ in $(seq 1 20); do
 		sleep 3
-		if systemctl is-active -q piagent-broker piagent-brain && [ "$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:47800/)" = 200 ]; then ok=$((ok+1)); else ok=0; fi
+		# one unit per call: with several, is-active succeeds when any one of them runs
+		if systemctl is-active -q piagent-broker && systemctl is-active -q piagent-brain && [ "$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:47800/)" = 200 ]; then ok=$((ok+1)); else ok=0; fi
 		[ "$ok" -lt 4 ] || return 0
 	done; return 1
+}
+# every failure after the first file is replaced comes back here, so nothing is left half-installed
+rollback() {
+	for f in "$STATE"/old/*; do [ -f "$f" ] || continue; n="$(basename "$f")"; install -m0755 -o root -g root "$f" "${DEST[$n]}.new" && mv -f "${DEST[$n]}.new" "${DEST[$n]}" || true; done
+	systemctl restart piagent-broker piagent-brain || true
+	# never try this package again
+	cp "$W/p.sig" "$STATE/last.sig"; clean_drop; say "version $new did not start properly; went back to $old"; exit 1
 }
 rm -rf "$STATE/old"; mkdir "$STATE/old"
 for f in "$W"/x/files/*; do
@@ -54,15 +62,12 @@ for f in "$W"/x/files/*; do
 done
 for f in "$W"/x/files/*; do
 	n="$(basename "$f")"; d="${DEST[$n]}"
-	[ ! -e "$d" ] || cp -p "$d" "$STATE/old/$n"
-	install -m0755 -o root -g root "$f" "$d.new" && mv -f "$d.new" "$d"
+	[ ! -e "$d" ] || cp -p "$d" "$STATE/old/$n" || rollback
+	{ install -m0755 -o root -g root "$f" "$d.new" && mv -f "$d.new" "$d"; } || rollback
 done
-systemctl restart piagent-broker piagent-brain; ok=0
+systemctl restart piagent-broker piagent-brain || true; ok=0
 if healthy; then
 	echo "$new" > "$STATE/version"; cp "$W/p.sig" "$STATE/last.sig"; clean_drop; say "installed version $new"
 else
-	for f in "$STATE"/old/*; do n="$(basename "$f")"; install -m0755 -o root -g root "$f" "${DEST[$n]}.new" && mv -f "${DEST[$n]}.new" "${DEST[$n]}"; done
-	systemctl restart piagent-broker piagent-brain
-	# never try this package again
-	cp "$W/p.sig" "$STATE/last.sig"; clean_drop; say "version $new did not start properly; went back to $old"; exit 1
+	rollback
 fi
