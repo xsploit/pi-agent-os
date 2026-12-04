@@ -24,6 +24,10 @@ TOML
 value = "dummy-e2e-sentinel"
 tools = ["http_request"]
 hosts = ["127.0.0.1"]
+[WEB]
+value = "dummy-web-secret"
+tools = ["browser_type"]
+hosts = ["127.0.0.1"]
 TOML
 )
 dbus-daemon --system --fork

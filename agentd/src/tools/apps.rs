@@ -52,6 +52,26 @@ async fn sh(program: &str, args: &[&str]) -> anyhow::Result<String> {
     Ok(out)
 }
 
+/// Copies waiting for the human's answer live here: root-only, so neither the agent nor a running app can change them.
+pub const STAGE: &str = "/var/lib/piagent-apps/.staged";
+fn dir_ok(dir: &str) -> bool { dir.starts_with("/home/agent/") && !dir.split('/').any(|p| p == "..") }
+
+/// Before the human is asked to start an app: a copy of its code the agent can no longer change,
+/// and that copy's fingerprint for the approval card. The app then starts from exactly this copy.
+pub async fn stage(ctx: &Ctx, a: &Value) -> anyhow::Result<(String, String)> {
+    let dir = a["dir"].as_str().unwrap_or("");
+    if !dir_ok(dir) { bail!("dir must be a folder inside /home/agent"); }
+    sh("install", &["-d", "-o", "root", "-g", "root", "-m0755", "/var/lib/piagent-apps"]).await?;
+    sh("install", &["-d", "-o", "root", "-g", "root", "-m0700", STAGE]).await?;
+    // copies nobody approved within an hour are dropped
+    let _ = sh("find", &[STAGE, "-mindepth", "1", "-maxdepth", "1", "-mmin", "+60", "-exec", "rm", "-rf", "--one-file-system", "{}", "+"]).await;
+    let dest = format!("{STAGE}/{}", crate::store::new_id("code"));
+    sh("install", &["-d", "-o", "agentapp", "-g", "agentapp", "-m0700", &dest]).await?;
+    copy_code(ctx, dir, &dest).await?;
+    let digest = sh("bash", &["-o", "pipefail", "-c", "tar -C \"$1\" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | sha256sum | cut -c1-16", "_", &dest]).await?;
+    Ok((dest, digest.trim().to_string()))
+}
+
 /// Copy the agent's folder: read by the agent user, written by agentapp, never touched by root.
 async fn copy_code(ctx: &Ctx, dir: &str, dest: &str) -> anyhow::Result<()> {
     let mut read = sys::user_cmd(ctx, "agent", "tar", &["-C", dir, "--exclude=./.git", "-cf", "-", "."]);
@@ -78,8 +98,10 @@ pub async fn app(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let unit_path = format!("/etc/systemd/system/{u}");
     match action {
         "start" => {
-            let dir = a["dir"].as_str().unwrap_or("");
-            if !dir.starts_with("/home/agent/") || dir.split('/').any(|p| p == "..") { bail!("dir must be a folder inside /home/agent"); }
+            if !dir_ok(a["dir"].as_str().unwrap_or("")) { bail!("dir must be a folder inside /home/agent"); }
+            // only the copy the human approved (made by the broker before asking), never the live folder
+            let staged = a["_code"].as_str().unwrap_or("");
+            if !staged.starts_with(&format!("{STAGE}/code_")) || staged.contains("..") || !std::path::Path::new(staged).is_dir() { bail!("the code was not staged for approval; nothing was started"); }
             let cmd = a["command"].as_str().unwrap_or("").trim();
             if cmd.is_empty() || cmd.len() > 2000 || cmd.contains('\n') { bail!("command must be one line"); }
             let env = env_file(&a["env"])?;
@@ -88,8 +110,8 @@ pub async fn app(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
             let _ = sys::run({ let mut c = Command::new("systemctl"); c.args(["stop", &u]); c }, T).await;
             sh("install", &["-d", "-o", "root", "-g", "root", "-m0755", "/var/lib/piagent-apps", &base]).await?;
             sh("rm", &["-rf", "--one-file-system", "--", &format!("{base}/code")]).await?;
-            sh("install", &["-d", "-o", "agentapp", "-g", "agentapp", "-m0700", &format!("{base}/code"), &format!("{base}/data")]).await?;
-            copy_code(ctx, dir, &format!("{base}/code")).await?;
+            sh("install", &["-d", "-o", "agentapp", "-g", "agentapp", "-m0700", &format!("{base}/data")]).await?;
+            sh("mv", &["-T", staged, &format!("{base}/code")]).await?;
             write(&file("env"), &env, 0o600)?;
             write(&file("sh"), &format!("exec bash -c '{}'\n", cmd.replace('\'', "'\\''")), 0o644)?;
             write(std::path::Path::new(&unit_path), &unit_text(name), 0o644)?;
@@ -152,5 +174,19 @@ mod tests {
         for bad in [json!({"LD_PRELOAD": "x"}), json!({"A B": "x"}), json!({"A": "x\nB=1"}), json!({"1A": "x"}), json!({"PATH": "x"}), json!({"A": 1})] { assert!(env_file(&bad).is_err(), "{bad}"); }
         let u = unit_text("bot");
         assert!(u.contains("User=agentapp") && u.contains("ProtectHome=yes") && u.contains("Requires=piagent-tailnet.service") && !u.contains("  ["));
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    #[tokio::test] async fn an_app_starts_only_from_the_copy_the_human_approved() {
+        let b = crate::broker::test_broker();
+        let a = json!({"action": "start", "name": "demo", "dir": "/home/agent/demo", "command": "python3 app.py"});
+        let e = app(&b.ctx, &a).await.err().expect("refused").to_string();
+        assert!(e.contains("not staged"), "{e}");
+        let mut forged = a.clone();
+        forged["_code"] = json!("/home/agent/demo");
+        assert!(app(&b.ctx, &forged).await.err().expect("refused").to_string().contains("not staged"));
     }
 }

@@ -133,6 +133,14 @@ browser() {
     for tool in browser_open browser_type browser_click; do audit "$tool" allow; done
     [[ $(tool_text browser-0) == '[browser agent report]'*'form complete'* ]]
 }
+browser_secret() {
+    submit browser-secret
+    finish browser-secret
+    # the page got the real value; the agent only ever saw the placeholder
+    test "$(cat "$state/form-receipt")" = 'value=dummy-web-secret'
+    audit browser_type allow
+    ! grep -q 'dummy-web-secret' "$state/requests.jsonl"
+}
 desktop() {
     submit desktop
     finish desktop
@@ -246,7 +254,7 @@ background() {
 run_scenarios() {
     local result failed=0 scenario
     local -a table=()
-    for scenario in happy block approvals preapproval identity sentinel browser desktop mcp dbus restart conversation screen background interruptions model_privacy; do
+    for scenario in happy block approvals preapproval identity sentinel browser browser_secret desktop mcp dbus restart conversation screen background interruptions model_privacy; do
         set +e
         (set -Eeuo pipefail; trap 'echo "Failure at line $LINENO: $BASH_COMMAND" >&2' ERR; "$scenario") > "$state/$scenario.log" 2>&1
         result=$?

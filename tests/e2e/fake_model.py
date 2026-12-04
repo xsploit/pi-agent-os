@@ -1,5 +1,6 @@
 """Loopback model, HTTP receiver and browser form for the offline e2e suite."""
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,10 @@ SCRIPTS = {
     "form": [("browser_open", {"url": BASE + "/form"}),
              ("browser_type", {"ref": 1, "text": "chromium proof"}),
              ("browser_click", {"ref": 2})],
+    "browser-secret": [("browse", {"assignment": "secretform"})],
+    "secretform": [("browser_open", {"url": BASE + "/form"}),
+                   ("browser_type", {"ref": 1, "text": "{{secret:WEB}}"}),
+                   ("browser_click", {"ref": 2})],
     "desktop": [("list_windows", {}), ("screenshot", {})],
     "remember-me": [],
     "follow-up": [],
@@ -75,6 +80,10 @@ def reply(body):
                 time.sleep(20)
         if index < len(script):
             tool, args = script[index]
+            if prompt == "secretform" and index > 0:  # like a real model: the tab id comes from the page it opened
+                seen = [m["content"] for m in messages if m["role"] == "tool" and isinstance(m["content"], str)]
+                tab = re.search(r"tab (\S+)", seen[-1]) if seen else None
+                args = {**args, "tab": tab.group(1) if tab else ""}
             if tool not in {t["function"]["name"] for t in body["tools"]}:
                 raise ValueError(f"{tool} missing from advertised tools")
             return {"role": "assistant", "content": None, "tool_calls": [

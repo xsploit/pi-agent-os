@@ -227,11 +227,26 @@ impl Browser {
                 let r = a["ref"].as_u64().context("ref")?;
                 let text = a["text"].as_str().unwrap_or("");
                 let (id, mut c) = self.connect(ctx, tab).await?;
-                let ok = c.eval(&format!(r#"(() => {{ const el = document.querySelector('[data-pa-ref="{r}"]'); if (!el) return false;
+                // the page must still be on the host the human's rules (and any secret) were checked against
+                let host = serde_json::to_string(a["_host"].as_str().unwrap_or(""))?;
+                let secret = a["_secret"] == true;
+                if secret && a["_host"].as_str().unwrap_or("").is_empty() { bail!("take a snapshot of the page first; a secret is only typed into a page whose address was checked"); }
+                // a secret goes in within the same step as the checks, into this element of this document,
+                // so a navigation or focus change in between cannot send it elsewhere
+                let fill = if secret { format!(r#"const v = {}; const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    if (!('value' in el)) return 'not a text field'; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+                    el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'filled';"#, serde_json::to_string(text)?) } else { "return 'focused';".into() };
+                let ok = c.eval(&format!(r#"(() => {{ const want = {host}; if (want && location.hostname.toLowerCase() !== want) return 'moved';
+                    const el = document.querySelector('[data-pa-ref="{r}"]'); if (!el) return 'missing';
                     el.focus(); if ('value' in el) {{ el.value = ''; el.dispatchEvent(new Event('input', {{bubbles: true}})); }}
-                    else if (el.isContentEditable) {{ document.execCommand('selectAll'); document.execCommand('delete'); }} return true; }})()"#)).await?;
-                if ok != true { bail!("element ref not found; take a new snapshot"); }
-                c.call("Input.insertText", json!({"text": text})).await?;
+                    else if (el.isContentEditable) {{ document.execCommand('selectAll'); document.execCommand('delete'); }} {fill} }})()"#)).await?;
+                match ok.as_str().unwrap_or("") {
+                    "moved" => bail!("the page moved to another address since it was checked; nothing was typed. Take a new snapshot"),
+                    "missing" => bail!("element ref not found; take a new snapshot"),
+                    "not a text field" => bail!("a secret can only go into a text field; nothing was typed"),
+                    "filled" => {}
+                    _ => { c.call("Input.insertText", json!({"text": text})).await?; }
+                }
                 if a["submit"].as_bool().unwrap_or(false) { Self::key(&mut c, "enter").await?; }
                 Self::settle(&mut c).await;
                 let mut out = self.snapshot(&id, &mut c).await?;

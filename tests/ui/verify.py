@@ -93,6 +93,13 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Save',exact=True).click()
         page.get_by_text('Start a side chat',exact=True).wait_for()
         page.get_by_role('button',name='☰ Chats',exact=True).click()
+        # the side menu: pages, spaces, side chats, and Settings / search / new chat at the bottom
+        for name in ['Feed', 'Ideas', 'Goals', 'Library', 'Create a space', 'Garden notes', 'Settings', 'New side chat']:
+            page.locator('#dialog').get_by_role('button',name=name,exact=True).wait_for()
+        page.locator('#dialog').get_by_role('searchbox',name='Search chats and spaces').fill('garden')
+        assert page.locator('#dialog').get_by_role('button',name='Feed',exact=True).count() == 1
+        page.screenshot(path=out / f'{width}-Menu.png')
+        page.locator('#dialog').get_by_role('searchbox',name='Search chats and spaces').fill('')
         page.get_by_role('button',name='Main chat',exact=True).click()
         assert page.get_by_role('link',name='Open in Messages').get_attribute('href') == 'sms:+15550109999?body=On%20my%20way%2C%2010%20minutes.'
         page.get_by_role('button',name='Discard',exact=True).click()

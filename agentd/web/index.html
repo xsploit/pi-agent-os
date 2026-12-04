@@ -28,6 +28,14 @@ pre,.copy{white-space:pre-wrap;overflow-wrap:anywhere} pre{padding:10px;backgrou
 .menu-icon{width:40px;height:40px;display:grid;place-items:center;border-radius:12px;background:#2e2e30} .menu-icon svg{width:20px;height:20px}
 .menu-text{display:grid;gap:2px;min-width:0} .menu-title{font-size:1.02rem;font-weight:600} .menu-sub{color:var(--muted);font-size:.9rem}
 .menu-chevron{color:var(--muted);font-size:1.6rem;line-height:1}
+.stack.side-menu{display:flex;flex-direction:column;gap:2px;min-height:calc(100dvh - 38px)} .side-menu>.row:first-child{margin-bottom:6px} .side-menu>.row:first-child h2{visibility:hidden}
+.nav-list{display:grid;gap:2px} .nav-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.nav-row{display:flex;gap:14px;align-items:center;width:100%;padding:10px 12px;background:transparent;border:0;border-radius:14px;text-align:left;color:inherit;font-size:1.05rem;cursor:pointer}
+.nav-row:hover,.nav-row:focus-visible{background:#2a2a2c} .nav-row.active{background:#303032}
+.nav-icon{width:28px;height:28px;display:grid;place-items:center;font-size:22px} .nav-icon svg{width:24px;height:24px} .nav-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-menu .menu-heading{margin:14px 0 4px 12px} .nav-empty{padding:4px 12px}
+.drawer-bar{position:sticky;bottom:0;margin-top:auto;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 0 calc(4px + env(safe-area-inset-bottom));background:#222224}
+.drawer-bar .icon-button{width:48px;height:48px;border-radius:50%;background:#303032} .nav-search{border-radius:999px;padding:12px 16px;background:#303032;border:0}
 .back-link{background:transparent;border:0;padding:4px 0;color:var(--muted);margin-bottom:6px}
 .stack{display:grid;gap:12px} .card{padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:16px;overflow-wrap:anywhere}
 .card>*+*,details>*+*{margin-top:8px}
@@ -354,6 +362,7 @@ const paths = {
   Link:'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1', Chip:'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
   Phone:'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2', Bell:'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
   Bolt:'M13 2L4 14h7l-1 8 9-12h-7z', Info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v6M12 7.500v.01',
+  Cog:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.400 15a1.700 1.700 0 0 0 .3 1.800l.1.1a2 2 0 1 1-2.800 2.800l-.1-.1a1.700 1.700 0 0 0-1.800-.3 1.700 1.700 0 0 0-1 1.500V21a2 2 0 1 1-4 0v-.1a1.700 1.700 0 0 0-1.100-1.500 1.700 1.700 0 0 0-1.800.3l-.1.1a2 2 0 1 1-2.800-2.800l.1-.1a1.700 1.700 0 0 0 .3-1.800 1.700 1.700 0 0 0-1.500-1H3a2 2 0 1 1 0-4h.1a1.700 1.700 0 0 0 1.500-1.100 1.700 1.700 0 0 0-.3-1.800l-.1-.1a2 2 0 1 1 2.800-2.800l.1.1a1.700 1.700 0 0 0 1.800.3H9a1.700 1.700 0 0 0 1-1.500V3a2 2 0 1 1 4 0v.1a1.700 1.700 0 0 0 1 1.500 1.700 1.700 0 0 0 1.800-.3l.1-.1a2 2 0 1 1 2.800 2.800l-.1.1a1.700 1.700 0 0 0-.3 1.800V9a1.700 1.700 0 0 0 1.500 1H21a2 2 0 1 1 0 4h-.1a1.700 1.700 0 0 0-1.500 1z',
   Attach:'M12 5v14M5 12h14', Mic:'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', Send:'M12 19V5m-6 6 6-6 6 6'
 };
 function glyph(label) {
@@ -819,40 +828,66 @@ function switchChat(id, draft) {
   drawComposer();
   return selectPage('Chat');
 }
+/** The side menu: pages, spaces and side chats, with Settings, search and a new chat at the bottom. */
+function navRow(icon, title, action, active = false, menuNode = null) {
+  const line = el('button', 'nav-row' + (active ? ' active' : ''));
+  line.type = 'button';
+  const lead = el('span', 'nav-icon');
+  if (typeof icon === 'string' && paths[icon]) lead.append(glyph(icon)); else lead.textContent = icon || '◈';
+  line.append(lead, el('span', 'nav-title', title));
+  line.onclick = async () => { $('dialog').close(); await action(); };
+  if (!menuNode) return line;
+  const wrap = el('div', 'nav-wrap');
+  wrap.append(line, menuNode);
+  return wrap;
+}
+function newSideChat() {
+  editor('New side chat', {title:['Title', 'Side chat']}, async values => {
+    const chat = await rpc('chat.create', values);
+    await switchChat(chat.id);
+  });
+}
 async function openChats() {
-  const search = field('Search chats', '', 'search');
-  const results = el('div', 'stack');
-  const body = dialog('Chats', search.wrapper, button('New side chat', () => {
-    editor('New side chat', {title:['Title', 'Side chat']}, async values => {
-      const chat = await rpc('chat.create', values);
-      await switchChat(chat.id);
-    });
-  }, 'primary'), results);
+  const body = dialog('Chats');
+  body.classList.add('side-menu');
+  const pages = el('div', 'nav-list');
+  pages.append(navRow('Chat', 'Main chat', () => switchChat('main'), state.page === 'Chat' && state.chat === 'main'));
+  for (const name of ['Feed', 'Ideas', 'Goals', 'Library']) pages.append(navRow(name, name, () => selectPage(name), state.page === name));
+  const spaces = el('div', 'nav-list');
+  const chats = el('div', 'nav-list');
+  const search = el('input', 'nav-search');
+  search.type = 'search';
+  search.placeholder = 'Search';
+  search.setAttribute('aria-label', 'Search chats and spaces');
+  const bar = el('div', 'drawer-bar');
+  const cog = iconButton('Settings', () => { $('dialog').close(); return selectPage('Settings'); }, glyph('Cog'));
+  const compose = iconButton('New side chat', newSideChat, glyph('Edit'));
+  bar.append(cog, search, compose);
+  body.append(pages, el('h2', 'menu-heading', 'Spaces'), spaces, el('h2', 'menu-heading', 'Side chats'), chats, bar);
   state.chatDrawer = body;
-  state.refreshChatDrawer = () => section(body, 'chat.list', {}, chats => {
+  state.refreshChatDrawer = async () => {
+    const [allChats, allSpaces] = await Promise.all([rpc('chat.list').catch(() => []), rpc('item.list', {kind:'space'}).catch(() => [])]);
+    if (!body.isConnected) return;
     const draw = () => {
-      const visible = chats.filter(chat => (chat.title || 'Untitled chat').toLowerCase().includes(search.input.value.toLowerCase()));
-      results.replaceChildren();
-      if (!search.input.value && !chats.some(chat => chat.id !== 'main')) results.append(el('p', 'muted', 'Start a side chat'));
-      list(results, visible, 'No matching chats.', chat => {
-        const open = button(chat.title + (chat.archived ? ' · Archived' : ''), async () => {
-          $('dialog').close();
-          await switchChat(chat.id);
-        });
-        if (chat.id === 'main') return open;
-        return card(row(open, menu(
-          button('Rename', () => editor('Rename chat', {title:['Title', chat.title]},
-            values => rpc('chat.update', {id:chat.id, ...values}))),
+      const q = search.value.trim().toLowerCase();
+      const hit = text => !q || (text || '').toLowerCase().includes(q);
+      spaces.replaceChildren(...allSpaces.filter(space => hit(space.title)).map(space =>
+        navRow(space.data?.icon || '◈', space.title, () => openSpace(space.id))));
+      if (!q) spaces.append(navRow('Create a space', 'Create a space', () => addLibrary('space')));
+      const side = allChats.filter(chat => chat.id !== 'main' && hit(chat.title));
+      chats.replaceChildren(...side.map(chat => navRow('Chat', (chat.title || 'Untitled chat') + (chat.archived ? ' · Archived' : ''), () => switchChat(chat.id),
+        state.page === 'Chat' && state.chat === chat.id, menu(
+          button('Rename', () => editor('Rename chat', {title:['Title', chat.title]}, values => rpc('chat.update', {id:chat.id, ...values}))),
           button(chat.archived ? 'Restore' : 'Archive', () => change('chat.update', {id:chat.id, archived:!chat.archived}, openChats)),
           remove('Delete chat', 'chat.delete', {id:chat.id}, async () => {
             if (state.chat === chat.id) await switchChat('main');
             await openChats();
-          }))));
-      });
+          })))));
+      if (!side.length) chats.append(el('p', 'muted small nav-empty', q ? 'No matching chats.' : 'Will appear here if you start one.'));
     };
-    search.input.oninput = draw;
+    search.oninput = draw;
     draw();
-  });
+  };
   await state.refreshChatDrawer();
 }
 function drawSearch(target) {

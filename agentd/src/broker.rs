@@ -321,6 +321,14 @@ impl Broker {
                 _ => {}
             }
         }
+        // starting an app: the human approves a fixed copy of its code (and sees its fingerprint), not a folder the agent can still change
+        let mut args = args;
+        if name == "app" && args["action"] == "start" && v.decision != Decision::Block {
+            match tools::apps::stage(&self.ctx, &args).await {
+                Ok((dir, digest)) => { args["_code"] = json!(dir); args["_code_fingerprint"] = json!(digest); }
+                Err(e) => return Ok(json!({"text": format!("ERROR: nothing was started: {e:#}"), "ok": false})),
+            }
+        }
         let mut decision = format!("{:?}", v.decision).to_lowercase();
         match v.decision {
             Decision::Block => {
@@ -359,6 +367,7 @@ impl Broker {
                         return Ok(json!({"text": format!("BLOCKED by Sentinel: {e}")})); }
         };
         if offline { real["_net"] = json!(if private { "sealed" } else { "off" }); }
+        if name == "browser_type" && real["text"] != args["text"] { real["_secret"] = json!(true); }
         self.emit(json!({"event": "tool", "task_id": task_id, "tool": name, "args": args, "decision": decision, "risk": v.risk}));
         // the human may have cancelled the task while this waited for their approval
         if *caller == Caller::Brain && !self.running.lock().unwrap().contains(task_id) { bail!("the task was cancelled; the action was NOT done"); }
