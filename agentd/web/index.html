@@ -1486,6 +1486,7 @@ function drawSettings(target) {
   const permissions = group(target, 'Permissions');
   const secrets = group(target, 'Secrets');
   const jobs = group(target, 'Background jobs');
+  const hooks = group(target, 'Hooks');
   const connectors = group(target, 'Token connectors');
   const phones = group(target, 'Phones');
   const models = group(target, 'Status');
@@ -1494,7 +1495,7 @@ function drawSettings(target) {
   events.id = 'os-events';
   drawOsEvents();
   return Promise.all([
-    drawAccounts(accounts), drawPhones(phones), drawUsage(usage), drawCombos(combos), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
+    drawAccounts(accounts), drawHooks(hooks), drawPhones(phones), drawUsage(usage), drawCombos(combos), drawModels(roles), drawVoice(voice), drawPrefs(prefs),
     section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
       card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
         remove('Remove rule', 'rules.delete', {id:rule.id})))),
@@ -1516,6 +1517,35 @@ function drawSettings(target) {
       card(el('h3', '', [entry.tool, entry.decision].filter(Boolean).join(' · ')),
         el('p', 'muted small', [entry.caller, time(entry.ts)].filter(Boolean).join(' · ')), el('p', 'copy', entry.summary))))
   ]);
+}
+const HOOK_TEMPLATE = '#!/bin/bash\n# every: 300\n# Runs as the agent user. Print a line starting with "wake:" to start a task.\nif [ -f /tmp/example-flag ]; then echo "wake: the example flag appeared"; fi\n';
+function hookEditor(hook) {
+  editor(hook ? 'Edit hook ' + hook.name : 'New hook', {
+    ...(hook ? {} : {name:['Name (letters, digits, - and _)', '']}),
+    script:['Script', hook ? hook.script : HOOK_TEMPLATE, 'textarea']
+  }, values => change('hook.save', {name:hook ? hook.name : values.name.trim(), script:values.script}));
+}
+function hookTestResult(name, test) {
+  const out = el('pre', 'copy', test.output || '(no output)');
+  const wakes = test.wakes?.length ? 'When on, this would wake the agent with: ' + test.wakes.join(' / ') : 'When on, this run would not wake the agent.';
+  dialog('Test of ' + name, el('p', test.exit === 0 ? 'copy' : 'copy danger', test.exit === 0 ? 'It ran without errors.' : 'It failed (exit ' + test.exit + '). Fix it before switching it on.'),
+    el('p', 'copy', wakes), out);
+}
+/** Hooks start off: the human sees a test run of exactly this version, then switches it on. */
+function drawHooks(target) {
+  target.append(el('p', 'muted copy', 'Small scripts that check something on a schedule and wake the agent when it matters. Each one stays off until you have tested it, and turns off again whenever it changes.'),
+    row(button('New hook', () => hookEditor(null))));
+  return section(target, 'hook.list', {}, hooks => list(target, hooks, 'No hooks yet.', hook => {
+    const minutes = Math.round(hook.every_s / 60);
+    const state = hook.on ? 'On · every ' + (minutes >= 60 && minutes % 60 === 0 ? minutes / 60 + ' h' : minutes + ' min')
+      : hook.changed ? 'Off: it changed since you switched it on. Test it again.' : hook.tested ? 'Off · tested, ready to switch on' : 'Off · not tested yet';
+    const last = hook.test ? 'last test ' + age(hook.test.ts) + (hook.test.exit === 0 ? '' : ', failed') : '';
+    const test = button('Test', async () => { const result = await rpc('hook.test', {name:hook.name}); await refreshPage(); hookTestResult(hook.name, result); });
+    const toggle = button(hook.on ? 'Turn off' : 'Turn on', () => change('hook.switch', {name:hook.name, on:!hook.on}));
+    if (!hook.on && !hook.tested) { toggle.disabled = true; toggle.dataset.unavailable = 'true'; toggle.title = 'Test it first'; }
+    return card(el('h3', '', hook.name), el('p', 'muted', [state, last].filter(Boolean).join(' · ')),
+      row(test, toggle, button('Edit', () => hookEditor(hook)), remove('Delete hook', 'hook.remove', {name:hook.name})));
+  }));
 }
 function drawOsEvents() {
   const target = $('os-events');

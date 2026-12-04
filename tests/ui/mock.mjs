@@ -49,6 +49,7 @@ addItem('day', '2026-12-01', 'Checked the stock.');
 addItem('briefing', 'Station letter', 'All checks were fine this week.', {goal:'g1'});
 addItem('text_draft', 'Sam', 'On my way, 10 minutes.', {to:'+1 555 010 9999'}, 'new');
 let appPolls = 0;
+let hookTested = false;
 addItem('secret_request', 'Gmail', '', {name:'CONNECT', connect:'gmail', reason:'To watch your inbox.', chat:'main'}, 'new');
 addItem('secret_request', 'Demo notes', '', {name:'CONNECT', connect:'demo', reason:'To read your workshop notes.', chat:'main'}, 'new');
 addItem('secret_request', 'Weather connector setup', '', {name:'forecast_demo', reason:'A demo key is needed to show the forecast.', tools:['weather.read'], hosts:['example.invalid']}, 'new');
@@ -130,6 +131,9 @@ function rpc(method, p) {
     case 'device.remove': return {ok:true};
     case 'account.device_start': return {id:'d1', code:'ABCD-1234', url:'https://auth.example.invalid/codex/device', interval:1};
     case 'account.device_poll': return {pending:true};
+    case 'hook.list': return [{name:'door', script:'# every: 300', every_s:300, on:false, changed:false, tested:hookTested, test:hookTested ? {ts:Date.now()/1000, exit:0, output:'wake: door', wakes:['door']} : null}];
+    case 'hook.test': hookTested = true; return {ts:Date.now()/1000, exit:0, output:'wake: door', wakes:['door']};
+    case 'hook.switch': return {ok:true, on:true};
     case 'account.app_start': appPolls = 0; return {id:'a1', step:'signin', code:'F00D42', url:'https://dashboard.composio.dev/?cliKey=s1'};
     case 'account.app_poll': return ++appPolls < 2 ? {pending:true, step:'signin'} : {pending:true, step:'link', url:'https://connect.composio.dev/link/lk_1'};
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};

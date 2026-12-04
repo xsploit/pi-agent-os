@@ -92,7 +92,7 @@ All roles are one line each in `/etc/piagent/agent.toml`; any role can point at 
 - **Goals**: `agent goal add "check my email for anything urgent" --every 3h` (read-only) or `--allow-actions`. Each run is a fresh task linked to the goal.
 - **Triggers**: config rules map OS events to tasks (e.g. new PDF in Downloads → summarize and file it).
 - **Inbox + triage**: unmatched events (journal warnings, USB, network, overheating) batch into the inbox; the watcher triages every 5 minutes and notifies only when it matters.
-- **Hooks**: scripts in `/var/lib/piagent/hooks` print `wake: ...` to start a task.
+- **Hooks**: scripts in `/etc/piagent/hooks.d` print `wake: ...` to start a task. Each is off until the human has seen a successful test run of that exact version (Settings > Hooks); any change switches it off again.
 
 ## 7. Talking to it
 Super+Space chat window (local web UI) · `agent "..."` in any terminal · D-Bus from any program · desktop notifications/approval buttons · phone or laptop through Tailscale (`tailscale serve --bg unix:/run/piagent/web-ts.sock`, logins listed in `general.tailscale_users`) · watch/take over its screen in the UI (noVNC).
@@ -108,7 +108,7 @@ Super+Space chat window (local web UI) · `agent "..."` in any terminal · D-Bus
 | pi-gen image, end-to-end tests with a scripted model (16/16), VM boot test | done |
 | Real Raspberry Pi 5 | running since 2026-12-02, signed over-the-air updates with health check and rollback |
 | First-run setup (name, personality, model sign-in, first connections) | next |
-| Hooks: dry run before enabling, disabled by default | next |
+| Hooks: off by default, test run before switching on, off again after any change | done |
 | More connectors (Drive, GitHub, Slack, music) and a hosted page for API-key services | planned |
 | The agent's own mail address; exporting a chat with its files | planned |
 | Local wake word and offline speech | later |

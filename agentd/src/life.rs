@@ -447,6 +447,12 @@ impl Broker {
 
             // ---- live voice calls (voice.rs)
             m if m.starts_with("voice.") => { need_human()?; self.handle_voice(m, p).await? }
+            // ---- hooks: only the human writes, tests and switches them
+            "hook.list" => { need_human()?; self.hook_list() }
+            "hook.save" => { need_human()?; self.hook_save(s(p, "name"), s(p, "script"))? }
+            "hook.test" => { need_human()?; self.hook_test(s(p, "name")).await? }
+            "hook.switch" => { need_human()?; self.hook_switch(s(p, "name"), p["on"] == true)? }
+            "hook.remove" => { need_human()?; self.hook_remove(s(p, "name"))? }
 
             // ---- connectors (a token is saved with secret.set, tool "connector")
             "connector.list" => crate::connectors::list(&|k| self.setting(k), &|n| self.policy.sentinel.has(n)),

@@ -148,6 +148,15 @@ with sync_playwright() as pw:
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
         page.get_by_role('heading',name='Demo notes').wait_for()
         page.get_by_text('CHANGED, blocked until you review').wait_for(state='attached')
+        # a hook cannot be switched on before a test; the test shows what it would do
+        hook = page.locator('.card',has=page.get_by_role('heading',name='door',exact=True))
+        assert hook.get_by_role('button',name='Turn on',exact=True).is_disabled()
+        hook.get_by_role('button',name='Test',exact=True).click()
+        page.get_by_text('When on, this would wake the agent with: door',exact=True).wait_for()
+        page.screenshot(path=out / f'{width}-Hook.png')
+        page.get_by_role('button',name='Close',exact=True).click()
+        page.locator('.card',has=page.get_by_role('heading',name='door',exact=True)).get_by_role('button',name='Turn on',exact=True).wait_for()
+        assert page.locator('.card',has=page.get_by_role('heading',name='door',exact=True)).get_by_role('button',name='Turn on',exact=True).is_enabled()
         # Outlook the same way, with Microsoft's page as the second step
         page.get_by_role('button',name='Outlook (mail and calendar)',exact=True).click()
         page.get_by_role('heading',name='Connect Outlook (mail and calendar)',exact=True).wait_for()

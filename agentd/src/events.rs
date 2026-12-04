@@ -146,7 +146,7 @@ pub fn start_watchers(b: Arc<Broker>) {
         tokio::spawn(watch_lines(b.clone(), "file", "inotifywait", vec!["-m".into(), "-q".into(), "-e".into(), "close_write,moved_to".into(), "--format".into(), "%w%f".into(), dl], pass));
     }
     tokio::spawn(thermal(b.clone()));
-    tokio::spawn(hooks(b));
+    tokio::spawn(b.run_hooks());
 }
 
 async fn thermal(b: Arc<Broker>) {
@@ -159,40 +159,6 @@ async fn thermal(b: Arc<Broker>) {
             if c < 70.0 { hot = false; }
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
-    }
-}
-
-/// Hooks: scripts in /etc/piagent/hooks.d (root-owned, so only the human can
-/// add or enable them - the agent cannot plant persistence) run as the agent
-/// user inside the tools slice on their own cadence (`# every: <seconds>`,
-/// default 300). A line `wake: <text>` creates a read-only background task.
-/// Only files ending in `.hook` run.
-async fn hooks(b: Arc<Broker>) {
-    let dir = crate::config::etc().join("hooks.d");
-    let _ = std::fs::create_dir_all(&dir);
-    let mut last: std::collections::HashMap<String, f64> = Default::default();
-    loop {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                if !name.ends_with(".hook") || name.starts_with('.') { continue; }
-                let src = std::fs::read_to_string(&p).unwrap_or_default();
-                let every = src.lines().find_map(|l| l.strip_prefix("# every:").and_then(|x| x.trim().parse::<f64>().ok())).unwrap_or(300.0);
-                if now() - last.get(&name).copied().unwrap_or(0.0) < every { continue; }
-                last.insert(name.clone(), now());
-                let path = p.to_string_lossy().to_string();
-                let c = crate::tools::sys::user_cmd(&b.ctx, "agent", "bash", &[&path]);
-                if let Ok((_, out)) = crate::tools::sys::run(c, Duration::from_secs(60)).await {
-                    for l in out.lines() {
-                        if let Some(w) = l.strip_prefix("wake:") {
-                            b.submit(&format!("Hook {name} woke you: {}", w.trim()), "hook", "", true, false, "", "");
-                        }
-                    }
-                }
-            }
-        }
-        tokio::time::sleep(Duration::from_secs(15)).await;
     }
 }
 

@@ -16,6 +16,7 @@ mod dbus;
 mod devices;
 mod email_api;
 mod events;
+mod hooks;
 mod http;
 mod life;
 mod llm;

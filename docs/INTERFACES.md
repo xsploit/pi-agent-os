@@ -34,7 +34,7 @@ One Rust binary, `/usr/bin/agentd` (aarch64, built from `agentd/`). `/usr/bin/ag
 | `/var/lib/piagent/state.db` | root 0600 | SQLite state |
 | `/var/lib/piagent/web.token` | root:agentctl 0640 | web UI token (broker creates it) |
 | `/var/lib/piagent/mcp.token` | root:agentsock 0640 | MCP bearer token for Claude Code / Codex |
-| `/etc/piagent/hooks.d/` | root:root 0755 | hook scripts `*.hook` (`# every: 60`, print `wake: text`); root-owned so the agent cannot plant persistence; they run as `agent` |
+| `/etc/piagent/hooks.d/` | root:root 0755 | hook scripts `*.hook` (`# every: 60`, print `wake: text`); off until the human tests and switches on that exact version (`hook.list/save/test/switch/remove`, human only, state in setting `hooks`); root-owned so the agent cannot plant persistence; they run as `agent` |
 | `/run/piagent/broker.sock` | root:agentsock 0660 | broker JSON-RPC socket (line-delimited JSON `{"id","method","params"}` → `{"id","result"\|"error"}`) |
 | `/run/piagent/web-ts.sock` | root:root 0600 | HTTP for `tailscale serve` only (Tailscale identity headers trusted here) |
 | `/usr/lib/piagent/a11y.py` | root 0755 | AT-SPI helper (see below) |
