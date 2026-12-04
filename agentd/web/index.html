@@ -144,6 +144,7 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .soul,.soul:hover{background:radial-gradient(circle at 80% 70%,#e2566b,#b3202f 45%,#8c1626)} .memory,.memory:hover{background:radial-gradient(circle at 80% 60%,#5d72e8,#2b2fb4 45%,#23298a)}
 .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))} .grid .card{padding:0;overflow:visible;border-radius:18px} .grid .preview{min-height:140px;border-radius:17px 17px 0 0;font-size:44px;margin:0} .grid .item{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;margin:0} .grid .sub{grid-column:1}
 .tabsrow button[aria-pressed=true]{background:#48484b}
+.clockfield{display:grid;gap:6px} .clockfield .row{flex-wrap:nowrap;align-items:center} .clockfield select{min-height:44px;font-size:1.1em} .ampm{display:flex;gap:4px;margin-left:auto} .ampm button{min-height:44px;min-width:56px;font-weight:600} .ampm button[aria-pressed=true]{background:#0074e8;color:#fff;border-color:var(--blue)}
 .perm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center} .perm select{padding:4px 8px}
 @media(max-width:720px){header{padding:16px 14px 4px} nav .icon-button svg{width:21px;height:21px} #composer{padding-bottom:8px} .big{width:112px;height:112px}}
 a.button{display:inline-block;padding:8px 14px;border-radius:999px;background:#0074e8;color:#fff;text-decoration:none}
@@ -468,7 +469,48 @@ function age(value) {
   if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago';
   return Math.floor(minutes / 1440) + 'd ago';
 }
+// a time picker with plain AM / PM buttons; the phone's own clock dialog hides the AM/PM switch
+function clockField(label, value = '', optional = false) {
+  const hour = el('select'), minute = el('select'), half = el('div', 'tabsrow ampm');
+  hour.setAttribute('aria-label', 'Hour');
+  minute.setAttribute('aria-label', 'Minute');
+  if (optional) hour.append(new Option('Off', ''));
+  for (let h = 1; h <= 12; h++) hour.append(new Option(String(h), String(h)));
+  for (let m = 0; m < 60; m += 5) minute.append(new Option(String(m).padStart(2, '0'), String(m)));
+  let pm = false;
+  const halves = ['AM', 'PM'].map(name => {
+    const b = button(name, () => { pm = name === 'PM'; paint(); });
+    return b;
+  });
+  half.append(...halves);
+  const paint = () => {
+    halves.forEach(b => b.setAttribute('aria-pressed', String((b.textContent === 'PM') === pm)));
+    const off = hour.value === '';
+    minute.disabled = off;
+    halves.forEach(b => b.disabled = off);
+  };
+  const match = /^(\d{1,2}):(\d{2})/.exec(value || '');
+  if (match) {
+    const h24 = Number(match[1]);
+    pm = h24 >= 12;
+    hour.value = String(h24 % 12 || 12);
+    const m = Math.round(Number(match[2]) / 5) * 5 % 60;
+    minute.value = String(m);
+  } else if (optional) hour.value = '';
+  hour.addEventListener('change', paint);
+  paint();
+  const input = {get value() {
+    if (hour.value === '') return '';
+    const h24 = Number(hour.value) % 12 + (pm ? 12 : 0);
+    return String(h24).padStart(2, '0') + ':' + minute.value.padStart(2, '0');
+  }};
+  const wrapper = el('div', 'clockfield');
+  const picks = row(hour, el('span', '', ':'), minute, half);
+  wrapper.append(el('span', '', label), picks);
+  return {input, wrapper};
+}
 function field(label, value = '', type = 'text') {
+  if (type === 'clock' || type === 'clock?') return clockField(label, value, type === 'clock?');
   const input = el(type === 'textarea' ? 'textarea' : 'input');
   if (type === 'textarea') input.rows = 6;
   else input.type = type;
@@ -1022,7 +1064,7 @@ function drawIdeas(target) {
   }));
 }
 function addGoal(parent) {
-  editor(parent ? 'Add subgoal' : 'Add goal', {text:['Goal', ''], at:['Daily at (optional)', '', 'time'],
+  editor(parent ? 'Add subgoal' : 'Add goal', {text:['Goal', ''], at:['Daily at (Off = no set time)', '', 'clock?'],
     interval:['Interval in minutes', '60', 'number']}, values => {
     if (!values.text.trim()) throw new Error('Enter a goal.');
     const every_s = values.at ? 0 : Number(values.interval) * 60;
@@ -1681,7 +1723,7 @@ function drawPrefs(target) {
     const clock = value => value ? new Date('2000-01-01T' + value).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true}) : '';
     target.append(card(el('p', '', prefs.quiet_from ? 'Quiet from ' + clock(prefs.quiet_from) + ' to ' + clock(prefs.quiet_to) : 'No quiet hours'),
       el('p', 'muted small', 'At most ' + prefs.daily_limit + ' unasked messages a day.' + (prefs.held ? ' ' + prefs.held + ' waiting.' : '')), ...(prefs.notes ? [el('p', 'copy', prefs.notes)] : []),
-      button('Change', () => editor('Interruptions', {quiet_from:['Quiet from (empty = never)', prefs.quiet_from, 'time'], quiet_to:['Quiet until', prefs.quiet_to, 'time'],
+      button('Change', () => editor('Interruptions', {quiet_from:['Quiet from (Off = no quiet hours)', prefs.quiet_from, 'clock?'], quiet_to:['Quiet until', prefs.quiet_to || '07:00', 'clock'],
         daily_limit:['Unasked messages a day', prefs.daily_limit, 'number'], notes:['What is worth telling you about', prefs.notes, 'textarea']},
       values => change('prefs.set', {...values, daily_limit:Number(values.daily_limit)})))));
   });
