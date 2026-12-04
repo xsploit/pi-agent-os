@@ -299,6 +299,8 @@ impl Broker {
         if name == "notify" && v.decision == Decision::Allow && self.task_quiet(task_id) {
             return Ok(json!({"text": "Quiet hours: not shown. Put it in your final answer; it is delivered later.", "ok": false}));
         }
+        // the watcher speaks through notify: the phone hears it too, a few times an hour at most
+        if name == "notify" && v.decision == Decision::Allow { self.push_notify(task_id, &args); }
         // a run restarted after a crash does not repeat what an earlier run of the task already did
         let run = (v.risk != Risk::Read && v.decision != Decision::Block && !task_id.is_empty())
             .then(|| self.store.one("SELECT runs FROM tasks WHERE id=?", params![task_id]).and_then(|r| r["runs"].as_i64())).flatten();
@@ -431,6 +433,9 @@ impl Broker {
         let body = format!("{reason}\n{shown}{more}\nref {}", &req[..req.len().min(8)]);
         let truncated = !more.is_empty();
         let secs = self.cfg.u("general.approval_timeout_s", 300);
+        let chat = self.store.one("SELECT t.chat_id FROM approvals a JOIN tasks t ON t.id=a.task_id WHERE a.id=?", params![id])
+            .and_then(|r| r["chat_id"].as_str().map(String::from)).unwrap_or_default();
+        self.push("approval", &format!("{} wants to: {tool}", self.agent_name()), reason, &chat, &format!("appr-{id}"), true, secs);
         tokio::spawn(async move {
             if let Some(choice) = tools::desktop::approval_prompt(&me.ctx, &title, &body, secs).await {
                 // a truncated card can be denied from the notification, but only allowed in the full UI
@@ -606,6 +611,7 @@ impl Broker {
                 self.emit(json!({"event": "task_status", "id": id, "status": status, "result": result, "held": held}));
                 self.deliver_handoffs();
                 self.task_added.notify_waiters(); // a background slot may be free
+                self.push_finished(&t);
                 let quiet = held || t["source"] == "agent" || (t["proactive"] == 1 && nothing(result));
                 if !quiet && status == "done" {
                     let short: String = result.chars().take(180).collect();

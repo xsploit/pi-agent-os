@@ -207,8 +207,12 @@ function readToken() {
   return incoming || saved || '';
 }
 /** A phone off the tailnet: trade the code from Settings > Phones for its own key. */
+function deviceName() {
+  return (/Android[^;)]*;\s*([^;)]+)/.exec(navigator.userAgent)?.[1] || (/iPhone|iPad/.exec(navigator.userAgent)?.[0])
+    || (/Windows/.test(navigator.userAgent) ? 'Windows computer' : /Mac OS/.test(navigator.userAgent) ? 'Mac' : /Linux/.test(navigator.userAgent) ? 'Linux computer' : 'Phone')).trim();
+}
 async function pairThisDevice(code) {
-  const name = (/Android[^;)]*;\s*([^;)]+)/.exec(navigator.userAgent)?.[1] || (/iPhone|iPad/.exec(navigator.userAgent)?.[0]) || 'Phone').trim();
+  const name = deviceName();
   const response = await fetch('/api/pair', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({code, name})});
   const answer = await response.json().catch(() => ({}));
   if (!response.ok || !answer.key) throw new Error(answer.error || 'Pairing failed.');
@@ -1580,6 +1584,98 @@ async function voiceDialog(voice) {
   engine.onchange = load;
   await load();
 }
+/** Phone notifications (push.rs, sw.js): this browser's subscription, what notifies, every device that gets them. */
+const pushReady = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext;
+const pushKey = 'tuse-push-endpoint';
+function registerWorker() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  navigator.serviceWorker.register('/sw.js').then(keepPush).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', event => openFromNotification(event.data?.open));
+  // once the app is in front, what the notifications said is on screen: clear them
+  const clear = () => document.visibilityState === 'visible' && navigator.serviceWorker.getRegistration('/').then(r => r?.getNotifications()).then(all => all?.forEach(n => n.close())).catch(() => {});
+  document.addEventListener('visibilitychange', clear);
+  clear();
+}
+/** The browser may change this device's push address; sign up again so notifications keep coming. */
+async function keepPush() {
+  let was = '';
+  try { was = localStorage.getItem(pushKey) || ''; } catch { return; }
+  if (!was || !pushReady() || Notification.permission !== 'granted') return;
+  const now = await currentPush();
+  if (now?.endpoint === was) return;
+  const info = await rpc('push.get');
+  await pushOn(info.key).catch(() => {});
+}
+/** A tapped notification names a chat to open. */
+function openFromNotification(path) {
+  if (typeof path !== 'string' || !path.startsWith('/')) return;
+  const chat = new URL(path, location.origin).searchParams.get('chat');
+  if (chat && /^[\w-]{1,80}$/.test(chat)) switchChat(chat);
+  else selectPage('Chat');
+}
+const toBytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - text.length % 4) % 4)), c => c.charCodeAt(0));
+const fromBytes = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function currentPush() {
+  if (!pushReady()) return null;
+  const registration = await navigator.serviceWorker.getRegistration('/');
+  return registration ? registration.pushManager.getSubscription() : null;
+}
+async function pushOn(key) {
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser or app settings, then try again.');
+  const registration = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  // one made for another key (the Pi was set up again) cannot be used
+  if (subscription && subscription.options.applicationServerKey && fromBytes(subscription.options.applicationServerKey) !== key) { await subscription.unsubscribe(); subscription = null; }
+  subscription ||= await registration.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:toBytes(key)});
+  await rpc('push.subscribe', {...subscription.toJSON(), name:deviceName()});
+  try { localStorage.setItem(pushKey, subscription.endpoint); } catch {}
+}
+async function pushOff() {
+  try { localStorage.removeItem(pushKey); } catch {}
+  const subscription = await currentPush();
+  if (!subscription) return;
+  await rpc('push.remove', {endpoint:subscription.endpoint});
+  await subscription.unsubscribe();
+}
+function drawNotifications(target) {
+  return section(target, 'push.get', {}, async info => {
+    const mine = await currentPush().catch(() => null);
+    const here = mine && info.phones.some(phone => phone.endpoint === mine.endpoint);
+    const why = !pushReady() ? 'This page cannot get notifications. Open Tuse in the phone app, or at its https address (your tailnet name ending in .ts.net).'
+      : Notification.permission === 'denied' ? 'Notifications are blocked for this site. Allow them in the browser or app settings first.' : '';
+    const toggle = !pushReady() ? null : here ? button('Turn off on this device', async () => { await pushOff(); await refreshPage(); })
+      : button('Turn on for this device', async () => { await pushOn(info.key); await refreshPage(); }, 'primary');
+    target.append(card(el('p', '', here ? 'This device gets notifications' : 'This device does not get notifications'),
+      el('p', 'muted small', 'Each one is encrypted on the Pi, so the push service that carries it (Google, Apple, Mozilla or Microsoft) cannot read it.'),
+      ...(why ? [el('p', 'muted small', why)] : []), ...(toggle ? [toggle] : [])));
+    const kinds = [['background', 'Messages it starts on its own', 'What a check, a watch or a reminder found. Quiet hours and the daily limit above still apply.'],
+      ['approval', 'Actions waiting for your OK', 'You still decide in the app, where you see the whole action.'],
+      ['reply', 'Replies to your messages', 'Only when the app is not open in front of you.'],
+      ['preview', 'Show the message text', 'When off, it only says you have a new message (for the lock screen).']];
+    target.append(card(...kinds.flatMap(([key, title, sub]) => {
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = info.prefs[key];
+      box.onchange = () => rpc('push.set', {[key]:box.checked}).catch(error => { box.checked = !box.checked; notice(target, error); });
+      const label = el('label', 'check');
+      label.append(box, document.createTextNode(' ' + title));
+      return [label, el('p', 'muted small', sub)];
+    })));
+    list(target, info.phones, 'No device gets notifications yet.', phone => entryRow({icon:glyph('Phone'), title:phone.name + (mine && phone.endpoint === mine.endpoint ? ' (this device)' : ''),
+      sub:[phone.service, phone.last_error ? 'Last one failed: ' + phone.last_error : phone.last_ok ? 'Last one sent ' + age(phone.last_ok).toLowerCase() : 'Nothing sent yet'].join(' · '),
+      acts:[remove('Remove', 'push.remove', {endpoint:phone.endpoint})]}));
+    if (!info.phones.length) return;
+    const result = el('p', 'muted small');
+    result.setAttribute('role', 'status');
+    target.append(card(button('Send a test', async () => {
+      result.textContent = 'Sending…';
+      const sent = await rpc('push.test').catch(error => { result.textContent = ''; throw error; });
+      const failed = sent.filter(one => one.error);
+      result.textContent = failed.length ? failed.length + ' of ' + sent.length + ' failed: ' + failed.map(one => one.error).join('; ') : 'Sent to ' + sent.length + (sent.length === 1 ? ' device.' : ' devices.');
+    }), result));
+  });
+}
 function drawPrefs(target) {
   return section(target, 'prefs.get', {}, prefs => {
     const clock = value => value ? new Date('2000-01-01T' + value).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true}) : '';
@@ -1652,7 +1748,7 @@ const SETTINGS = [
     ['phones', 'Phones', 'Phone', 'Pair a phone to reach it anywhere'],
   ]],
   ['How it behaves', [
-    ['interruptions', 'Interruptions', 'Bell', 'Quiet hours and how often it may message you'],
+    ['interruptions', 'Interruptions', 'Bell', 'Phone notifications, quiet hours, how often it may message you'],
     ['permissions', 'Permissions', 'Approvals', 'What it may do without asking, and saved secrets'],
     ['limits', 'Effort limits', 'Activity', 'How much work one message may take before it answers'],
     ['jobs', 'Background jobs', 'Clock', 'Inbox watch, feed, ideas, dreaming'],
@@ -1704,7 +1800,10 @@ function drawSettings(target) {
     }
     case 'voice': return drawVoice(part('Voice'));
     case 'phones': return drawPhones(part('Phones'));
-    case 'interruptions': return drawPrefs(part('Interruptions'));
+    case 'interruptions': {
+      const prefs = part('Interruptions'), push = part('Notifications');
+      return Promise.all([drawPrefs(prefs), drawNotifications(push)]);
+    }
     case 'permissions': {
       const permissions = part('Saved rules'), secrets = part('Secrets');
       return Promise.all([
@@ -2390,6 +2489,10 @@ function start() {
   selectPage('Chat');
   setProfile(state.profileOpen);
   connect();
+  registerWorker();
+  // opened from a notification
+  const chat = new URLSearchParams(location.search).get('chat');
+  if (chat) { history.replaceState(history.state, '', location.pathname + location.hash); openFromNotification('/?chat=' + encodeURIComponent(chat)); }
 }
 const pairCode = new URLSearchParams(location.hash.slice(1)).get('pair');
 if (pairCode) pairThisDevice(pairCode).catch(error => pairScreen(error.message));

@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS audit(ts REAL, task_id TEXT, caller TEXT, tool TEXT, 
 CREATE TABLE IF NOT EXISTS receipts(task_id TEXT, run INTEGER, key TEXT, tool TEXT, args TEXT,
   status TEXT, result TEXT DEFAULT '', ts REAL);
 CREATE INDEX IF NOT EXISTS receipts_task ON receipts(task_id, key);
+-- phones and browsers that get notifications (push.rs): the push service address and the keys to encrypt to
+CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, created REAL, who TEXT, name TEXT, p256dh TEXT, auth TEXT,
+  last_ok REAL DEFAULT 0, last_error TEXT DEFAULT '');
 "#;
 
 /// Background agents: unfinished per chat, and running at once on the whole machine.

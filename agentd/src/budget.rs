@@ -32,7 +32,7 @@ const ROUTE_QUESTION: &str = "How much work does this message need from the assi
 
 fn n(v: &Value, k: &str, d: f64) -> f64 { v[k].as_f64().filter(|x| *x > 0.0).unwrap_or(d) }
 /// Where a message from the human comes from.
-const HUMAN: &[&str] = &["human", "web", "cli", "card", "voice"];
+pub(crate) const HUMAN: &[&str] = &["human", "web", "cli", "card", "voice"];
 /// Words with which the human asks for a deep dive (deep research is never the agent's own idea).
 const DIG: &[&str] = &["dig", "deep", "research", "thorough", "keep going", "go on", "continue", "in depth", "in-depth", "detail", "everything", "full report", "look harder", "all of them"];
 /// A short yes, enough when the last reply offered to keep digging.

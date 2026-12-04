@@ -81,8 +81,10 @@ impl Broker {
             "device.list" => json!(self.devices().iter().map(|(id, d)| json!({"id": id, "name": d["name"], "created": d["created"], "last": d["last"]})).collect::<Vec<_>>()),
             "device.remove" => {
                 let mut all = self.devices();
-                all.remove(s(p, "id")).context("no such device")?;
+                let gone = all.remove(s(p, "id")).context("no such device")?;
                 self.set_setting("devices", &Value::Object(all).to_string());
+                // a removed phone stops getting notifications too (a lost phone must not keep reading along)
+                self.store.exec("DELETE FROM push_subs WHERE who=?", rusqlite::params![format!("human:device:{}", s(&gone, "name"))]);
                 json!({"ok": true})
             }
             _ => bail!("unknown method {method}"),

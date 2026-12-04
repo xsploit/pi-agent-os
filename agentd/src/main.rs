@@ -25,6 +25,7 @@ mod llm;
 mod mail;
 mod policy;
 mod providers;
+mod push;
 mod relay;
 mod remote_mcp;
 mod skills;

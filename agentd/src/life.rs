@@ -456,6 +456,8 @@ impl Broker {
             // ---- the per-task limits (budget.rs)
             "budget.get" => { need_human()?; self.budget_get() }
             "budget.set" => { need_human()?; self.budget_set(p)? }
+            // ---- phone notifications (push.rs)
+            m if m.starts_with("push.") => { need_human()?; self.handle_push(&caller.name(), m, p).await? }
             // ---- hooks: only the human writes, tests and switches them
             "hook.list" => { need_human()?; self.hook_list() }
             "hook.save" => { need_human()?; self.hook_save(s(p, "name"), s(p, "script"))? }
@@ -690,6 +692,7 @@ impl Broker {
             Ok(Some(t)) => {
                 self.emit(json!({"event": "task", "task": t}));
                 self.emit(json!({"event": "task_status", "id": t["id"], "status": "done", "result": t["result"], "held": false}));
+                self.push_finished(&t);
                 let _ = crate::tools::desktop::notify(&self.ctx, &json!({"title": "Messages from your agent", "body": clip(s(&t, "result"), 180)})).await;
             }
             Ok(None) => {}

@@ -118,12 +118,18 @@ function submit(params) {
 const budget = {off:false, chat:{own_tools:5, tools:25, minutes:3, dollars:0.5}, research:{own_tools:10, tools:200, minutes:30, dollars:3},
   defaults:{chat:{own_tools:5, tools:25, minutes:3, dollars:0.5}, research:{own_tools:10, tools:200, minutes:30, dollars:3}}};
 let lastBudget = null;
+const push = {key:'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8', prefs:{reply:true, background:true, approval:true, preview:true},
+  phones:[{endpoint:'https://fcm.googleapis.com/fcm/send/pixel', name:'Pixel 9', who:'device:Pixel 9', service:'Google (Chrome, Android)', created:Date.now()/1000 - 86400, last_ok:Date.now()/1000 - 3600, last_error:''}]};
 function rpc(method, p) {
   switch (method) {
     case 'decider.get': return {mode:'shadow', model:'perplexity/pplx-decider-flash-v1.3', stats:{batches:12, compared:10, agreed:9, errors:0, skipped:0}, recent:[{ts:Date.now()/1000, events:3, decider:true, watcher:true}]};
     case 'decider.models': return [{id:'perplexity/pplx-decider-flash-v1.3', name:'Decider Flash V1.3', price:0.01}, {id:'liquid/d1.2', name:'Liquid d1.2', price:0.02}];
     case 'decider.set': return {mode:p.mode, model:p.model, route:p.route};
     case 'budget.get': return budget;
+    case 'push.get': return push;
+    case 'push.set': for (const [key, value] of Object.entries(p)) if (key in push.prefs) push.prefs[key] = value; return push.prefs;
+    case 'push.test': return push.phones.map(phone => ({endpoint:phone.endpoint, error:null}));
+    case 'push.remove': push.phones = push.phones.filter(phone => phone.endpoint !== p.endpoint); return {ok:true};
     case 'budget.set': {
       if (p.chat?.own_tools > 100) throw new Error('own_tools must be between 1 and 100');
       budget.off = !!p.off;
@@ -290,6 +296,9 @@ const server = createServer(async (request,response) => {
   try {
     if (url.pathname === '/') {
       return send(response,200,'text/html; charset=utf-8',await readFile(new URL('../../agentd/web/index.html',import.meta.url)));
+    }
+    if (url.pathname === '/sw.js') {
+      return send(response,200,'text/javascript; charset=utf-8',await readFile(new URL('../../agentd/web/sw.js',import.meta.url)));
     }
     if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png') {
       return send(response,200,'image/png',await readFile(new URL('../../agentd/web' + url.pathname,import.meta.url)));

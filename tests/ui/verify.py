@@ -183,6 +183,17 @@ with sync_playwright() as pw:
         open_settings('Interruptions')
         page.get_by_text('Quiet from 10:00 PM to 8:00 AM').wait_for()
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
+        # phone notifications: this device can turn them on, every kind can be switched, a test reaches the phones
+        page.get_by_text('This device does not get notifications',exact=True).wait_for()
+        page.get_by_role('button',name='Turn on for this device',exact=True).wait_for()
+        page.get_by_text('Google (Chrome, Android) · Last one sent 1h ago').wait_for()
+        page.get_by_label('Replies to your messages').uncheck()
+        page.wait_for_timeout(200)
+        assert page.evaluate("rpc('push.get').then(p => p.prefs.reply)") is False
+        page.get_by_role('button',name='Send a test',exact=True).click()
+        page.get_by_text('Sent to 1 device.',exact=True).wait_for()
+        page.locator('#content').get_by_role('heading',name='Notifications',exact=True).scroll_into_view_if_needed()
+        page.screenshot(path=out / f'{width}-Notifications.png', full_page=True)
         # effort limits: every one can be changed, with its default shown
         open_settings('Effort limits')
         own = page.get_by_label('Its own tool calls, before it must answer or hand off · default 5').first

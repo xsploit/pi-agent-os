@@ -27,6 +27,8 @@ const BROWSER_VNC: &str = "127.0.0.1:5902";
 const UI: &str = include_str!("../web/index.html");
 /// Fish Audio agent client with LiveKit (Apache-2.0), loaded only when a voice call starts.
 const VOICE_SDK: &str = include_str!("../web/vendor/fish-agent-client.js");
+/// Shows the phone notifications the Pi pushes (push.rs); served plain, it holds nothing secret.
+const SERVICE_WORKER: &str = include_str!("../web/sw.js");
 const ICON_192: &[u8] = include_bytes!("../web/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../web/icon-512.png");
 
@@ -255,7 +257,8 @@ async fn apk() -> Response {
 
 fn router(w: Web) -> Router {
     let mut r = Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
-        .route("/api/pair", post(pair)).route("/manifest.webmanifest", get(manifest)).route("/icon-192.png", get(|| async { png(ICON_192) })).route("/icon-512.png", get(|| async { png(ICON_512) }))
+        .route("/api/pair", post(pair)).route("/manifest.webmanifest", get(manifest)).route("/icon-192.png", get(|| async { png(ICON_192) }))
+        .route("/sw.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-cache")], SERVICE_WORKER) })).route("/icon-512.png", get(|| async { png(ICON_512) }))
         .route("/.well-known/assetlinks.json", get(assetlinks)).route("/app.apk", get(apk))
         .route("/voice/sdk.js", get(voice_sdk)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file));
     // the coding engines' endpoints are for this device only, never the Tailscale (and Funnel) side
