@@ -447,7 +447,10 @@ function date(value) {
 }
 function time(value, options = {hour:'numeric', minute:'2-digit', hour12:true}) {
   const when = date(value);
-  return isNaN(when) ? '' : when.toLocaleString(undefined, options);
+  if (isNaN(when)) return '';
+  // on the Pi's clock: a phone with old time zone data would otherwise show the wrong hour
+  if (Number.isFinite(state.utcOffset)) return new Date(when.getTime() + state.utcOffset * 1000).toLocaleString(undefined, {...options, timeZone:'UTC'});
+  return when.toLocaleString(undefined, options);
 }
 function age(value) {
   const minutes = Math.max(0, Math.floor((Date.now() - date(value)) / 60000));
@@ -646,12 +649,24 @@ function stepLabel(kind, data) {
     try { data = JSON.parse(data); } catch { data = {}; }
   }
   if (kind === 'review' || kind === 'approval_requested') return 'Reviewing an action…';
+  if (kind === 'llm') return 'Thinking' + (data?.model ? ' (' + data.model + ')' : '') + '…';
   const name = data?.tool || data?.name || '';
-  if (/browser|navigate/i.test(name)) return 'Opening a page…';
-  if (/file|read/i.test(name)) return 'Working with files…';
-  if (/screen|desktop/i.test(name)) return 'Checking the screen…';
-  if (kind === 'tool_done') return data?.ok ? 'Action finished' : 'Action needs attention';
-  return 'Working on your request…';
+  const args = data?.args || {};
+  const host = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+  const short = (text, n = 70) => { text = String(text || '').replace(/\s+/g, ' ').trim(); return text.length > n ? text.slice(0, n - 1) + '…' : text; };
+  if (name === 'browse') return 'Browsing: ' + short(args.assignment);
+  if (name === 'browser_open') return 'Opening ' + (host(args.url) || 'a page') + '…';
+  if (/^browser_(click|type|press)/.test(name)) return 'Using ' + (args._host || 'the page') + '…';
+  if (/browser|navigate/i.test(name)) return 'Looking at the page…';
+  if (name === 'http_request' || name === 'connector') return 'Fetching ' + (host(args.url) || args.service || 'data') + '…';
+  if (name === 'shell') return 'Running: ' + short(args.command, 50);
+  if (name === 'skill') return 'Reading a skill…';
+  if (name === 'spawn_agent') return 'Starting a helper: ' + short(args.task, 50);
+  if (/mail|calendar/.test(name) || args.method) return 'Checking ' + (args.service || 'your accounts') + '…';
+  if (/file|read|write|list_dir/i.test(name)) return 'Working with files…';
+  if (/screen|desktop|window/i.test(name)) return 'Checking the screen…';
+  if (kind === 'tool_done') return data?.ok ? 'Done: ' + (name || 'action') : (name || 'An action') + ' needs attention';
+  return name ? 'Using ' + name.replaceAll('_', ' ') + '…' : 'Working on your request…';
 }
 function workStatus(task, open) {
   const steps = state.steps.get(task.id) || [];
@@ -664,7 +679,8 @@ function workStatus(task, open) {
   detail.ontoggle = async () => {
     if (!detail.open || items.childElementCount) return;
     await section(items, 'task.get', {id:task.id}, receipt => {
-      const history = receipt?.log?.filter(entry => entry.kind !== 'options').map(entry => stepLabel(entry.kind, entry.data));
+      // the same step twice in a row is shown once
+      const history = receipt?.log?.filter(entry => entry.kind !== 'options').map(entry => stepLabel(entry.kind, entry.data)).filter((label, i, all) => label !== all[i - 1]);
       list(items, history?.length ? history : steps, 'No steps recorded yet.', label => el('li', '', label));
     });
   };
@@ -2131,8 +2147,11 @@ async function loadPins() {
     }
   } catch (error) { if (state.page === 'Library') notice($('content'), error); }
 }
+async function loadClock() {
+  try { const s = await rpc('status'); if (Number.isFinite(s?.utc_offset_s)) state.utcOffset = s.utc_offset_s; } catch {}
+}
 function refreshLive() {
-  return Promise.all([refreshPage(), refreshPanel(), loadPins()]);
+  return Promise.all([loadClock().then(refreshPage), refreshPanel(), loadPins()]);
 }
 function handleEvent(entry) {
   const id = entry.id || entry.task_id;

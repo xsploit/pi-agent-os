@@ -26,6 +26,9 @@ fn local(t: f64) -> libc::tm {
     }
 }
 pub fn local_hhmm() -> String { hhmm(now()) }
+/// This device's offset from UTC in seconds: the web page shows times on the Pi's clock,
+/// whatever time zone the phone or browser believes in.
+pub fn utc_offset(t: f64) -> i64 { local(t).tm_gmtoff as i64 }
 pub fn hhmm(t: f64) -> String { let tm = local(t); format!("{:02}:{:02}", tm.tm_hour, tm.tm_min) }
 pub fn local_date(t: f64) -> String { let tm = local(t); format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday) }
 /// The last time it was `at` (HH:MM, local) at or before `t`.

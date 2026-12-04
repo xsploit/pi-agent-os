@@ -511,7 +511,7 @@ impl Broker {
         let brain = *caller == Caller::Brain;
         let need = |ok: bool| -> anyhow::Result<()> { if ok { Ok(()) } else { bail!("{method} not allowed for {}", caller.name()) } };
         Ok(match method {
-            "status" => json!({"version": crate::VERSION, "autonomy": self.cfg.s("general.autonomy"),
+            "status" => json!({"version": crate::VERSION, "autonomy": self.cfg.s("general.autonomy"), "utc_offset_s": crate::events::utc_offset(crate::store::now()),
                 "queued": self.store.one("SELECT count(*) n FROM tasks WHERE status='queued'", params![]).map(|r| r["n"].clone()),
                 "running": self.store.one("SELECT count(*) n FROM tasks WHERE status='running'", params![]).map(|r| r["n"].clone()),
                 "pending_approvals": self.store.q("SELECT id,tool,reason FROM approvals WHERE status='pending'", params![]),

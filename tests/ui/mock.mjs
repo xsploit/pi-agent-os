@@ -147,7 +147,7 @@ function rpc(method, p) {
     case 'connector.list': return [{id:'demo', title:'Demo service', help:'Create a token in the demo console.', secret:'DEMO_TOKEN', hosts:['example.invalid'], connected:true,
       methods:[{name:'read_notes', params:'limit', writes:false, permission:'allow'}, {name:'send_note', params:'text', writes:true, permission:'ask'}]}];
     case 'connector.set': return {ok:true};
-    case 'status': return {version:'Mock 1.0', autonomy:'Ask before changes', connectors:['Workshop calendar'],
+    case 'status': return {version:'Mock 1.0', utc_offset_s:-25200, autonomy:'Ask before changes', connectors:['Workshop calendar'],
       providers:['Demo provider'], roles:{operator:{provider:'Demo provider',model:'Orchard Small'}}};
     case 'chat.list': return chats;
     case 'chat.create': {
