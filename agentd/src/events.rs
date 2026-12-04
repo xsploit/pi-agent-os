@@ -31,8 +31,9 @@ pub fn clock_line(t: f64) -> String {
     let tm = local(t);
     let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][(tm.tm_wday.clamp(0, 6)) as usize];
     let (h, m) = (tm.tm_hour, tm.tm_min);
-    let zone = std::fs::read_to_string("/etc/timezone").ok().map(|z| z.trim().to_string()).filter(|z| !z.is_empty())
-        .or_else(|| std::fs::read_link("/etc/localtime").ok().and_then(|p| p.to_str().and_then(|s| s.split("zoneinfo/").nth(1)).map(String::from)))
+    // /etc/localtime is what the clock really uses; /etc/timezone can be a stale leftover
+    let zone = std::fs::read_link("/etc/localtime").ok().and_then(|p| p.to_str().and_then(|s| s.split("zoneinfo/").nth(1)).map(String::from))
+        .or_else(|| std::fs::read_to_string("/etc/timezone").ok().map(|z| z.trim().to_string()).filter(|z| !z.is_empty()))
         .unwrap_or_else(|| "local".into());
     let off = tm.tm_gmtoff as i64;
     format!("{day} {}, {}:{m:02} {}, time zone {zone} (UTC{}{:02}:{:02})", local_date(t), if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" },
@@ -191,6 +192,12 @@ async fn thermal(b: Arc<Broker>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_clock_line_has_weekday_time_and_offset() {
+        let l = clock_line(crate::store::now());
+        assert!(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].iter().any(|d| l.starts_with(d)), "{l}");
+        assert!(l.contains(" AM, ") || l.contains(" PM, "), "{l}");
+        assert!(l.contains("(UTC+") || l.contains("(UTC-"), "{l}");
+    }
     #[test] fn one_time_goals_fire_once_at_their_moment() {
         let g = |last: f64| json!({"once_at": 1000.0, "last_run": last, "every_s": 0, "at_hhmm": ""});
         assert!(!due(&g(0.0), 999.0, "08:00"));
