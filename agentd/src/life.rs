@@ -413,7 +413,7 @@ impl Broker {
                 need_human()?;
                 let (name, value) = (s(p, "name"), s(p, "value"));
                 if !valid_secret_name(name) { bail!("secret name must be letters, digits or _"); }
-                if value.is_empty() || value.len() > 16_000 { bail!("value is empty or too long"); }
+                if value.len() < crate::policy::MIN_SECRET || value.len() > 16_000 { bail!("a secret must be {} to 16000 characters; shorter ones cannot be kept out of what the agent sees", crate::policy::MIN_SECRET); }
                 let (tools, hosts) = (strings(&p["tools"]), strings(&p["hosts"]));
                 if tools.is_empty() { bail!("choose at least one tool that may use this secret"); }
                 if hosts.is_empty() && tools.iter().any(|t| t != "network" && t != "app") { bail!("choose at least one website this secret may be sent to"); }
@@ -913,6 +913,7 @@ mod tests {
         let args = json!({"name": "GH", "value": "hunter2hunter2", "tools": ["http_request"], "hosts": ["github.com"]});
         assert!(b.handle(&Caller::Brain, "secret.set", args.clone()).await.is_err());
         assert!(b.handle(&pi(), "secret.set", json!({"name": "GH", "value": "x", "tools": ["http_request"], "hosts": []})).await.is_err());
+        assert!(b.handle(&pi(), "secret.set", json!({"name": "PIN", "value": "123", "tools": ["http_request"], "hosts": ["github.com"]})).await.unwrap_err().to_string().contains("shorter ones"));
         b.handle(&pi(), "secret.set", args).await.unwrap();
         let cat = b.handle(&Caller::Brain, "secrets.catalog", json!({})).await.unwrap().to_string();
         assert!(cat.contains("secret:GH") && !cat.contains("hunter2"));

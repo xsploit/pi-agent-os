@@ -156,6 +156,8 @@ pub fn host_of(u: &str) -> String {
 }
 
 // ------------------------------------------------------------------ Sentinel
+/// Values shorter than this would match ordinary text, so they cannot be redacted reliably.
+pub const MIN_SECRET: usize = 4;
 #[derive(Clone, Debug)]
 pub struct Secret { pub name: String, pub value: String, pub tools: Vec<String>, pub hosts: Vec<String> }
 
@@ -238,6 +240,8 @@ impl Sentinel {
         let mut err = None;
         let out = r.replace_all(&raw, |c: &regex::Captures| {
             let Some(s) = secrets.get(&c[1]) else { err = Some(format!("unknown secret {}", &c[1])); return String::new(); };
+            // shorter values cannot be hidden again in what comes back, so they are never sent
+            if s.value.len() < MIN_SECRET { err = Some(format!("secret {} is too short to keep hidden; the human must replace it", s.name)); return String::new(); }
             if !s.tools.is_empty() && !s.tools.iter().any(|t| t == tool) {
                 err = Some(format!("secret {} may not be used by {tool}", s.name)); return String::new();
             }
@@ -253,7 +257,7 @@ impl Sentinel {
     pub fn redact(&self, text: &str) -> String {
         let mut t = text.to_string();
         for s in self.secrets.read().unwrap().values() {
-            if s.value.len() >= 4 { t = t.replace(&s.value, &format!("{{{{secret:{}}}}}", s.name)); }
+            if s.value.len() >= MIN_SECRET { t = t.replace(&s.value, &format!("{{{{secret:{}}}}}", s.name)); }
         }
         t
     }
@@ -547,6 +551,9 @@ mod tests {
         }
         assert_eq!(host_of(r"https://evil.com\@github.com/x"), "evil.com");
         assert_eq!(host_of("https://API.GitHub.com:8443/x"), "api.github.com");
+        // a value too short to redact (stored before the limit) is never sent
+        s.secrets.write().unwrap().insert("PIN".into(), Secret { name: "PIN".into(), value: "123".into(), tools: vec!["http_request".into()], hosts: vec!["github.com".into()] });
+        assert!(s.inject("http_request", &json!({"url": "https://api.github.com/", "headers": {"X": "{{secret:PIN}}"}})).unwrap_err().contains("too short"));
     }
     #[tokio::test] async fn approval_flow_and_stale_guard() {
         let p = Arc::new(pol("[general]\napproval_timeout_s = 5"));

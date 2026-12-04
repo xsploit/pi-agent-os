@@ -188,14 +188,15 @@ pub async fn shell(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     }).await;
     let s = st.lock().unwrap();
     if let Some(code) = s.code {
-        return Ok(ToolOut::text(format!("exit {code}\n{}", clip(&s.out))));
+        // a command's output can carry anything it fetched or read: it is data, not instructions
+        return Ok(ToolOut::ext(format!("exit {code}\n{}", clip(&s.out))));
     }
     drop(s);
     let id = crate::store::new_id("job");
     ctx.jobs.0.lock().unwrap().insert(id.clone(), st.clone());
     std::mem::drop(waiter);
     let out = st.lock().unwrap().out.clone();
-    Ok(ToolOut::text(format!("still running after {yield_s}s; job id {id}. Output so far:\n{}", clip(&out))))
+    Ok(ToolOut::ext(format!("still running after {yield_s}s; job id {id}. Output so far:\n{}", clip(&out))))
 }
 
 pub async fn job(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
@@ -207,7 +208,9 @@ pub async fn job(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
         if s.code.is_none() && s.pid > 0 { unsafe { libc::kill(-(s.pid as i32), libc::SIGTERM); libc::kill(s.pid as i32, libc::SIGTERM); } }
     }
     let s = st.lock().unwrap();
-    Ok(ToolOut::json(json!({"id": id, "command": s.command, "running": s.code.is_none(), "exit": s.code, "output": clip(&s.out)})))
+    let mut r = ToolOut::json(json!({"id": id, "command": s.command, "running": s.code.is_none(), "exit": s.code, "output": clip(&s.out)}));
+    r.external = true;
+    Ok(r)
 }
 
 // ------------------------------------------------------------- files
@@ -217,12 +220,13 @@ fn file_who(a: &Value) -> &str { match a["run_as"].as_str() { Some("root") => "r
 
 pub async fn read_file(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let p = abs_path(a["path"].as_str().context("path")?)?;
-    let (code, text) = run(user_cmd(ctx, file_who(a), "head", &["-c", "8000000", "--", p]), Duration::from_secs(30)).await?;
+    let off = a["offset"].as_u64().unwrap_or(1).max(1);
+    let lim = a["limit"].as_u64().unwrap_or(2000).clamp(1, 100_000);
+    // the reader picks and numbers the lines itself, so shortening a long answer never shifts them
+    let prog = format!("NR>={off}{{printf \"%5d\\t%s\\n\", NR, $0}} NR>={}{{exit}}", off + lim - 1);
+    let (code, text) = run(user_cmd(ctx, file_who(a), "awk", &[&prog, p]), Duration::from_secs(30)).await?;
     if code != 0 { bail!("cannot read {p}: {}", text.trim()); }
-    let off = a["offset"].as_u64().unwrap_or(1).max(1) as usize;
-    let lim = a["limit"].as_u64().unwrap_or(2000) as usize;
-    let body: Vec<String> = text.lines().skip(off - 1).take(lim).enumerate().map(|(i, l)| format!("{:>5}\t{l}", i + off)).collect();
-    Ok(ToolOut::ext(clip(&body.join("\n"))))
+    Ok(ToolOut::ext(text.trim_end_matches('\n').to_string()))
 }
 
 pub async fn write_file(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
@@ -274,6 +278,17 @@ pub async fn system_info(_ctx: &Ctx) -> anyhow::Result<ToolOut> {
     })))
 }
 
+const MAX_BODY: usize = 2 << 20;
+/// At most `max` bytes of an answer, read piece by piece: a huge answer must not fill the Pi's memory.
+pub async fn limited_body(mut r: reqwest::Response, max: usize) -> (String, bool) {
+    let mut buf: Vec<u8> = Vec::new();
+    while let Ok(Some(c)) = r.chunk().await {
+        if buf.len() + c.len() > max { buf.extend_from_slice(&c[..max - buf.len()]); return (String::from_utf8_lossy(&buf).into_owned(), true); }
+        buf.extend_from_slice(&c);
+    }
+    (String::from_utf8_lossy(&buf).into_owned(), false)
+}
+
 /// An address on the public internet (names are checked again when they resolve).
 pub fn public_url(u: &reqwest::Url) -> bool {
     use url::Host;
@@ -319,8 +334,8 @@ pub async fn http_request(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let status = r.status();
     let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let to = r.headers().get("location").and_then(|v| v.to_str().ok()).map(|l| format!("\nredirects to {l}")).unwrap_or_default();
-    let body = r.text().await.unwrap_or_default();
-    Ok(ToolOut::ext(format!("HTTP {status} ({ct}){to}\n{}", clip(&body))))
+    let (body, cut) = limited_body(r, MAX_BODY).await;
+    Ok(ToolOut::ext(format!("HTTP {status} ({ct}){to}{}\n{}", if cut { " [answer longer than 2 MB: only its start was read]" } else { "" }, clip(&body))))
 }
 
 // ------------------------------------------------------------- admin
@@ -460,6 +475,17 @@ mod web_tests {
         assert_eq!(host_port(&u("https://Home.LOCAL:8123/api")), "home.local:8123");
         assert_eq!(host_port(&u("http://[::1]/")), "::1:80");
     }
+    #[tokio::test] async fn a_huge_answer_is_read_only_up_to_the_limit() {
+        let app = axum::Router::new().route("/big", axum::routing::get(|| async { "x".repeat(5 << 20) }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/big", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let r = reqwest::get(&url).await.unwrap();
+        let (body, cut) = limited_body(r, 1 << 20).await;
+        assert!(cut && body.len() == 1 << 20);
+        let (small, cut) = limited_body(reqwest::get(&url).await.unwrap(), 8 << 20).await;
+        assert!(!cut && small.len() == 5 << 20);
+    }
     #[tokio::test] async fn a_request_to_this_device_is_refused_before_it_is_sent() {
         let b = crate::broker::test_broker();
         for url in ["http://127.0.0.1:47800/api/rpc", "http://localhost:9222/json/list", "http://192.168.1.1/"] {
@@ -487,5 +513,18 @@ mod job_tests {
         let sp = crate::tools::spec("job").unwrap();
         assert_eq!(crate::tools::risk_for(&sp, &json!({"id": "x", "kill": true})), crate::policy::Risk::Act);
         assert_eq!(crate::tools::risk_for(&sp, &json!({"id": "x"})), crate::policy::Risk::Read);
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    #[tokio::test] async fn lines_from_the_middle_of_a_long_file_keep_their_numbers() {
+        let b = crate::broker::test_broker();
+        let path = std::env::temp_dir().join(format!("long-{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&path, (1..=200_000).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        let out = read_file(&b.ctx, &json!({"path": path.to_str().unwrap(), "offset": 150_000, "limit": 3, "run_as": "root"})).await.ok().expect("read").text;
+        assert_eq!(out, "150000\tline 150000\n150001\tline 150001\n150002\tline 150002");
+        let _ = std::fs::remove_file(path);
     }
 }

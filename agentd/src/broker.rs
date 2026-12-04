@@ -387,7 +387,8 @@ impl Broker {
             self.store.exec("UPDATE tasks SET tainted=1 WHERE id=?", params![task_id]);
         }
         let mut text = self.policy.sentinel.redact(&out.text);
-        if out.external { text = format!("{EXT_OPEN}\n{text}\n{EXT_CLOSE}"); }
+        // through the one helper that defuses fence markers inside the text
+        if out.external { text = fence(&text); }
         if offline && no_network(&text) { text.push_str("\n[This command ran without any network. If it needs one (internet or a local server), run it again with network=true. The human is asked when the task touched private data.]"); }
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
         if let Some(row) = receipt { self.store.receipt_end(row, ok, unknown, &text); self.inflight.lock().unwrap().remove(&row); }

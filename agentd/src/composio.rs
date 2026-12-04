@@ -33,7 +33,8 @@ impl Route {
 async fn answer(rq: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     let r = rq.timeout(Duration::from_secs(40)).send().await.map_err(|e| e.without_url())?;
     let st = r.status();
-    let text = r.text().await.unwrap_or_default();
+    // mail answers can be big, but not unbounded
+    let (text, _) = crate::tools::sys::limited_body(r, 16 << 20).await;
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if st.as_u16() == 401 || st.as_u16() == 403 { return Err(crate::remote_mcp::NeedsAuth(String::new()).into()); }
     if !st.is_success() { bail!("Composio answered {}: {}", st.as_u16(), s(&v["error"], "message").chars().take(300).collect::<String>()); }
