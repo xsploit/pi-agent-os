@@ -36,9 +36,13 @@ touch "$ctx/stage2/SKIP_IMAGES" "$ctx/stage4/SKIP_IMAGES"
 pass="${FIRST_USER_PASS:-}"
 if [ -z "$pass" ]; then
 	pass="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
-	mkdir -p "$OUT"; printf 'Tuse image\nuser: %s\npassword: %s\n' "$PI_USER" "$pass" > "$OUT/CREDENTIALS.txt"
+	# readable by this user only, also when the file already existed with looser rights
+	mkdir -p "$OUT"; (umask 077; tmp="$(mktemp "$OUT/.cred.XXXXXX")"; printf 'Tuse image\nuser: %s\npassword: %s\n' "$PI_USER" "$pass" > "$tmp"; mv -f "$tmp" "$OUT/CREDENTIALS.txt")
 	echo "generated a password for user $PI_USER -> $OUT/CREDENTIALS.txt"
 fi
+case "$pass" in *$'\n'*|*$'\r'*) echo "FIRST_USER_PASS must be one line" >&2; exit 1;; esac
+# pi-gen puts the password into a second, double-quoted shell command in the chroot: escape it for that one too
+pass="$(printf '%s' "$pass" | sed 's/[\\"$`]/\\&/g')"
 cat > "$ctx/config" <<EOF
 IMG_NAME=piagentos
 ARCHIVE_FILENAME=piagentos
@@ -61,8 +65,11 @@ find "$ctx" -type f ! -name agentd -print0 | { xargs -0 grep -IlZ $'\r' 2>/dev/n
 docker build -q --build-arg BASE_IMAGE=debian:trixie -t piagentos-pigen "$ctx" >/dev/null
 
 # 4. build inside a privileged container; rootfs in a named volume
-[ "${CONTINUE:-0}" = 1 ] || docker volume rm -f "$vol" >/dev/null 2>&1 || true
+# the old container first: while it exists it holds the work volume, and a fresh build must not reuse it
 docker rm -fv piagentos-build >/dev/null 2>&1 || true
+if [ "${CONTINUE:-0}" != 1 ] && docker volume inspect "$vol" >/dev/null 2>&1; then
+	docker volume rm "$vol" >/dev/null || { echo "could not remove the old build volume $vol; remove it (docker volume rm $vol) or set CONTINUE=1" >&2; exit 1; }
+fi
 docker run --name piagentos-build --privileged -e "FIRST_USER_PASS=$pass" -e "CONTINUE=${CONTINUE:-0}" -e "GIT_HASH=$git_hash" \
 	-v "$vol:/pi-gen/work" piagentos-pigen bash -e -o pipefail -c '
 	dpkg-reconfigure qemu-user-binfmt >/dev/null 2>&1 || true
