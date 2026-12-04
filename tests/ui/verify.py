@@ -89,6 +89,16 @@ with sync_playwright() as pw:
         page.get_by_text('Read the attached demo.',exact=True).wait_for()
         # times are on the Pi's clock (UTC-7 in the mock), whatever zone the browser is in
         assert page.evaluate("time(0)") == '5:00 PM', page.evaluate("time(0)")
+        # while it thinks: three dots; the reply then fades in where they were
+        page.get_by_role('textbox',name='Message',exact=True).fill('Think slowly about this.')
+        page.get_by_role('button',name='Send',exact=True).click()
+        dots = page.locator('.bubble.typing').last
+        dots.wait_for()
+        assert dots.locator('i').count() == 3
+        page.locator('article.turn', has_text='Think slowly about this.').last.screenshot(path=str(out/'typing.png'))
+        page.locator('.bubble.typing').first.wait_for(state='detached')
+        turn = page.locator('article.turn', has_text='Think slowly about this.').last
+        assert turn.locator('.bubble.arrive').count() == 1
         page.get_by_role('button',name='☰ Chats',exact=True).click()
         page.get_by_role('button',name='New side chat',exact=True).click()
         page.get_by_role('textbox',name='Title',exact=True).fill('Garden notes')

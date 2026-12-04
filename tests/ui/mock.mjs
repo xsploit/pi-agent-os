@@ -111,7 +111,7 @@ function submit(params) {
     task.options = ['Save this as an idea', 'Show a shorter version'];
     emit('task_event', {id:task.id, kind:'options', data:{choices:task.options}});
     taskStatus(task, 'done', 'Here is a mock reply to your request. The workshop notes are ready to review.');
-  }, 250);
+  }, /slowly/.test(task.prompt) ? 1500 : 250);
   return task;
 }
 function rpc(method, p) {
