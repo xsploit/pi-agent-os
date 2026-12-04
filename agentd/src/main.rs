@@ -5,6 +5,7 @@
 //!   agent ...       command-line client (symlink to agentd)
 mod accounts;
 mod brain;
+mod budget;
 mod broker;
 mod codex_voice;
 mod combos;

@@ -444,6 +444,12 @@ impl Broker {
         let mut role = p["role"].as_str().unwrap_or("operator").to_string();
         let msgs = p["messages"].as_array().cloned().unwrap_or_default();
         let tools = p["tools"].as_array().cloned().unwrap_or_default();
+        // over budget, a task may only wrap up: a model call without tools
+        if let Some(tid) = p["task_id"].as_str().filter(|_| !tools.is_empty()) {
+            if let Ok(b) = self.task_budget(tid) {
+                if let Some(why) = b["over"].as_str().filter(|o| !o.is_empty()) { bail!("BUDGET: this task used its budget ({why}); answer with what you have"); }
+            }
+        }
         // walk the role's `fallback` chain when a provider is missing a key OR unreachable
         let mut tried = vec![];
         let r = loop {
@@ -475,6 +481,7 @@ impl Broker {
         let role = role.as_str();
         if let Some(tid) = p["task_id"].as_str() {
             self.store.log(tid, "llm", &json!({"role": role, "model": r["model"], "usage": r["usage"]}));
+            self.emit_spent(tid);
         }
         Ok(r)
     }
@@ -604,6 +611,13 @@ impl Broker {
             }
             "task.is_cancelled" => json!(self.store.task(p["id"].as_str().unwrap_or("")).map(|t| t["status"] == "cancelled").unwrap_or(false)),
             "llm.chat" => { need(brain)?; self.llm_chat(&p).await? }
+            // the task tree's shared budget (budget.rs)
+            "task.budget" => { need(brain || human)?; self.task_budget(p["id"].as_str().unwrap_or(""))? }
+            "chat.working" => { need(brain)?; let tid = p["task_id"].as_str().unwrap_or("");
+                if !self.running.lock().unwrap().contains(tid) { bail!("not a running task"); }
+                self.chat_working(tid)? }
+            "task.research" => { need(brain)?; self.task_research(p["id"].as_str().unwrap_or(""), p["why"].as_str().unwrap_or(""))? }
+            "web.search" => { need(brain)?; json!({"text": self.web_search(p["task_id"].as_str().unwrap_or(""), p["query"].as_str().unwrap_or(""), p["recency"].as_str().unwrap_or("")).await?}) }
             // ---- approvals / rules (humans only: the agent never approves itself)
             "approval.list" => { need(human)?; let choices = |r: &Value| crate::policy::choices(r["pre"] == 1, r["task_id"].as_str().unwrap_or(""));
                 json!(self.store.q("SELECT * FROM approvals WHERE status='pending' ORDER BY created", params![]).into_iter()

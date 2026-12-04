@@ -44,7 +44,7 @@ impl Broker {
         Ok(v)
     }
 
-    fn gateway(&self) -> anyhow::Result<(String, String)> {
+    pub(crate) fn gateway(&self) -> anyhow::Result<(String, String)> {
         let p = self.cfg.get("providers.vercel").cloned().unwrap_or(json!({}));
         let key = self.keys.read().unwrap().get(s(&p, "key_env")).cloned().filter(|k| !k.is_empty()).context("no Vercel AI Gateway key")?;
         Ok((s(&p, "base_url").trim_end_matches('/').to_string(), key))

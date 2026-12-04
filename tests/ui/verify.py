@@ -95,6 +95,8 @@ with sync_playwright() as pw:
         dots = page.locator('.bubble.typing').last
         dots.wait_for()
         assert dots.locator('i').count() == 3
+        # what the task has used so far sits next to its current step
+        page.locator('article.turn', has_text='Think slowly about this.').last.get_by_text('3 steps · $0.04',exact=False).wait_for()
         page.locator('article.turn', has_text='Think slowly about this.').last.screenshot(path=str(out/'typing.png'))
         page.locator('.bubble.typing').first.wait_for(state='detached')
         turn = page.locator('article.turn', has_text='Think slowly about this.').last

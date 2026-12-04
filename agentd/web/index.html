@@ -183,7 +183,7 @@ const state = {
   token: readToken(), stream: null, retry: 1000, connected: false,
   page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
   profile: {}, library: 'Spaces', attachments: [], drafts: new Map(), approvals: new Map(),
-  steps: new Map(), waiting: new Set(), events: [], tasks: new Map(), options: new Map(), chatVersion: 0,
+  steps: new Map(), waiting: new Set(), spent: new Map(), events: [], tasks: new Map(), options: new Map(), chatVersion: 0,
   screen: 'browser', busy: false, uploads: 0, briefings: [], recognition: null, call: null, voice: '', previousFocus: null
 };
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -664,6 +664,8 @@ function stepLabel(kind, data) {
     try { data = JSON.parse(data); } catch { data = {}; }
   }
   if (kind === 'review' || kind === 'approval_requested') return 'Reviewing an action…';
+  if (kind === 'budget') return 'Wrapping up: it used its budget (' + (data?.over || 'limit') + ')';
+  if (data?.tool === 'web_search') return 'Searching: ' + String(data?.args?.query || '').slice(0, 60);
   if (kind === 'llm') return 'Thinking' + (data?.model ? ' (' + data.model + ')' : '') + '…';
   const name = data?.tool || data?.name || '';
   const args = data?.args || {};
@@ -688,7 +690,9 @@ function workStatus(task, open) {
   const items = el('ul');
   const body = el('div');
   body.append(items, button('Cancel task', () => change('task.cancel', {id:task.id})));
-  const detail = disclosure(steps.at(-1) || (task.status === 'approval' ? 'Waiting for approval…' : 'Working on your request…'), body);
+  const spent = state.spent.get(task.id);
+  const used = spent ? ' · ' + spent.tools + (spent.tools === 1 ? ' step' : ' steps') + (spent.minutes >= 1 ? ' · ' + Math.round(spent.minutes) + ' min' : '') + (spent.cost >= 0.005 ? ' · $' + spent.cost.toFixed(2) : '') : '';
+  const detail = disclosure((steps.at(-1) || (task.status === 'approval' ? 'Waiting for approval…' : 'Working on your request…')) + used, body);
   detail.dataset.key = 'steps-' + task.id;
   detail.open = open.has(detail.dataset.key);
   detail.ontoggle = async () => {
@@ -2209,6 +2213,8 @@ function handleEvent(entry) {
         if (Array.isArray(data?.choices)) state.options.set(id, data.choices);
         break;
       }
+      // what the task has used so far, shown next to its current step
+      if (entry.kind === 'spent') { state.spent.set(id, entry.data || {}); break; }
       // Fall through for progress steps.
     case 'tool':
     case 'tool_done': {

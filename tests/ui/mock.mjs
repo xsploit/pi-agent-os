@@ -105,6 +105,7 @@ function submit(params) {
   logs.set(task.id,[{ts:now(), kind:'tool_call', data:JSON.stringify(step)}]);
   emit('task_event', {id:task.id, kind:'tool_call', data:step});
   emit('tool', {task_id:task.id, tool:step.tool, args:{}, decision:'allow', risk:'read'});
+  emit('task_event', {id:task.id, kind:'spent', data:{tools:3, minutes:0.2, cost:0.04, research:false}});
   setTimeout(() => {
     if (task.status !== 'running') return;
     emit('tool_done', {task_id:task.id, tool:step.tool, ok:true, preview:'Done'});
