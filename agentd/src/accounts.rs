@@ -31,7 +31,12 @@ struct Device { created: f64, auth_id: String, code: String, request: String }
 /// Connecting an app through Composio: first its sign-in (`cli` is that session), then Google's Allow page.
 struct AppLink { created: f64, toolkit: String, cli: String, url: String, known: Vec<String>, request: String }
 /// The apps the Pi can use through Composio, with its own client for each.
-const COMPOSIO_APPS: &[&str] = &["gmail"];
+/// Apps connected through Composio that this device has its own client for:
+/// (Composio's name, the kind of account here, title).
+const COMPOSIO_APPS: &[(&str, &str, &str)] = &[("gmail", "gmail", "Gmail"), ("outlook", "outlook", "Outlook"), ("googlecalendar", "google_calendar", "Google Calendar")];
+fn composio_app(toolkit: &str) -> anyhow::Result<(&'static str, &'static str)> {
+    COMPOSIO_APPS.iter().find(|x| x.0 == toolkit).map(|x| (x.1, x.2)).with_context(|| format!("{toolkit} cannot be connected this way yet"))
+}
 
 /// The ChatGPT plan by device code, the way Codex and other open-source agents sign in: the
 /// human enters a short code at OpenAI, then calls go to ChatGPT's Codex endpoint with their plan.
@@ -182,13 +187,17 @@ impl Accounts {
             return a["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "schema": t["schema"],
                 "writes": t["read_only"] != true, "changed": t["changed"] == true, "permission": perm(s(t, "name"), "ask")})).collect();
         }
-        let calendar = if s(a, "kind") == "imap" || a["via"] == "composio" { &[] } else { email_api::CALENDAR };
-        email_api::METHODS.iter().chain(calendar).map(|(n, d, p, w)| json!({"name": n, "description": d, "params": p, "writes": w, "changed": false,
+        let kind = s(a, "kind");
+        // Composio's Gmail sign-in covers mail only; Google Calendar is its own app there
+        let mail = if kind == "google_calendar" { &[] } else { email_api::METHODS };
+        let calendar = if kind == "imap" || (kind == "gmail" && a["via"] == "composio") { &[] } else { email_api::CALENDAR };
+        mail.iter().chain(calendar).map(|(n, d, p, w)| json!({"name": n, "description": d, "params": p, "writes": w, "changed": false,
             "reconnect": !Self::granted(a, n), "permission": perm(n, if *w { "ask" } else { "allow" })})).collect()
     }
     /// False for calendar methods of a sign-in without the calendar scope.
     fn granted(a: &Value, method: &str) -> bool {
-        !method.starts_with("calendar_") || email_api::has_calendar(s(a, "kind"), a["granted"].as_str().unwrap_or(s(a, "scope")))
+        // Composio asks for the calendar scope of the apps that have one
+        !method.starts_with("calendar_") || a["via"] == "composio" || email_api::has_calendar(s(a, "kind"), a["granted"].as_str().unwrap_or(s(a, "scope")))
     }
 
     /// No credentials in here: safe for the agent and the UI.
@@ -542,10 +551,11 @@ impl Accounts {
         let composio = self.composio_id().context("not signed in to Composio")?;
         let mut last = None;
         for ca in ids {
-            let a = json!({"kind": toolkit, "via": "composio", "composio": composio, "ca": ca, "title": "Gmail", "permissions": {}, "tools": [], "status": "connected"});
+            let (kind, title) = composio_app(toolkit)?;
+            let a = json!({"kind": kind, "toolkit": toolkit, "via": "composio", "composio": composio, "ca": ca, "title": title, "permissions": {}, "tools": [], "status": "connected"});
             let route = self.route(&a)?;
             let mut a = a;
-            a["who"] = json!(email_api::whoami(&self.http, toolkit, &email_api::Auth::Composio(&route)).await?);
+            a["who"] = json!(email_api::whoami(&self.http, kind, &email_api::Auth::Composio(&route)).await?);
             last = self.add(a).await?["connected"].as_str().map(String::from);
         }
         Ok(last)
@@ -555,7 +565,7 @@ impl Accounts {
     /// to open: Composio's sign-in (`step: signin`) or Google's Allow page (`step: link`).
     async fn app_start(&self, p: &Value) -> anyhow::Result<Value> {
         let toolkit = s(p, "toolkit");
-        if !COMPOSIO_APPS.contains(&toolkit) { bail!("{toolkit} cannot be connected this way yet"); }
+        composio_app(toolkit)?;
         let request: String = s(p, "request").chars().take(64).collect();
         let mut code = String::new();
         let (cli, url, known, step) = if self.composio_id().is_none() {
@@ -854,7 +864,7 @@ mod tests {
         let (base, w) = crate::composio::fake::start().await;
         std::env::set_var("PIAGENT_TEST_COMPOSIO", &base);
         let a = accounts();
-        assert!(connectable("gmail") && !connectable("gmail_own_app"));
+        assert!(connectable("gmail") && connectable("outlook") && connectable("google_calendar") && !connectable("gmail_own_app") && !connectable("outlook_own_app"));
         assert!(a.handle("account.app_start", &json!({"toolkit": "slack"})).await.is_err(), "only apps the Pi has a client for");
         // step 1: Composio's own sign-in page
         let start = a.handle("account.app_start", &json!({"toolkit": "gmail", "request": "item_3"})).await.unwrap();
@@ -867,7 +877,7 @@ mod tests {
         assert_eq!((next["step"].as_str(), next["url"].as_str()), (Some("link"), Some("https://connect.composio.dev/link/lk_1")));
         assert_eq!(a.handle("account.app_poll", &json!({"id": id})).await.unwrap()["pending"], true);
         // the human pressed Allow
-        w.lock().unwrap().accounts.push("ca_one".into());
+        w.lock().unwrap().accounts.push(("gmail".into(), "ca_one".into()));
         let done = a.handle("account.app_poll", &json!({"id": id})).await.unwrap();
         assert_eq!((done["request"].as_str(), done["connected"].as_str()), (Some("item_3"), Some("acct_gmail")));
         let list = a.list().to_string();
@@ -882,10 +892,30 @@ mod tests {
         assert!(w.lock().unwrap().sent[0]["raw"].is_string());
         assert!(a.call(&json!({"service": "acct_gmail", "method": "read", "params": {"id": "missing"}})).await.unwrap_err().to_string().contains("not found"));
         // a second Gmail: already connected at Composio counts at once, a new one gets its own Allow page
-        w.lock().unwrap().accounts.push("ca_two".into());
+        w.lock().unwrap().accounts.push(("gmail".into(), "ca_two".into()));
         assert_eq!(a.handle("account.app_start", &json!({"toolkit": "gmail"})).await.unwrap()["connected"], "acct_gmail_2");
         let again = a.handle("account.app_start", &json!({"toolkit": "gmail"})).await.unwrap();
         assert_eq!(again["step"], "link");
+        // Outlook: already signed in to Composio, so only Microsoft's Allow page
+        let ol = a.handle("account.app_start", &json!({"toolkit": "outlook"})).await.unwrap();
+        assert_eq!((ol["step"].as_str(), w.lock().unwrap().links.last().map(String::as_str)), (Some("link"), Some("outlook")));
+        assert_eq!(a.handle("account.app_poll", &json!({"id": ol["id"]})).await.unwrap()["pending"], true);
+        w.lock().unwrap().accounts.push(("outlook".into(), "ol_1".into()));
+        assert_eq!(a.handle("account.app_poll", &json!({"id": ol["id"]})).await.unwrap()["connected"], "acct_outlook");
+        assert!(a.call(&json!({"service": "acct_outlook", "method": "list", "params": {}})).await.unwrap().contains("From Outlook"));
+        // Outlook's sign-in at Composio includes the calendar
+        assert_eq!(a.risk(&json!({"service": "acct_outlook", "method": "calendar_list"})).unwrap(), Risk::Read);
+        assert!(a.call(&json!({"service": "acct_outlook", "method": "calendar_list", "params": {}})).await.unwrap().contains("Standup"));
+        // Google Calendar on its own: calendar methods only
+        w.lock().unwrap().accounts.push(("googlecalendar".into(), "gc_1".into()));
+        assert_eq!(a.handle("account.app_start", &json!({"toolkit": "googlecalendar"})).await.unwrap()["connected"], "acct_google_calendar");
+        let gc = a.list().as_array().unwrap().iter().find(|x| x["id"] == "acct_google_calendar").cloned().unwrap();
+        assert_eq!(gc["who"], "gc_1@gmail.com");
+        let names: Vec<&str> = gc["methods"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        assert!(names.iter().all(|n| n.starts_with("calendar_")) && names.contains(&"calendar_add"), "{names:?}");
+        assert!(a.call(&json!({"service": "acct_google_calendar", "method": "calendar_list", "params": {}})).await.unwrap().contains("Dentist"));
+        assert_eq!(a.risk(&json!({"service": "acct_google_calendar", "method": "calendar_add"})).unwrap(), Risk::Danger);
+        assert!(a.risk(&json!({"service": "acct_google_calendar", "method": "send"})).is_err(), "no mail through a calendar");
         // removing the Composio sign-in removes what depends on it
         let cid = a.composio_id().unwrap();
         a.handle("account.remove", &json!({"id": cid})).await.unwrap();
@@ -1004,7 +1034,7 @@ mod tests {
         a.change(|m| { m.insert("old".into(), old.clone()); m.insert("imap".into(), json!({"kind": "imap", "who": "b@x.io", "status": "connected"}));
             old["scope"] = scope("gmail_own_app"); m.insert("new".into(), old.clone());
             store_tokens(&mut old, &json!({"access_token": "t", "scope": "https://www.googleapis.com/auth/gmail.modify"})); m.insert("unticked".into(), old.clone());
-            m.insert("ms".into(), json!({"kind": "outlook", "status": "reconnect", "scope": scope("outlook")})); Ok(()) }).unwrap();
+            m.insert("ms".into(), json!({"kind": "outlook", "status": "reconnect", "scope": scope("outlook_own_app")})); Ok(()) }).unwrap();
         let args = |id: &str, m: &str| json!({"service": id, "method": m, "params": {}});
         for id in ["old", "unticked"] {
             assert!(a.risk(&args(id, "calendar_add")).unwrap_err().to_string().contains("reconnect"), "{id}: before the human is asked");

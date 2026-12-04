@@ -102,14 +102,14 @@ pub async fn proxy(http: &reqwest::Client, r: &Route, method: &str, url: &str, b
 
 #[cfg(test)]
 pub mod fake {
-    //! A stand-in for Composio and Gmail behind it, for the tests.
+    //! A stand-in for Composio and Gmail, Outlook and Google Calendar behind it, for the tests.
     use axum::{extract::{Query, State}, routing::{get, post}, Json, Router};
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
-    pub struct World { pub approved: bool, pub accounts: Vec<String>, pub sent: Vec<Value>, pub links: usize }
+    pub struct World { pub approved: bool, pub accounts: Vec<(String, String)>, pub sent: Vec<Value>, pub links: Vec<String> }
     pub type Shared = Arc<Mutex<World>>;
 
     fn key_ok(h: &axum::http::HeaderMap) -> bool { h.get("x-user-api-key").and_then(|v| v.to_str().ok()) == Some("uak_test_key_123") }
@@ -128,18 +128,25 @@ pub mod fake {
             }))
             .route("/org/consumer/project/resolve", post(|| async { Json(json!({"project_nano_id": "pr_1", "consumer_user_id": "consumer-u1"})) }))
             .route("/tool_router/session", post(|| async { Json(json!({"session_id": "trs_1"})) }))
-            .route("/tool_router/session/trs_1/link", post(|State(w): State<Shared>| async move {
-                w.lock().unwrap().links += 1;
+            .route("/tool_router/session/trs_1/link", post(|State(w): State<Shared>, Json(b): Json<Value>| async move {
+                w.lock().unwrap().links.push(b["toolkit"].as_str().unwrap_or("").into());
                 Json(json!({"redirect_url": "https://connect.composio.dev/link/lk_1"}))
             }))
-            .route("/connected_accounts", get(|State(w): State<Shared>, h: axum::http::HeaderMap| async move {
+            .route("/connected_accounts", get(|State(w): State<Shared>, h: axum::http::HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
                 assert!(key_ok(&h) && h.get("x-project-id").is_some());
-                Json(json!({"items": w.lock().unwrap().accounts.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}))
+                let app = q.get("toolkit_slugs").cloned().unwrap_or_default();
+                Json(json!({"items": w.lock().unwrap().accounts.iter().filter(|(t, _)| *t == app).map(|(_, id)| json!({"id": id})).collect::<Vec<_>>()}))
             }))
             .route("/tools/execute/proxy", post(|State(w): State<Shared>, Json(b): Json<Value>| async move {
                 assert_eq!(b["user_id"], "consumer-u1");
                 let url = b["endpoint"].as_str().unwrap_or("").to_string();
-                let data = if url.ends_with("/profile") { json!({"emailAddress": format!("{}@gmail.com", b["connected_account_id"].as_str().unwrap_or(""))}) }
+                let ca = b["connected_account_id"].as_str().unwrap_or("").to_string();
+                let data = if url == "https://graph.microsoft.com/v1.0/me" { json!({"mail": format!("{ca}@outlook.com")}) }
+                    else if url.starts_with("https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages") { json!({"value": [{"id": "o1", "subject": "From Outlook", "from": {"emailAddress": {"address": "x@y.z"}}, "isRead": false}]}) }
+                    else if url.starts_with("https://graph.microsoft.com/v1.0/me/calendarView") { json!({"value": [{"id": "ev1", "subject": "Standup", "start": {"dateTime": "2026-12-04T09:00:00.0000000"}, "end": {"dateTime": "2026-12-04T09:15:00.0000000"}}]}) }
+                    else if url == "https://www.googleapis.com/calendar/v3/calendars/primary" { json!({"id": format!("{ca}@gmail.com")}) }
+                    else if url.starts_with("https://www.googleapis.com/calendar/v3/calendars/primary/events?") { json!({"items": [{"id": "g1", "summary": "Dentist", "start": {"dateTime": "2026-12-04T10:00:00Z"}, "end": {"dateTime": "2026-12-04T11:00:00Z"}}]}) }
+                    else if url.ends_with("/profile") { json!({"emailAddress": format!("{}@gmail.com", b["connected_account_id"].as_str().unwrap_or(""))}) }
                     else if url.contains("/messages/send") { w.lock().unwrap().sent.push(b["body"].clone()); json!({"id": "m9"}) }
                     else if url.contains("/messages?") { json!({"messages": [{"id": "m1"}]}) }
                     else if url.contains("/messages/m1") { json!({"id": "m1", "snippet": "hi", "labelIds": ["UNREAD"], "payload": {"headers": [{"name": "Subject", "value": "Hello"}, {"name": "From", "value": "a@b.c"}]}}) }

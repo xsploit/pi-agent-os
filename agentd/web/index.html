@@ -1158,7 +1158,7 @@ async function deviceSignIn(request) {
   }
   if ($('dialog').open) status.textContent = 'The code expired. Close this and start again.';
 }
-/** Gmail with nothing to set up: sign in to Composio once (Continue with Google), then Google's Allow page. */
+/** Gmail, Outlook or Google Calendar with nothing to set up: sign in to Composio once (Continue with Google), then the app's own Allow page. */
 async function appSignIn(preset, request, another = false) {
   const start = await rpc('account.app_start', {toolkit:preset.toolkit, another, ...(request ? {request} : {})});
   if (start.connected) { $('dialog').close(); return refreshPage(); }
@@ -1174,9 +1174,9 @@ async function appSignIn(preset, request, another = false) {
     if (url && new URL(url).protocol === 'https:') open.href = url;
     const first = kind === 'signin';
     step.textContent = first ? 'Step 1 of 2' : start.step === 'signin' ? 'Step 2 of 2' : '';
-    say.textContent = first ? 'Sign in to Composio (Continue with Google is quickest) and approve. Composio keeps your Google sign-in so you never type a password here.'
-      : 'Pick your ' + preset.title + ' account and press Allow.';
-    open.textContent = first ? 'Sign in to Composio' : 'Choose your Google account';
+    say.textContent = first ? 'Sign in to Composio (Continue with Google is quickest) and approve. Composio keeps your sign-ins so you never type a password here.'
+      : 'Pick your ' + (preset.account || preset.title) + ' account and press ' + (preset.account === 'Microsoft' ? 'Accept' : 'Allow') + '.';
+    open.textContent = first ? 'Sign in to Composio' : 'Choose your ' + (preset.account || preset.title) + ' account';
   };
   show(start.step, start.url);
   dialog('Connect ' + preset.title, step, say, open, code, status);

@@ -14,7 +14,24 @@
   "title": "Gmail",
   "kind": "app",
   "toolkit": "gmail",
+  "account": "Google",
   "help": "Sign in with Google and press Allow: no password and nothing to set up. Composio, a separate company, keeps the Google sign-in and passes this device's mail requests to Gmail."
+ },
+ {
+  "id": "outlook",
+  "title": "Outlook (mail and calendar)",
+  "kind": "app",
+  "toolkit": "outlook",
+  "account": "Microsoft",
+  "help": "Sign in with Microsoft and press Accept: no password and nothing to set up. Works for Outlook.com, Hotmail and work accounts. Composio, a separate company, keeps the Microsoft sign-in and passes this device's requests to Outlook."
+ },
+ {
+  "id": "google_calendar",
+  "title": "Google Calendar",
+  "kind": "app",
+  "toolkit": "googlecalendar",
+  "account": "Google",
+  "help": "Sign in with Google and press Allow: no password and nothing to set up. Composio, a separate company, keeps the Google sign-in and passes this device's calendar requests to Google."
  },
  {
   "id": "gmail_own_app",
@@ -26,13 +43,13 @@
   "help": "For people who run their own Google Cloud app (client ID and secret). Everyone else: use Gmail above."
  },
  {
-  "id": "outlook",
-  "title": "Outlook",
+  "id": "outlook_own_app",
+  "title": "Outlook with my own Microsoft app",
   "kind": "outlook",
   "auth_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
   "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
   "scope": "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite",
-  "help": "One-time setup: at entra.microsoft.com register an app that allows personal Microsoft accounts, add the platform 'Mobile and desktop applications' with the redirect http://localhost/oauth/callback, and turn on public client flows. Paste its Application (client) ID. No secret is needed."
+  "help": "For people who run their own Microsoft app; everyone else: use Outlook above. One-time setup: at entra.microsoft.com register an app that allows personal Microsoft accounts, add the platform 'Mobile and desktop applications' with the redirect http://localhost/oauth/callback, and turn on public client flows. Paste its Application (client) ID. No secret is needed."
  },
  {
   "id": "imap",
@@ -42,7 +59,7 @@
  },
  {
   "id": "composio",
-  "title": "Composio (Gmail, Calendar, Drive and 1000+ apps)",
+  "title": "Composio (Drive, Slack, Notion and 1000+ other apps)",
   "url": "https://connect.composio.dev/mcp",
   "help": "One sign-in, no setup. Composio is a separate company: it holds the sign-ins to the apps you connect through it and sees what passes through. Connect Gmail and others inside it when it asks."
  },

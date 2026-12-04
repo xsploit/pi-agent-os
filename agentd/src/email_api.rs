@@ -31,10 +31,13 @@ pub const CALENDAR: &[(&str, &str, &str, bool)] = &[
 /// Sign-ins made before the calendar existed lack the scope.
 pub const NO_CALENDAR: &str = "calendar access was not granted when this account was signed in; the human has to reconnect it in Settings > Accounts (mail keeps working)";
 
+/// Google's services: Gmail, or Google Calendar on its own (connected through Composio).
+pub fn google(kind: &str) -> bool { kind == "gmail" || kind == "google_calendar" }
+
 /// The scope a sign-in must include for the calendar methods.
 pub fn has_calendar(kind: &str, scope: &str) -> bool {
     let scope = scope.to_lowercase();
-    scope.split_whitespace().any(|x| match kind { "gmail" => x.ends_with("/auth/calendar.events"), _ => x.rsplit('/').next() == Some("calendars.readwrite") })
+    scope.split_whitespace().any(|x| match google(kind) { true => x.ends_with("/auth/calendar.events"), _ => x.rsplit('/').next() == Some("calendars.readwrite") })
 }
 
 const MAX_BODY: usize = 40_000;
@@ -123,11 +126,11 @@ async fn rest_if(http: &reqwest::Client, token: &Auth<'_>, method: reqwest::Meth
 }
 
 pub async fn call(http: &reqwest::Client, kind: &str, token: &Auth<'_>, method: &str, p: &Value) -> anyhow::Result<Value> {
-    if method.starts_with("calendar_") { return calendar(http, if kind == "gmail" { GCAL } else { GRAPH }, kind, token, method, p).await; }
+    if method.starts_with("calendar_") { return calendar(http, if google(kind) { GCAL } else { GRAPH }, kind, token, method, p).await; }
     match kind {
         "gmail" => gmail(http, token, method, p).await,
         "outlook" => outlook(http, token, method, p).await,
-        _ => bail!("not a mail account"),
+        _ => bail!("this account has no mail; only its calendar"),
     }
 }
 
@@ -348,7 +351,7 @@ fn when(text: &str) -> anyhow::Result<(i64, bool)> {
 
 /// The service's JSON for the given fields; a change leaves the others alone.
 fn event_body(kind: &str, p: &Value, new: bool) -> anyhow::Result<Value> {
-    let g = kind == "gmail";
+    let g = google(kind);
     let mut e = json!({});
     if new && s(p, "title").trim().is_empty() { bail!("title is required"); }
     if p["title"].is_string() { e[if g { "summary" } else { "subject" }] = p["title"].clone(); }
@@ -377,7 +380,7 @@ fn event_body(kind: &str, p: &Value, new: bool) -> anyhow::Result<Value> {
 fn event_row(kind: &str, e: &Value) -> Value {
     let notes = |t: &str| t.chars().take(1000).collect::<String>();
     let others = e["attendees"].as_array().map(|a| a.len()).unwrap_or(0);
-    if kind == "gmail" {
+    if google(kind) {
         let t = |k: &str| if e[k]["date"].is_string() { e[k]["date"].clone() } else { e[k]["dateTime"].clone() };
         return json!({"id": e["id"], "title": e["summary"], "start": t("start"), "end": t("end"), "all_day": e["start"]["date"].is_string(),
                       "location": e["location"], "notes": notes(&html_to_text(s(e, "description"))), "attendees": others});
@@ -393,7 +396,7 @@ async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &Auth<'
     let known = CALENDAR.iter().find(|m| m.0 == method).with_context(|| format!("unknown calendar method {method}"))?.2;
     // an ignored field would make the human approve something that does not happen (attendees above all)
     if let Some(k) = p.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !known.split(", ").any(|x| x == *k)) { bail!("{method} has no parameter '{k}' (only: {known}). Nobody can be invited"); }
-    let g = kind == "gmail";
+    let g = google(kind);
     let call = |m: M, path: String, q: Vec<(&'static str, String)>, b: Option<Value>| async move {
         rest(http, token, m, &format!("{base}{path}"), &q, b).await.map_err(|e| {
             let t = e.to_string().to_lowercase();
@@ -436,7 +439,9 @@ async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &Auth<'
 
 /// Who the account belongs to, shown to the human after sign-in.
 pub async fn whoami(http: &reqwest::Client, kind: &str, token: &Auth<'_>) -> anyhow::Result<String> {
-    let v = if kind == "gmail" { rest(http, token, reqwest::Method::GET, &format!("{GMAIL}/profile"), &[], None).await?["emailAddress"].clone() } else {
+    let v = if kind == "gmail" { rest(http, token, reqwest::Method::GET, &format!("{GMAIL}/profile"), &[], None).await?["emailAddress"].clone() }
+    // the main calendar's id is the account's address
+    else if kind == "google_calendar" { rest(http, token, reqwest::Method::GET, GCAL, &[], None).await?["id"].clone() } else {
         let me = rest(http, token, reqwest::Method::GET, GRAPH, &[], None).await?;
         if me["mail"].is_string() { me["mail"].clone() } else { me["userPrincipalName"].clone() }
     };
