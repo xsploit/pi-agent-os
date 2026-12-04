@@ -169,7 +169,7 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
     let result = match method {
         "initialize" => Ok(json!({"protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}}, "serverInfo": {"name": "piagent", "version": crate::VERSION},
-            "instructions": "Tools of the Tuse. Every call is checked by the OS policy; BLOCKED/DENIED results must not be retried."})),
+            "instructions": "Tools of Tuse. Every call is checked by the OS policy; BLOCKED/DENIED results must not be retried."})),
         "ping" => Ok(json!({})),
         "tools/list" => b.handle(&caller, "tools.list", json!({})).await.map(|v| json!({"tools": v.as_array().cloned().unwrap_or_default().iter()
             .map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["parameters"]})).collect::<Vec<_>>()})),

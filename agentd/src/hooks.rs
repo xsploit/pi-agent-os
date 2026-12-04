@@ -7,14 +7,13 @@ use crate::store::now;
 use anyhow::{bail, Context};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_SCRIPT: usize = 16_000;
 const MAX_OUTPUT: usize = 4_000;
 
-fn dir() -> PathBuf { crate::config::etc().join("hooks.d") }
 fn hash(t: &str) -> String { format!("{:x}", Sha256::digest(t.replace('\r', ""))) }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 
@@ -44,7 +43,7 @@ impl Broker {
     /// What the human sees: every hook, whether it is on, and its last test.
     pub fn hook_list(&self) -> Value {
         let st = self.hook_state();
-        json!(scripts(&dir()).into_iter().map(|(name, src)| {
+        json!(scripts(&self.hooks_dir).into_iter().map(|(name, src)| {
             let h = hash(&src);
             let x = st.get(&name).cloned().unwrap_or(json!({}));
             json!({"name": name, "script": src, "every_s": every(&src), "on": x["on"] == json!(h),
@@ -56,7 +55,7 @@ impl Broker {
     pub fn hook_save(&self, name: &str, script: &str) -> anyhow::Result<Value> {
         if !valid_name(name) { bail!("name: letters, digits, - and _ only, at most 40"); }
         if script.trim().is_empty() || script.len() > MAX_SCRIPT { bail!("the script must be between 1 and {MAX_SCRIPT} characters"); }
-        let d = dir();
+        let d = self.hooks_dir.clone();
         std::fs::create_dir_all(&d)?;
         let path = d.join(format!("{name}.hook"));
         std::fs::write(&path, script.replace('\r', ""))?;
@@ -66,7 +65,7 @@ impl Broker {
 
     pub fn hook_remove(&self, name: &str) -> anyhow::Result<Value> {
         if !valid_name(name) { bail!("no such hook"); }
-        let _ = std::fs::remove_file(dir().join(format!("{name}.hook")));
+        let _ = std::fs::remove_file(self.hooks_dir.join(format!("{name}.hook")));
         let mut st = self.hook_state();
         st.remove(name);
         self.save_hook_state(&st);
@@ -75,7 +74,7 @@ impl Broker {
 
     /// One run now, exactly as it would run when on, but nothing wakes: the human sees what would.
     pub async fn hook_test(&self, name: &str) -> anyhow::Result<Value> {
-        let src = scripts(&dir()).into_iter().find(|x| x.0 == name).context("no such hook")?.1;
+        let src = scripts(&self.hooks_dir).into_iter().find(|x| x.0 == name).context("no such hook")?.1;
         let (code, out) = self.hook_run(name).await?;
         Ok(self.record_test(name, &hash(&src), code, &out))
     }
@@ -92,7 +91,7 @@ impl Broker {
 
     /// On only after a successful test of this exact version.
     pub fn hook_switch(&self, name: &str, on: bool) -> anyhow::Result<Value> {
-        let src = scripts(&dir()).into_iter().find(|x| x.0 == name).context("no such hook")?.1;
+        let src = scripts(&self.hooks_dir).into_iter().find(|x| x.0 == name).context("no such hook")?.1;
         let h = hash(&src);
         let mut st = self.hook_state();
         let x = st.entry(name.to_string()).or_insert(json!({}));
@@ -103,16 +102,16 @@ impl Broker {
     }
 
     async fn hook_run(&self, name: &str) -> anyhow::Result<(i32, String)> {
-        let path = dir().join(format!("{name}.hook")).to_string_lossy().to_string();
+        let path = self.hooks_dir.join(format!("{name}.hook")).to_string_lossy().to_string();
         crate::tools::sys::run(crate::tools::sys::user_cmd(&self.ctx, "agent", "bash", &[&path]), Duration::from_secs(60)).await
     }
 
     /// Hooks the human switched on, each on its own cadence.
     pub async fn run_hooks(self: Arc<Self>) {
-        let _ = std::fs::create_dir_all(dir());
+        let _ = std::fs::create_dir_all(&self.hooks_dir);
         loop {
             let st = self.hook_state();
-            for (name, src) in scripts(&dir()) {
+            for (name, src) in scripts(&self.hooks_dir) {
                 let x = st.get(&name).cloned().unwrap_or(json!({}));
                 if x["on"] != json!(hash(&src)) { continue; } // off, or changed since it was switched on
                 if now() - x["last_run"].as_f64().unwrap_or(0.0) < every(&src) { continue; }

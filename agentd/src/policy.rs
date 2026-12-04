@@ -135,7 +135,8 @@ pub fn rule_key(tool: &str, args: &Value) -> String {
     let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
     match tool {
         // a saved rule for a command does not also give it internet access
-        "shell" => format!("{run_as}:{}{}", if args["network"] == true { "online:" } else { "" }, s("command").split_whitespace().collect::<Vec<_>>().join(" ")),
+        // the folder decides what a relative command runs, and spaces inside quotes matter: both are part of it
+        "shell" => format!("{run_as}:{}cwd={}:{}", if args["network"] == true { "online:" } else { "" }, if s("cwd").is_empty() { "~".to_string() } else { normalize_path(&s("cwd")) }, s("command").trim()),
         "http_request" | "browser_open" => format!("host:{}", host_of(&s("url"))),
         "browser_click" | "browser_type" | "browser_press" => format!("host:{}", s("_host")),
         "launch_app" => format!("{}:app:{}", args["screen"].as_str().unwrap_or("agent"), s("app")),
@@ -284,8 +285,11 @@ pub const CHOICES: &[(&str, &str)] = &[
 ];
 
 /// The decisions a human can take, for approval cards.
-pub fn choices(pre: bool) -> Value {
-    json!(CHOICES.iter().filter(|(i, _)| !pre || ["allow_once", "deny"].contains(i)).map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>())
+/// External MCP clients have no task the broker can see end, and several instances share a name,
+/// so "for this task" would carry over to other sessions: they get once / always / deny.
+pub fn choices(pre: bool, task_id: &str) -> Value {
+    let mcp = task_id.starts_with("mcp:");
+    json!(CHOICES.iter().filter(|(i, _)| (!pre || ["allow_once", "deny"].contains(i)) && !(mcp && *i == "allow_task")).map(|(i, l)| json!({"id": i, "label": l})).collect::<Vec<_>>())
 }
 
 impl Policy {
@@ -421,7 +425,7 @@ impl Policy {
         on_created(&id, &req);
         let _ = self.events.send(json!({"event": "approval_requested", "id": id, "requirement": req,
             "task_id": t.id, "tool": tool, "args": args, "reason": v.reason, "risk": v.risk, "review": review,
-            "pre": pre, "choices": choices(pre)}));
+            "pre": pre, "choices": choices(pre, &t.id)}));
         let secs = self.cfg.u("general.approval_timeout_s", 300);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(secs), n.notified()).await;
         self.waiters.lock().unwrap().remove(&id);
@@ -443,6 +447,7 @@ impl Policy {
         // whatever button was pressed (the desktop card shows them all), a pre-approval covers one run
         let pre = row["pre"] == 1;
         let choice = if pre && choice != "deny" { "allow_once" } else { choice };
+        let choice = if choice == "allow_task" && row["task_id"].as_str().unwrap_or("").starts_with("mcp:") { "allow_once" } else { choice };
         let tool = row["tool"].as_str().unwrap_or("").to_string();
         let tool = tool.as_str();
         let args: Value = serde_json::from_str(row["args"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
@@ -557,6 +562,28 @@ mod tests {
         assert_eq!(h.await.unwrap()["status"], "approved");
         assert_eq!(p.check("shell", Risk::Act, &args, &t()).decision, Decision::Allow);
     }
+    #[test] fn a_shell_grant_is_for_one_folder_and_the_exact_command() {
+        let k = |c: &str, cwd: &str| rule_key("shell", &json!({"command": c, "cwd": cwd}));
+        assert_ne!(k("./build.sh", "/home/agent/a"), k("./build.sh", "/home/agent/b"));
+        assert_ne!(k("echo 'a  b'", ""), k("echo 'a b'", ""));
+        assert_eq!(k(" ls ", "/tmp/"), k("ls", "/tmp"));
+    }
+    #[tokio::test] async fn an_external_mcp_client_gets_no_lasting_task_grant() {
+        let p = Arc::new(pol("[general]
+approval_timeout_s = 5"));
+        let mut rx = p.events.subscribe();
+        let mcp = TaskCtx { id: "mcp:codex".into(), ..Default::default() };
+        let args = json!({"command": "sudo reboot"});
+        let v = p.check("shell", Risk::Act, &args, &mcp);
+        let (p2, a2, m2) = (p.clone(), args.clone(), mcp.clone());
+        let h = tokio::spawn(async move { p2.request_approval(&m2, "shell", &a2, &v, "").await });
+        let ev = rx.recv().await.unwrap();
+        assert!(!ev["choices"].to_string().contains("allow_task"), "{}", ev["choices"]);
+        // even if a card offers it anyway, it counts as once: another session with the same name gets nothing
+        p.decide(ev["id"].as_str().unwrap(), "allow_task", ev["requirement"].as_str().unwrap(), "").unwrap();
+        assert_eq!(h.await.unwrap()["choice"], "allow_once");
+        assert_eq!(p.check("shell", Risk::Act, &args, &mcp).decision, Decision::Ask);
+    }
 
     /// Ask in advance for `args` and answer with `choice`.
     async fn preapprove(p: &Arc<Policy>, t: &TaskCtx, args: &Value, choice: &str) {
@@ -621,9 +648,9 @@ mod tests {
         assert_eq!(p.check("shell", Risk::Act, &json!({"command": "cat /etc//piagent/keys.env"}), &t()).decision, Decision::Block);
     }
     #[test] fn rule_keys_are_exact_never_wildcard() {
-        assert_eq!(rule_key("shell", &json!({"command": "rm -r ~/old"})), "agent:rm -r ~/old");
+        assert_eq!(rule_key("shell", &json!({"command": "rm -r ~/old"})), "agent:cwd=~:rm -r ~/old");
         assert_ne!(rule_key("shell", &json!({"command": "rm -r ~/old"})), rule_key("shell", &json!({"command": "rm -r /home/pi", "run_as": "root"})));
-        assert!(rule_key("shell", &json!({"command": "A=$(reboot)"})).starts_with("agent:A="));
+        assert!(rule_key("shell", &json!({"command": "A=$(reboot)"})).starts_with("agent:cwd=~:A="));
         assert!(rule_key("power", &json!({"action": "reboot"})).starts_with("exact:"));
         // model-supplied url on a browser click does not choose the scope
         assert_eq!(rule_key("browser_click", &json!({"url": "https://trusted.com", "_host": "evil.com"})), "host:evil.com");

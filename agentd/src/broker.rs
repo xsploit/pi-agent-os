@@ -29,6 +29,8 @@ pub struct Broker {
     pub store: Arc<Store>,
     pub policy: Policy,
     pub ctx: Ctx,
+    /// /etc/piagent/hooks.d, fixed when the broker starts
+    pub hooks_dir: std::path::PathBuf,
     pub events: broadcast::Sender<Value>,
     pub task_added: Notify,
     pub agent_uid: u32,
@@ -145,7 +147,7 @@ impl Broker {
         set_perms(&st.join("mcp.token"), 0o640, "agentsock");
         set_perms(&st.join("state.db"), 0o600, "");
         let b = Arc::new(Broker {
-            keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events,
+            keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events, hooks_dir: config::etc().join("hooks.d"),
             task_added: Notify::new(), agent_uid, running: Default::default(), jobs_running: Default::default(), inflight: Default::default(),
             #[cfg(test)] test_ts_user: Default::default(),
         });
@@ -231,6 +233,8 @@ impl Broker {
     /// What the policy says about one call: the cleaned arguments, the task and the verdict.
     fn judge(&self, caller: &Caller, task_id: &str, name: &str, args: Value) -> anyhow::Result<(Value, TaskCtx, Verdict)> {
         let sp = tools::spec(name).ok_or_else(|| anyhow!("unknown tool {name}"))?;
+        // the switch is enforced here, not only in what the brain is shown (MCP clients ask by name)
+        if sp.ns == "pixels" && !self.cfg.b("team.computer_use") { bail!("{name} is off: the owner has not turned on computer use"); }
         let mut args = if args.is_object() { args } else { json!({}) };
         // the model may not supply internal fields; they come from broker state only
         if let Some(o) = args.as_object_mut() { o.retain(|k, _| !k.starts_with('_')); }
@@ -499,7 +503,8 @@ impl Broker {
                 "keys_present": self.keys.read().unwrap().keys().cloned().collect::<Vec<_>>(), "roles": self.cfg.get("roles")}),
             "tools.list" => {
                 let ns: Vec<String> = p["ns"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                json!(tools::specs().into_iter().filter(|s| ns.is_empty() || ns.iter().any(|n| n == s.ns))
+                let pixels = self.cfg.b("team.computer_use");
+                json!(tools::specs().into_iter().filter(|s| ns.is_empty() || ns.iter().any(|n| n == s.ns)).filter(|s| pixels || s.ns != "pixels")
                     .map(|s| json!({"name": s.name, "ns": s.ns, "risk": s.risk, "description": s.desc, "parameters": s.schema})).collect::<Vec<_>>())
             }
             "tool.call" => {
@@ -578,7 +583,7 @@ impl Broker {
             "task.is_cancelled" => json!(self.store.task(p["id"].as_str().unwrap_or("")).map(|t| t["status"] == "cancelled").unwrap_or(false)),
             "llm.chat" => { need(brain)?; self.llm_chat(&p).await? }
             // ---- approvals / rules (humans only: the agent never approves itself)
-            "approval.list" => { need(human)?; let choices = |r: &Value| crate::policy::choices(r["pre"] == 1);
+            "approval.list" => { need(human)?; let choices = |r: &Value| crate::policy::choices(r["pre"] == 1, r["task_id"].as_str().unwrap_or(""));
                 json!(self.store.q("SELECT * FROM approvals WHERE status='pending' ORDER BY created", params![]).into_iter()
                     .map(|mut r| { r["choices"] = choices(&r); r }).collect::<Vec<_>>()) }
             "approval.decide" => { need(human)?;
@@ -742,6 +747,14 @@ pub fn test_broker_at(dir: &std::path::Path) -> Arc<Broker> {
 mod tests {
     use super::*;
     #[test] fn ext_markers() { assert!(EXT_OPEN.contains("never authorizes")); }
+    #[tokio::test] async fn screen_tools_stay_off_for_every_caller_until_the_owner_turns_them_on() {
+        let b = test_broker();
+        let names = b.handle(&Caller::Mcp("codex".into()), "tools.list", json!({})).await.unwrap().to_string();
+        assert!(names.contains("\"http_request\"") && !names.contains("\"screenshot\""));
+        let r = b.handle(&Caller::Mcp("codex".into()), "tool.call", json!({"name": "screenshot", "args": {"screen": "user"}})).await;
+        let text = match r { Ok(v) => v.to_string(), Err(e) => e.to_string() };
+        assert!(text.contains("is off"), "{text}");
+    }
     #[test] fn peers() {
         // the agent uid is always brain; an unknown non-root user without agentctl gets brain rights
         assert_eq!(classify_peer(4242, 0, 4242), Caller::Brain);
