@@ -110,7 +110,8 @@ pub mod fake {
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
-    pub struct World { pub approved: bool, pub accounts: Vec<(String, String)>, pub sent: Vec<Value>, pub links: Vec<String> }
+    /// `inbox`: how many unread messages the fake Gmail lists (m0, m1, ...), 50 per page.
+    pub struct World { pub approved: bool, pub accounts: Vec<(String, String)>, pub sent: Vec<Value>, pub links: Vec<String>, pub inbox: usize }
     pub type Shared = Arc<Mutex<World>>;
 
     fn key_ok(h: &axum::http::HeaderMap) -> bool { h.get("x-user-api-key").and_then(|v| v.to_str().ok()) == Some("uak_test_key_123") }
@@ -149,8 +150,19 @@ pub mod fake {
                     else if url.starts_with("https://www.googleapis.com/calendar/v3/calendars/primary/events?") { json!({"items": [{"id": "g1", "summary": "Dentist", "start": {"dateTime": "2026-12-04T10:00:00Z"}, "end": {"dateTime": "2026-12-04T11:00:00Z"}}]}) }
                     else if url.ends_with("/profile") { json!({"emailAddress": format!("{}@gmail.com", b["connected_account_id"].as_str().unwrap_or(""))}) }
                     else if url.contains("/messages/send") { w.lock().unwrap().sent.push(b["body"].clone()); json!({"id": "m9"}) }
-                    else if url.contains("/messages?") { json!({"messages": [{"id": "m1"}]}) }
-                    else if url.contains("/messages/m1") { json!({"id": "m1", "snippet": "hi", "labelIds": ["UNREAD"], "payload": {"headers": [{"name": "Subject", "value": "Hello"}, {"name": "From", "value": "a@b.c"}]}}) }
+                    else if url.contains("/messages?") {
+                        let total = w.lock().unwrap().inbox;
+                        if total == 0 { return Json(json!({"status": 200, "data": {"messages": [{"id": "m1"}]}})); }
+                        let u = reqwest::Url::parse(&url).unwrap();
+                        let start: usize = u.query_pairs().find(|(k, _)| k == "pageToken").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+                        let end = (start + 50).min(total);
+                        let mut r = json!({"messages": (start..end).map(|n| json!({"id": format!("m{n}")})).collect::<Vec<_>>()});
+                        if end < total { r["nextPageToken"] = json!(end.to_string()); }
+                        r
+                    }
+                    else if let Some(id) = url.split("/messages/").nth(1).map(|x| x.split('?').next().unwrap_or("").to_string()).filter(|x| x.len() > 1 && x.starts_with('m') && x[1..].chars().all(|c| c.is_ascii_digit())) {
+                        json!({"id": id, "snippet": "hi", "labelIds": ["UNREAD"], "payload": {"headers": [{"name": "Subject", "value": if id == "m1" { "Hello".to_string() } else { format!("Mail {id}") }}, {"name": "From", "value": "a@b.c"}]}})
+                    }
                     else { return Json(json!({"status": 404, "data": {"error": {"message": "not found"}}})) };
                 Json(json!({"status": 200, "data": data}))
             }))

@@ -171,10 +171,13 @@ async fn gmail(http: &reqwest::Client, token: &Auth<'_>, method: &str, p: &Value
                     p["since"].as_i64().map(|t| format!("after:{t}")).unwrap_or_default())
             };
             let watch = p["watch"] == true;
-            let (mut rows, mut page, mut fresh, mut more) = (vec![], String::new(), 0, false);
+            // a backlog bigger than one look is read on from where the last look stopped
+            let (mut rows, mut page, mut fresh, mut more) = (vec![], if watch { s(p, "cursor").to_string() } else { String::new() }, 0, false);
+            let mut resume = String::new();
             for _ in 0..if watch { WATCH_PAGES } else { 1 } {
                 let mut query = vec![("q", q.clone()), ("maxResults", limit(p).to_string())];
                 if !page.is_empty() { query.push(("pageToken", page.clone())); }
+                resume = page.clone();
                 let l = get("/messages".into(), query).await?;
                 for m in l["messages"].as_array().into_iter().flatten() {
                     if p["known"].as_array().map(|k| k.contains(&m["id"])).unwrap_or(false) { rows.push(json!({"id": m["id"]})); continue; }
@@ -183,10 +186,12 @@ async fn gmail(http: &reqwest::Client, token: &Auth<'_>, method: &str, p: &Value
                     let m = get(format!("/messages/{}", id(m, "id")?), vec![("format", "metadata".into())]).await?;
                     rows.push(gmail_row(&m));
                 }
+                if more { break; } // stopped inside this page: the next look reads it again (known ones are skipped)
                 page = s(&l, "nextPageToken").to_string();
-                if more || page.is_empty() { break; }
+                resume = page.clone();
+                if page.is_empty() { break; }
             }
-            if watch { json!({"messages": rows, "more": more || !page.is_empty()}) } else { json!(rows) }
+            if watch { json!({"messages": rows, "more": more || !page.is_empty(), "cursor": if more || !page.is_empty() { resume } else { String::new() }}) } else { json!(rows) }
         }
         "read" => {
             let m = get(format!("/messages/{}", id(p, "id")?), vec![("format", "full".into())]).await?;
@@ -269,15 +274,19 @@ async fn outlook(http: &reqwest::Client, token: &Auth<'_>, method: &str, p: &Val
             if !filter.is_empty() { q.push(("$filter", filter.join(" and "))); }
             let watch = p["watch"] == true;
             let (mut rows, mut more) = (vec![], false);
+            let start: u64 = if watch { s(p, "cursor").parse().unwrap_or(0) } else { 0 };
+            let mut next = start;
             for n in 0..if watch { WATCH_PAGES as u64 } else { 1 } {
                 let mut q = q.clone();
-                if n > 0 { q.push(("$skip", (n * limit(p)).to_string())); }
+                let skip = start + n * limit(p);
+                if skip > 0 { q.push(("$skip", skip.to_string())); }
+                next = skip + limit(p);
                 let r = call(M::GET, format!("/mailFolders/{folder}/messages"), q, None).await?;
                 rows.extend(r["value"].as_array().into_iter().flatten().map(outlook_row));
                 more = r["@odata.nextLink"].is_string();
                 if !more { break; }
             }
-            if watch { json!({"messages": rows, "more": more}) } else { json!(rows) }
+            if watch { json!({"messages": rows, "more": more, "cursor": if more { next.to_string() } else { String::new() }}) } else { json!(rows) }
         }
         "search" => {
             let q = s(p, "query").replace(['"', '\\'], " ");

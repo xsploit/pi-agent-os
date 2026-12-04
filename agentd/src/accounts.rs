@@ -259,10 +259,11 @@ impl Accounts {
 
     /// Unread messages since a time (IMAP: after a message number), and whether some are still left to read.
     /// `known` ids come back without details.
-    pub async fn unread(&self, id: &str, since: f64, known: &[Value], uid: u64) -> anyhow::Result<(Vec<Value>, bool)> {
-        let p = json!({"unread": true, "limit": 50, "since": since as i64, "known": known, "watch": true, "after_uid": uid});
+    /// `cursor`: where the last look stopped inside a backlog; the answer gives the next one.
+    pub async fn unread(&self, id: &str, since: f64, known: &[Value], uid: u64, cursor: &str) -> anyhow::Result<(Vec<Value>, bool, String)> {
+        let p = json!({"unread": true, "limit": 50, "since": since as i64, "known": known, "watch": true, "after_uid": uid, "cursor": cursor});
         let r: Value = serde_json::from_str(&self.call(&json!({"service": id, "method": "list", "params": p})).await?)?;
-        Ok((r["messages"].as_array().cloned().context("unexpected answer from the mail service")?, r["more"] == true))
+        Ok((r["messages"].as_array().cloned().context("unexpected answer from the mail service")?, r["more"] == true, s(&r, "cursor").to_string()))
     }
 
     // ------------------------------------------------------------ calls
@@ -916,6 +917,14 @@ mod tests {
         assert!(a.call(&json!({"service": "acct_google_calendar", "method": "calendar_list", "params": {}})).await.unwrap().contains("Dentist"));
         assert_eq!(a.risk(&json!({"service": "acct_google_calendar", "method": "calendar_add"})).unwrap(), Risk::Danger);
         assert!(a.risk(&json!({"service": "acct_google_calendar", "method": "send"})).is_err(), "no mail through a calendar");
+        // a backlog bigger than one look: the watch goes on from where it stopped instead of rereading the first 500
+        w.lock().unwrap().inbox = 620;
+        let known: Vec<Value> = (0..500).map(|n| json!(format!("m{n}"))).collect();
+        let (rows, more, cursor) = a.unread("acct_gmail", 0.0, &known, 0, "").await.unwrap();
+        assert!(more && !cursor.is_empty() && rows.iter().all(|r| r.get("subject").is_none()), "the first look sees only known mail");
+        let (rows, more, _) = a.unread("acct_gmail", 0.0, &known, 0, &cursor).await.unwrap();
+        assert_eq!(rows.iter().find(|r| r.get("subject").is_some()).map(|r| r["id"].clone()), Some(json!("m500")));
+        assert!(more, "100 new per look at most, the rest next time");
         // removing the Composio sign-in removes what depends on it
         let cid = a.composio_id().unwrap();
         a.handle("account.remove", &json!({"id": cid})).await.unwrap();

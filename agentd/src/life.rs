@@ -30,6 +30,8 @@ const MAX_BODY: usize = 512 << 10;
 const MAX_SEEN: usize = 2000;
 /// Mails waiting for a turn; beyond this the human is told to look themselves.
 const MAX_WAITING: usize = 1000;
+/// The most new messages one look at one mailbox can bring (pages of 50).
+const PER_LOOK: usize = 500;
 const MAX_MAILS: usize = 60;
 /// Characters in a page upkeep writes, and people pages it sees at once.
 const MAX_PAGE: usize = 2000;
@@ -714,24 +716,33 @@ impl Broker {
         // an account waiting for a new sign-in keeps its place
         let mut accounts = st["accounts"].as_object().cloned().unwrap_or_default();
         accounts.retain(|id, _| self.accounts.has(id));
-        let mut errors = vec![];
+        let (mut errors, mut later) = (vec![], 0);
         for (id, who) in &boxes {
+            // only look when everything one look can bring has room: what is fetched counts as seen
+            if batch.len() + PER_LOOK > MAX_MAILS + MAX_WAITING { later += 1; continue; }
             let mut a = accounts.get(id).cloned().unwrap_or(json!({}));
             if a["who"] != json!(who) { a = json!({"who": who}); }
             if a["retry_at"].as_f64() > Some(now()) { errors.push(format!("{id}: waiting after an error")); continue; }
             // overlap by an hour: mail can be indexed late, and known ids are skipped
             let (t, since) = (now(), a["since"].as_f64().unwrap_or(now()) - 3600.0);
             let known = a["seen"].as_array().cloned().unwrap_or_default();
-            match self.accounts.unread(id, since, &known, a["uid"].as_u64().unwrap_or(0)).await {
-                Ok((rows, more)) => {
+            match self.accounts.unread(id, since, &known, a["uid"].as_u64().unwrap_or(0), s(&a, "cursor")).await {
+                Ok((rows, more, cursor)) => {
                     let first = a["since"].is_null();
                     let new = new_mail(&mut a, &rows);
                     batch.extend(new.iter().map(|r| {
                         let from = r["from"].as_str().map(String::from).unwrap_or_else(|| r["from"].to_string()); // a list over IMAP
                         json!({"account": id, "id": r["id"], "from": line(&from, 200), "subject": line(s(r, "subject"), 300), "date": r["date"], "preview": line(s(r, "preview"), 300)})
                     }));
-                    // with more left, the same window is read again and what is known is skipped
-                    if first || !more { a["since"] = json!(t); }
+                    // with more left, the next look goes on from where this one stopped; the window
+                    // moves only once the backlog is read, to when that backlog began
+                    if first || !more {
+                        a["since"] = json!(if first { t } else { a["backlog_t"].as_f64().unwrap_or(t) });
+                        (a["cursor"], a["backlog_t"]) = (Value::Null, Value::Null);
+                    } else {
+                        if a["backlog_t"].is_null() { a["backlog_t"] = json!(t); }
+                        a["cursor"] = json!(cursor);
+                    }
                     (a["fails"], a["retry_at"]) = (json!(0), Value::Null);
                 }
                 Err(e) => {
@@ -744,15 +755,15 @@ impl Broker {
         }
         let found = batch.len();
         // what does not fit in this turn is kept for the next one
-        let mut waiting = if found > MAX_MAILS { batch.split_off(MAX_MAILS) } else { vec![] };
-        let full = waiting.len() > MAX_WAITING;
-        waiting.truncate(MAX_WAITING);
+        let waiting = if found > MAX_MAILS { batch.split_off(MAX_MAILS) } else { vec![] };
+        let full = later > 0;
         st["waiting"] = json!(waiting);
         st["accounts"] = Value::Object(accounts);
         (st["task"], st["retry_at"]) = (Value::Null, Value::Null);
         if !batch.is_empty() { st["task"] = self.submit(&mail_prompt(&batch, full, s(&self.prefs(), "notes")), "mail", "watcher", true, false, "", "")["id"].clone(); }
         st["batch"] = json!(batch);
         self.set_setting("mail_watch", &st.to_string());
+        if later > 0 { errors.push(format!("{later} mailbox(es) wait until the mail already found is read")); }
         if !errors.is_empty() { bail!("{found} new; {}", errors.join("; ")); }
         Ok(format!("{found} new"))
     }

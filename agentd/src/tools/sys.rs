@@ -354,6 +354,12 @@ pub async fn kill_process(a: &Value) -> anyhow::Result<ToolOut> {
     let sig = format!("-{sig}");
     Ok(ToolOut::text(run_simple("kill", &[&sig, &pid.to_string()]).await))
 }
+/// A change that exited with an error is a failure, not a done action: its receipt must let a
+/// restarted task try it again. Reading commands just report their exit code.
+fn finished(code: i32, out: &str, changes: bool) -> anyhow::Result<ToolOut> {
+    if changes && code != 0 { bail!("it failed (exit {code}); nothing says it took effect:\n{out}"); }
+    Ok(ToolOut::text(format!("exit {code}\n{out}")))
+}
 pub async fn service(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let name = a["name"].as_str().context("name")?;
     if name.is_empty() || name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:".contains(c)) {
@@ -373,7 +379,7 @@ pub async fn service(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
         if user { user_cmd(ctx, "user", "systemctl", &v) } else { let mut c = Command::new("systemctl"); c.args(&v); c }
     };
     let (code, out) = run(c, Duration::from_secs(60)).await?;
-    Ok(ToolOut::text(format!("exit {code}\n{out}")))
+    finished(code, &out, !["status", "logs"].contains(&act))
 }
 pub async fn packages(a: &Value) -> anyhow::Result<ToolOut> {
     let names: Vec<String> = a["names"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -393,7 +399,7 @@ pub async fn packages(a: &Value) -> anyhow::Result<ToolOut> {
         x => bail!("bad action {x}"),
     }
     let (code, out) = run(c, Duration::from_secs(1800)).await?;
-    Ok(ToolOut::text(format!("exit {code}\n{out}")))
+    finished(code, &out, matches!(a["action"].as_str().unwrap_or(""), "install" | "remove" | "upgrade"))
 }
 pub async fn network(a: &Value) -> anyhow::Result<ToolOut> {
     let ssid = a["ssid"].as_str().unwrap_or("");
@@ -410,7 +416,7 @@ pub async fn network(a: &Value) -> anyhow::Result<ToolOut> {
     let mut c = Command::new("nmcli");
     c.args(&args);
     let (code, out) = run(c, Duration::from_secs(60)).await?;
-    Ok(ToolOut::text(format!("exit {code}\n{out}")))
+    finished(code, &out, !matches!(a["action"].as_str().unwrap_or("status"), "status" | "wifi_list"))
 }
 pub async fn audio(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
     let v = format!("{}%", a["value"].as_u64().unwrap_or(50).min(150));
@@ -423,7 +429,7 @@ pub async fn audio(ctx: &Ctx, a: &Value) -> anyhow::Result<ToolOut> {
         x => bail!("bad action {x}"),
     };
     let (code, out) = run(user_cmd(ctx, "user", prog, &args), Duration::from_secs(120)).await?;
-    Ok(ToolOut::text(format!("exit {code}\n{out}")))
+    finished(code, &out, a["action"].as_str().unwrap_or("status") != "status")
 }
 pub async fn power(a: &Value) -> anyhow::Result<ToolOut> {
     let act = match a["action"].as_str().unwrap_or("") { "reboot" => "reboot", "shutdown" => "poweroff", "suspend" => "suspend", x => bail!("bad action {x}") };
@@ -519,6 +525,11 @@ mod job_tests {
 #[cfg(test)]
 mod file_tests {
     use super::*;
+    #[test] fn a_change_that_exits_with_an_error_is_not_done() {
+        assert!(finished(1, "Failed to restart x.service", true).is_err());
+        assert!(finished(0, "", true).is_ok());
+        assert_eq!(finished(3, "inactive", false).ok().expect("status").text, "exit 3\ninactive");
+    }
     #[tokio::test] async fn lines_from_the_middle_of_a_long_file_keep_their_numbers() {
         let b = crate::broker::test_broker();
         let path = std::env::temp_dir().join(format!("long-{}.log", uuid::Uuid::new_v4()));

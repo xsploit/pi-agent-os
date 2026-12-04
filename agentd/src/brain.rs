@@ -407,7 +407,7 @@ impl Run {
         for id in &self.attachments {
             let Ok(file) = c.call("file.get", json!({"id": id})).await else { continue };
             let mime = file["mime"].as_str().unwrap_or("");
-            match save_to_library(&file) {
+            match save_to_library(id, &file) {
                 Ok(p) => note.push_str(&format!("\n[attached file: {p} ({mime})]")),
                 Err(e) => note.push_str(&format!("\n[an attachment could not be opened: {e:#}]")),
             }
@@ -460,7 +460,7 @@ impl Run {
                 _ => c.call("item.list", json!({"kind": "skill"})).await?,
             }.to_string(),
             "library" => match g("action") {
-                "fetch" => save_to_library(&c.call("file.get", json!({"id": g("id")})).await?)?,
+                "fetch" => save_to_library(&g("id"), &c.call("file.get", json!({"id": g("id")})).await?)?,
                 "save" => {
                     let data = tokio::fs::read(g("path")).await.with_context(|| format!("reading {}", g("path")))?;
                     let name = std::path::Path::new(g("path")).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -596,8 +596,10 @@ fn engine_command(engine: &str, task: &str, cwd: &str, session: &str) -> String 
 }
 
 /// Put a library file into ~/library (as the agent user) and return its path.
-fn save_to_library(file: &Value) -> anyhow::Result<String> {
-    let dir = format!("{}/library", home());
+/// Each file gets a folder of its own (its library id), so two files with the same name never overwrite each other.
+fn save_to_library(id: &str, file: &Value) -> anyhow::Result<String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') { anyhow::bail!("bad file id"); }
+    let dir = format!("{}/library/{id}", home());
     std::fs::create_dir_all(&dir)?;
     let name = file["name"].as_str().context("name")?;
     if name.contains('/') || name.starts_with('.') { anyhow::bail!("bad file name"); }
@@ -672,6 +674,15 @@ async fn work(cfg: &Arc<Config>, user: &str, background: bool, slots: usize) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test] fn two_attachments_with_the_same_name_both_survive() {
+        use base64::Engine;
+        let f = |text: &str| json!({"name": "notes.txt", "data": base64::engine::general_purpose::STANDARD.encode(text)});
+        let a = save_to_library("file_a1", &f("first")).unwrap();
+        let b = save_to_library("file_b2", &f("second")).unwrap();
+        assert_ne!(a, b);
+        assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&b).unwrap()), ("first".into(), "second".into()));
+        assert!(save_to_library("../x", &f("x")).is_err());
+    }
     use super::*;
     #[test] fn quoting() { assert_eq!(shell_quote("it's"), "'it'\\''s'"); }
     #[test] fn excerpts_keep_both_ends() {
