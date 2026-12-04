@@ -36,7 +36,12 @@ pre,.copy{white-space:pre-wrap;overflow-wrap:anywhere} pre{padding:10px;backgrou
 .side-menu .menu-heading{margin:14px 0 4px 12px} .nav-empty{padding:4px 12px}
 .drawer-bar{position:sticky;bottom:0;margin-top:auto;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 0 calc(4px + env(safe-area-inset-bottom));background:#222224}
 .drawer-bar .icon-button{width:48px;height:48px;border-radius:50%;background:#303032} .nav-search{border-radius:999px;padding:12px 16px;background:#303032;border:0}
-.back-link{background:transparent;border:0;padding:4px 0;color:var(--muted);margin-bottom:6px}
+.provider-tabs{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;margin-bottom:10px;scrollbar-width:none} .provider-tabs::-webkit-scrollbar{display:none}
+.provider-tabs button{flex:0 0 auto;white-space:nowrap;border-radius:999px;padding:8px 14px;background:#303032;border:0;color:#fff;font-size:.92rem}
+.provider-tabs button.off{color:var(--muted)} .provider-tabs button.on{background:#0a84ff;color:#fff}
+.back-link{background:transparent;border:0;padding:4px 0;color:var(--muted);margin-bottom:6px;justify-self:start}
+dialog .spread:first-child{flex-wrap:nowrap;align-items:flex-start} dialog .spread:first-child h2{flex:1;min-width:0}
+@media(max-width:720px){dialog:not(.drawer){width:100%;max-width:100%;margin:auto 0 0;border-radius:20px 20px 0 0;border-width:1px 0 0;max-height:92dvh;padding:18px 16px calc(18px + env(safe-area-inset-bottom))} dialog h2{font-size:1.15rem}}
 .stack{display:grid;gap:12px} .card{padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:16px;overflow-wrap:anywhere}
 .card>*+*,details>*+*{margin-top:8px}
 #app{height:100dvh;display:grid;grid-template-columns:72px minmax(0,1fr) auto;overflow:hidden}
@@ -1288,7 +1293,7 @@ function drawDecider(target) {
     model.value = d.model;
     rpc('decider.models').then(rows => {
       if (!rows?.length) return;
-      model.replaceChildren(...rows.map(m => new Option((m.name || m.id) + ' · $' + m.price + ' per million', m.id)));
+      model.replaceChildren(...rows.map(m => new Option((m.name || m.id) + ' · ' + (m.per_call ? '$' + m.per_call + ' per call' : '$' + m.price + ' per million'), m.id)));
       if (!rows.some(m => m.id === d.model)) model.prepend(new Option(d.model, d.model));
       model.value = d.model;
     }).catch(() => {});
@@ -1376,7 +1381,7 @@ function drawModels(target) {
 function modelPicker(role, providers, roles) {
   const chosen = {provider:role?.provider || 'vercel', model:role?.model || ''};
   let models = [];
-  const tabs = el('div', 'tabs');
+  const tabs = el('div', 'provider-tabs');
   const search = field('Search models');
   search.input.type = 'search';
   const box = el('div', 'models');
@@ -1384,9 +1389,13 @@ function modelPicker(role, providers, roles) {
   const picked = el('p', 'small muted');
   const showPicked = () => { picked.textContent = chosen.model ? 'Chosen: ' + chosen.model : 'Pick a model'; };
   const drawTabs = () => tabs.replaceChildren(...providers.map(provider => {
-    const tab = button(provider.title.replace(/ \(.*/, '') + (provider.ready ? '' : ' (not set up)'), () => { chosen.provider = provider.id; chosen.model = ''; drawTabs(); load(); });
+    const name = provider.title.replace(/ \(.*/, '');
+    const tab = button(name, () => { chosen.provider = provider.id; chosen.model = ''; drawTabs(); load(); });
     tab.classList.toggle('on', provider.id === chosen.provider);
-    tab.title = provider.title;
+    tab.classList.toggle('off', !provider.ready);
+    tab.setAttribute('aria-label', name + (provider.ready ? '' : ' (not set up)'));
+    tab.title = provider.title + (provider.ready ? '' : ' · not set up');
+    if (provider.id === chosen.provider) requestAnimationFrame(() => tab.scrollIntoView({block:'nearest', inline:'center'}));
     return tab;
   }));
   const drawList = () => {

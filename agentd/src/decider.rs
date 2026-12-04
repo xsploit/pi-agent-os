@@ -57,7 +57,9 @@ impl Broker {
         let v: Value = serde_json::from_str(&crate::tools::sys::limited_body(r, 8 << 20).await.0).context("unexpected answer from the gateway")?;
         let mut rows: Vec<Value> = v["data"].as_array().into_iter().flatten().filter(|m| m["type"] == "evaluation" && allowed(s(m, "id"))).map(|m| {
             let per_token: f64 = s(&m["pricing"], "input").parse().unwrap_or(0.0);
-            json!({"id": m["id"], "name": m["name"], "price": (per_token * 1e6 * 1000.0).round() / 1000.0})
+            // some are priced per call instead of per token
+            let per_call: f64 = s(&m["pricing"], "request").parse().unwrap_or(0.0);
+            json!({"id": m["id"], "name": m["name"], "price": (per_token * 1e6 * 1000.0).round() / 1000.0, "per_call": per_call})
         }).collect();
         rows.sort_by(|a, b| a["price"].as_f64().partial_cmp(&b["price"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
         Ok(json!(rows))
