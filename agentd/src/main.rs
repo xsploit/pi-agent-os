@@ -8,6 +8,7 @@ mod brain;
 mod broker;
 mod codex_voice;
 mod combos;
+mod composio;
 mod config;
 mod connectors;
 mod ctl;

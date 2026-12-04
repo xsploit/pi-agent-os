@@ -12,11 +12,18 @@
  {
   "id": "gmail",
   "title": "Gmail",
+  "kind": "app",
+  "toolkit": "gmail",
+  "help": "Sign in with Google and press Allow: no password and nothing to set up. Composio, a separate company, keeps the Google sign-in and passes this device's mail requests to Gmail."
+ },
+ {
+  "id": "gmail_own_app",
+  "title": "Gmail with my own Google Cloud app",
   "kind": "gmail",
   "auth_url": "https://accounts.google.com/o/oauth2/v2/auth",
   "token_url": "https://oauth2.googleapis.com/token",
   "scope": "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events",
-  "help": "Needs your own Google Cloud app (client ID and secret). No setup at all: use Composio, Zapier or Pipedream above instead, or Mail with an app password."
+  "help": "For people who run their own Google Cloud app (client ID and secret). Everyone else: use Gmail above."
  },
  {
   "id": "outlook",
@@ -31,7 +38,7 @@
   "id": "imap",
   "title": "Mail (Gmail, iCloud, Yahoo...) with an app password",
   "kind": "imap",
-  "help": "Free, and straight from this device to your mail provider. Gmail: open myaccount.google.com/apppasswords (2-Step Verification must be on), make one called Pi Agent, and paste the 16 letters here with your address. Outlook.com no longer accepts app passwords."
+  "help": "Straight from this device to your mail provider, no company in between. Needs an app password: for Gmail make one at myaccount.google.com/apppasswords (2-Step Verification must be on) and paste the 16 letters here with your address. Outlook.com no longer accepts app passwords."
  },
  {
   "id": "composio",

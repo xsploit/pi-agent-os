@@ -433,7 +433,7 @@ impl Broker {
                 need_human()?;
                 let r = self.accounts.handle(m, p).await?;
                 // reading the list, or a sign-in still waiting for its code, changes nothing
-                if m != "account.presets" && !(m == "account.device_poll" && r["pending"] == true) { self.emit(json!({"event": "accounts"})); }
+                if m != "account.presets" && !(["account.device_poll", "account.app_poll"].contains(&m) && r["pending"] == true) { self.emit(json!({"event": "accounts"})); }
                 if let Some(req) = r["request"].as_str() { self.card_done(req, "connected the account on the card"); }
                 r
             }
@@ -830,7 +830,7 @@ mod tests {
 
     #[tokio::test] async fn connect_cards_finish_once_and_the_task_goes_on() {
         let b = broker();
-        for bad in ["javascript:alert(1)", "gmail", "outlook"] { assert!(b.handle(&Caller::Brain, "item.add", json!({"kind": "secret_request", "title": "x", "data": {"name": "CONNECT", "connect": bad}})).await.is_err(), "{bad}"); }
+        for bad in ["javascript:alert(1)", "gmail_own_app", "outlook"] { assert!(b.handle(&Caller::Brain, "item.add", json!({"kind": "secret_request", "title": "x", "data": {"name": "CONNECT", "connect": bad}})).await.is_err(), "{bad}"); }
         let item = b.handle(&Caller::Brain, "item.add", json!({"kind": "secret_request", "title": "Composio", "data": {"name": "CONNECT", "connect": "composio", "reason": "read mail", "chat": "main"}})).await.unwrap();
         let id = item["id"].as_str().unwrap().to_string();
         let cards = || b.store.q("SELECT prompt FROM tasks WHERE source='card'", params![]).len();

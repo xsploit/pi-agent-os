@@ -48,6 +48,8 @@ addItem('person', 'Sam', 'Runs the **workshop** next door.', {relation:'neighbou
 addItem('day', '2026-12-01', 'Checked the stock.');
 addItem('briefing', 'Station letter', 'All checks were fine this week.', {goal:'g1'});
 addItem('text_draft', 'Sam', 'On my way, 10 minutes.', {to:'+1 555 010 9999'}, 'new');
+let appPolls = 0;
+addItem('secret_request', 'Gmail', '', {name:'CONNECT', connect:'gmail', reason:'To watch your inbox.', chat:'main'}, 'new');
 addItem('secret_request', 'Demo notes', '', {name:'CONNECT', connect:'demo', reason:'To read your workshop notes.', chat:'main'}, 'new');
 addItem('secret_request', 'Weather connector setup', '', {name:'forecast_demo', reason:'A demo key is needed to show the forecast.', tools:['weather.read'], hosts:['example.invalid']}, 'new');
 const task = {
@@ -122,12 +124,14 @@ function rpc(method, p) {
     case 'prefs.get': return {quiet_from:'22:00', quiet_to:'08:00', daily_limit:3, notes:'', quiet_now:false, held:2};
     case 'prefs.set': return {ok:true};
     case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];
-    case 'account.presets': return [{id:'gmail', kind:'gmail', title:'Gmail', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
+    case 'account.presets': return [{id:'gmail', kind:'app', toolkit:'gmail', title:'Gmail'}, {id:'gmail_own_app', kind:'gmail', title:'Gmail with my own Google Cloud app', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
     case 'device.list': return [{id:'device_1', name:'Pixel 9', created:Date.now()/1000-86400, last:Date.now()/1000-60}];
     case 'device.pair_start': return {code:'ABCDE-FGHJK', url:'https://pi.example.invalid/#pair=ABCDEFGHJK', qr:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>', minutes:10};
     case 'device.remove': return {ok:true};
     case 'account.device_start': return {id:'d1', code:'ABCD-1234', url:'https://auth.example.invalid/codex/device', interval:1};
     case 'account.device_poll': return {pending:true};
+    case 'account.app_start': appPolls = 0; return {id:'a1', step:'signin', url:'https://dashboard.composio.dev/?cliKey=s1'};
+    case 'account.app_poll': return ++appPolls < 2 ? {pending:true, step:'signin'} : {pending:true, step:'link', url:'https://connect.composio.dev/link/lk_1'};
     case 'account.connect': return {auth_url:'https://example.invalid/authorize?state=x'};
     case 'account.finish': case 'account.add_mail': case 'account.permission': case 'account.review': case 'account.remove': case 'role.set': case 'provider.key': return {ok:true};
     case 'provider.list': return [{id:'vercel', kind:'openai', title:'Vercel AI Gateway (DeepSeek, Gemini and others; never GPT or Claude)', base_url:'https://example.invalid/v1', needs_key:true, ready:true, own:false}, {id:'chatgpt', kind:'chatgpt', title:'ChatGPT plan (GPT on your subscription)', needs_key:false, ready:false, own:false}];

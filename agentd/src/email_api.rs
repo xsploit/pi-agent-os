@@ -88,32 +88,41 @@ pub fn html_to_text(h: &str) -> String {
     t.trim().into()
 }
 
-async fn rest(http: &reqwest::Client, token: &str, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>) -> anyhow::Result<Value> {
+/// How a mail call reaches the service: with the account's own token, or through Composio.
+pub enum Auth<'a> { Bearer(&'a str), Composio(&'a crate::composio::Route) }
+
+async fn rest(http: &reqwest::Client, token: &Auth<'_>, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>) -> anyhow::Result<Value> {
     rest_if(http, token, method, url, query, body, "").await
 }
 
 /// `version` (an ETag): only act if the thing is still exactly that version.
-async fn rest_if(http: &reqwest::Client, token: &str, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>, version: &str) -> anyhow::Result<Value> {
+async fn rest_if(http: &reqwest::Client, token: &Auth<'_>, method: reqwest::Method, url: &str, query: &[(&str, String)], body: Option<Value>, version: &str) -> anyhow::Result<Value> {
     let changes = method != reqwest::Method::GET;
-    let mut rq = http.request(method, url).timeout(Duration::from_secs(40)).bearer_auth(token).query(query);
-    if url.starts_with(GRAPH) { rq = rq.header("Prefer", "outlook.body-content-type=\"text\""); }
-    if !version.is_empty() { rq = rq.header("If-Match", version); }
-    if let Some(b) = body { rq = rq.json(&b); }
-    let r = rq.send().await.map_err(|e| {
-        let e = anyhow::Error::from(e.without_url());
-        if changes { e.context("the outcome of this change is UNKNOWN: check (for mail, the sent folder) before trying again") } else { e }
-    })?;
-    let st = r.status();
-    if st == reqwest::StatusCode::UNAUTHORIZED { return Err(crate::remote_mcp::NeedsAuth(String::new()).into()); }
-    let text = r.text().await.unwrap_or_default();
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    if st == reqwest::StatusCode::PRECONDITION_FAILED { bail!("it was changed by someone else meanwhile; nothing was done. Look again first"); }
-    if st == reqwest::StatusCode::TOO_MANY_REQUESTS { bail!("the mail service is limiting requests; stop and try later, do not retry now"); }
-    if !st.is_success() { bail!("mail service error {}: {}", st.as_u16(), v["error"]["message"].as_str().unwrap_or("no details").chars().take(300).collect::<String>()); }
+    let unknown = |e: anyhow::Error| if changes { e.context("the outcome of this change is UNKNOWN: check (for mail, the sent folder) before trying again") } else { e };
+    let (st, v) = match token {
+        Auth::Bearer(token) => {
+            let mut rq = http.request(method, url).timeout(Duration::from_secs(40)).bearer_auth(token).query(query);
+            if url.starts_with(GRAPH) { rq = rq.header("Prefer", "outlook.body-content-type=\"text\""); }
+            if !version.is_empty() { rq = rq.header("If-Match", version); }
+            if let Some(b) = body { rq = rq.json(&b); }
+            let r = rq.send().await.map_err(|e| unknown(e.without_url().into()))?;
+            let st = r.status().as_u16();
+            if st == 401 { return Err(crate::remote_mcp::NeedsAuth(String::new()).into()); }
+            (st, serde_json::from_str(&r.text().await.unwrap_or_default()).unwrap_or(Value::Null))
+        }
+        Auth::Composio(route) => {
+            let url = if query.is_empty() { reqwest::Url::parse(url)? } else { reqwest::Url::parse_with_params(url, query)? };
+            crate::composio::proxy(http, route, method.as_str(), url.as_str(), body, version).await.map_err(|e| if e.downcast_ref::<crate::remote_mcp::NeedsAuth>().is_some() { e } else { unknown(e) })?
+        }
+    };
+    if st == 401 { return Err(crate::remote_mcp::NeedsAuth(String::new()).into()); }
+    if st == 412 { bail!("it was changed by someone else meanwhile; nothing was done. Look again first"); }
+    if st == 429 { bail!("the mail service is limiting requests; stop and try later, do not retry now"); }
+    if !(200..300).contains(&st) { bail!("mail service error {st}: {}", v["error"]["message"].as_str().unwrap_or("no details").chars().take(300).collect::<String>()); }
     Ok(v)
 }
 
-pub async fn call(http: &reqwest::Client, kind: &str, token: &str, method: &str, p: &Value) -> anyhow::Result<Value> {
+pub async fn call(http: &reqwest::Client, kind: &str, token: &Auth<'_>, method: &str, p: &Value) -> anyhow::Result<Value> {
     if method.starts_with("calendar_") { return calendar(http, if kind == "gmail" { GCAL } else { GRAPH }, kind, token, method, p).await; }
     match kind {
         "gmail" => gmail(http, token, method, p).await,
@@ -145,7 +154,7 @@ fn gmail_row(m: &Value) -> Value {
            "unread": m["labelIds"].as_array().map(|l| l.iter().any(|x| x == "UNREAD")).unwrap_or(false), "preview": hide_codes(&html_to_text(s(m, "snippet")))})
 }
 
-async fn gmail(http: &reqwest::Client, token: &str, method: &str, p: &Value) -> anyhow::Result<Value> {
+async fn gmail(http: &reqwest::Client, token: &Auth<'_>, method: &str, p: &Value) -> anyhow::Result<Value> {
     use reqwest::Method as M;
     let get = |path: String, q: Vec<(&'static str, String)>| async move { rest(http, token, M::GET, &format!("{GMAIL}{path}"), &q, None).await };
     let modify = |id: String, add: Value, del: Value| async move {
@@ -238,7 +247,7 @@ fn outlook_row(m: &Value) -> Value {
            "date": m["receivedDateTime"], "unread": m["isRead"] == false, "preview": hide_codes(s(m, "bodyPreview"))})
 }
 
-async fn outlook(http: &reqwest::Client, token: &str, method: &str, p: &Value) -> anyhow::Result<Value> {
+async fn outlook(http: &reqwest::Client, token: &Auth<'_>, method: &str, p: &Value) -> anyhow::Result<Value> {
     use reqwest::Method as M;
     const FIELDS: &str = "id,from,toRecipients,subject,receivedDateTime,isRead,bodyPreview";
     let call = |m: M, path: String, q: Vec<(&'static str, String)>, b: Option<Value>| async move { rest(http, token, m, &format!("{GRAPH}{path}"), &q, b).await };
@@ -379,7 +388,7 @@ fn event_row(kind: &str, e: &Value) -> Value {
     json!({"id": e["id"], "title": e["subject"], "start": t("start"), "end": t("end"), "all_day": day, "location": e["location"]["displayName"], "notes": notes(s(e, "bodyPreview")), "attendees": others})
 }
 
-async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &str, method: &str, p: &Value) -> anyhow::Result<Value> {
+async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &Auth<'_>, method: &str, p: &Value) -> anyhow::Result<Value> {
     use reqwest::Method as M;
     let known = CALENDAR.iter().find(|m| m.0 == method).with_context(|| format!("unknown calendar method {method}"))?.2;
     // an ignored field would make the human approve something that does not happen (attendees above all)
@@ -426,7 +435,7 @@ async fn calendar(http: &reqwest::Client, base: &str, kind: &str, token: &str, m
 }
 
 /// Who the account belongs to, shown to the human after sign-in.
-pub async fn whoami(http: &reqwest::Client, kind: &str, token: &str) -> anyhow::Result<String> {
+pub async fn whoami(http: &reqwest::Client, kind: &str, token: &Auth<'_>) -> anyhow::Result<String> {
     let v = if kind == "gmail" { rest(http, token, reqwest::Method::GET, &format!("{GMAIL}/profile"), &[], None).await?["emailAddress"].clone() } else {
         let me = rest(http, token, reqwest::Method::GET, GRAPH, &[], None).await?;
         if me["mail"].is_string() { me["mail"].clone() } else { me["userPrincipalName"].clone() }
@@ -502,7 +511,7 @@ mod tests {
     #[tokio::test] async fn calendar_changes_never_reach_other_people() {
         let ((base, log), http) = (fake_calendar().await, reqwest::Client::new());
         for kind in ["gmail", "outlook"] {
-            let call = |m: &'static str, p: Value| { let (http, base) = (http.clone(), base.clone()); async move { calendar(&http, &base, kind, "t", m, &p).await } };
+            let call = |m: &'static str, p: Value| { let (http, base) = (http.clone(), base.clone()); async move { calendar(&http, &base, kind, &Auth::Bearer("t"), m, &p).await } };
             let l = call("calendar_list", json!({"from": "2026-12-03", "to": "2026-12-03"})).await.unwrap();
             assert_eq!((&l["events"][0]["title"], &l["events"][0]["attendees"], &l["more"]), (&json!("Old"), &json!(0), &json!(false)));
             let new = json!({"title": "T", "start": "2026-12-03T14:00Z", "end": "2026-12-03T15:00Z"});

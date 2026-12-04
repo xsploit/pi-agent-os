@@ -1092,6 +1092,7 @@ function connectEntry(item) {
       const preset = presets.find(entry => entry.id === target);
       if (!preset) throw new Error('This service is no longer offered.');
       if (preset.kind === 'chatgpt') return deviceSignIn(item.id);
+      if (preset.kind === 'app') return appSignIn(preset, item.id);
       if (preset.kind === 'imap' || ['gmail', 'outlook'].includes(preset.kind)) return connectDialog(preset, item.id);
       await signIn({preset:preset.id, request:item.id});
     }, 'primary'), button('Not now', () => change('item.delete', {id:item.id}), 'danger')));
@@ -1157,6 +1158,38 @@ async function deviceSignIn(request) {
   }
   if ($('dialog').open) status.textContent = 'The code expired. Close this and start again.';
 }
+/** Gmail with nothing to set up: sign in to Composio once (Continue with Google), then Google's Allow page. */
+async function appSignIn(preset, request, another = false) {
+  const start = await rpc('account.app_start', {toolkit:preset.toolkit, another, ...(request ? {request} : {})});
+  if (start.connected) { $('dialog').close(); return refreshPage(); }
+  const step = el('p', 'small muted');
+  const say = el('p', 'copy');
+  const open = el('a', 'button primary');
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  const status = el('p', 'small muted', 'Waiting for you…');
+  const show = (kind, url) => {
+    if (url && new URL(url).protocol === 'https:') open.href = url;
+    const first = kind === 'signin';
+    step.textContent = first ? 'Step 1 of 2' : start.step === 'signin' ? 'Step 2 of 2' : '';
+    say.textContent = first ? 'Sign in to Composio (Continue with Google is quickest) and approve. Composio keeps your Google sign-in so you never type a password here.'
+      : 'Pick your ' + preset.title + ' account and press Allow.';
+    open.textContent = first ? 'Sign in to Composio' : 'Choose your Google account';
+  };
+  show(start.step, start.url);
+  dialog('Connect ' + preset.title, step, say, open, status);
+  let shown = start.step;
+  const until = Date.now() + 15 * 60 * 1000;
+  while ($('dialog').open && Date.now() < until) {
+    await new Promise(done => setTimeout(done, 3000));
+    if (!$('dialog').open) return;
+    const result = await rpc('account.app_poll', {id:start.id}).catch(error => ({error}));
+    if (result.error) { status.textContent = 'Not connected: ' + (result.error.message || result.error); return; }
+    if (result.connected) { $('dialog').close(); return refreshPage(); }
+    if (result.step !== shown && result.url) { shown = result.step; show(result.step, result.url); status.textContent = 'Signed in to Composio. One more step.'; }
+  }
+  if ($('dialog').open) status.textContent = 'This took too long. Close it and start again.';
+}
 function connectDialog(preset, request) {
   const inputs = {};
   const add = (key, label, type = 'text') => {
@@ -1167,6 +1200,7 @@ function connectDialog(preset, request) {
   const values = () => Object.fromEntries(Object.entries(inputs).map(([key, entry]) => [key, entry.input.value]));
   const help = el('p', 'muted copy', preset.help || 'You sign in on the service\'s own page. Every action asks you first until you change its permission.');
   if (preset.kind === 'chatgpt') return dialog(preset.title, help, button('Continue', () => deviceSignIn(request), 'primary'));
+  if (preset.kind === 'app') return appSignIn(preset, request);
   if (preset.kind === 'imap') {
     return dialog(preset.title, help, add('email', 'Email address', 'email'), add('password', 'App password', 'password'),
       disclosure('Other mail provider', add('imap_host', 'IMAP server'), add('smtp_host', 'SMTP server')), button('Connect', async () => {

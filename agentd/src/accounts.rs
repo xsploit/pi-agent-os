@@ -28,6 +28,10 @@ const PENDING_S: f64 = 900.0;
 struct Pending { created: f64, verifier: String, redirect: String, issuer: String, account: Value, request: String }
 /// A ChatGPT sign-in by code: the human types the code on OpenAI's page, we ask until it is done.
 struct Device { created: f64, auth_id: String, code: String, request: String }
+/// Connecting an app through Composio: first its sign-in (`cli` is that session), then Google's Allow page.
+struct AppLink { created: f64, toolkit: String, cli: String, url: String, known: Vec<String>, request: String }
+/// The apps the Pi can use through Composio, with its own client for each.
+const COMPOSIO_APPS: &[&str] = &["gmail"];
 
 /// The ChatGPT plan by device code, the way Codex and other open-source agents sign in: the
 /// human enters a short code at OpenAI, then calls go to ChatGPT's Codex endpoint with their plan.
@@ -50,6 +54,7 @@ pub struct Accounts {
     saving: Mutex<()>,
     pending: Mutex<HashMap<String, Pending>>,
     devices: Mutex<HashMap<String, Device>>,
+    apps: Mutex<HashMap<String, AppLink>>,
     /// one refresh at a time: many services invalidate a refresh token once used
     refreshing: tokio::sync::Mutex<()>,
 }
@@ -133,7 +138,7 @@ impl Accounts {
     pub fn load(path: PathBuf) -> anyhow::Result<Self> {
         let all = std::fs::read_to_string(&path).ok().map(|t| serde_json::from_str(&t).context("accounts file is damaged")).transpose()?.unwrap_or_default();
         Ok(Accounts { http: reqwest::Client::builder().user_agent("pi-agent-os").redirect(reqwest::redirect::Policy::none()).no_proxy().dns_resolver(std::sync::Arc::new(PublicOnly)).build()?,
-                      path, all: Mutex::new(all), saving: Default::default(), pending: Default::default(), devices: Default::default(), refreshing: Default::default() })
+                      path, all: Mutex::new(all), saving: Default::default(), pending: Default::default(), devices: Default::default(), apps: Default::default(), refreshing: Default::default() })
     }
 
     /// Change the account list: written to a 0600 file first, then switched over.
@@ -171,12 +176,13 @@ impl Accounts {
     // ------------------------------------------------------------ what exists
     fn methods(a: &Value) -> Vec<Value> {
         let perm = |name: &str, default: &str| a["permissions"][name].as_str().unwrap_or(default).to_string();
-        if s(a, "kind") == "chatgpt" { return vec![]; } // pays for model calls; the agent has nothing to call on it
+        // the ChatGPT plan pays for model calls; Composio only holds sign-ins for the accounts made through it
+        if ["chatgpt", "composio"].contains(&s(a, "kind")) { return vec![]; }
         if s(a, "kind") == "mcp" {
             return a["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "schema": t["schema"],
                 "writes": t["read_only"] != true, "changed": t["changed"] == true, "permission": perm(s(t, "name"), "ask")})).collect();
         }
-        let calendar = if s(a, "kind") == "imap" { &[] } else { email_api::CALENDAR };
+        let calendar = if s(a, "kind") == "imap" || a["via"] == "composio" { &[] } else { email_api::CALENDAR };
         email_api::METHODS.iter().chain(calendar).map(|(n, d, p, w)| json!({"name": n, "description": d, "params": p, "writes": w, "changed": false,
             "reconnect": !Self::granted(a, n), "permission": perm(n, if *w { "ask" } else { "allow" })})).collect()
     }
@@ -280,7 +286,11 @@ impl Accounts {
     }
 
     async fn call_with(&self, a: &Value, token: &str, name: &str, p: &Value, id: &str) -> anyhow::Result<String> {
-        if s(a, "kind") != "mcp" { return Ok(email_api::call(&self.http, s(a, "kind"), token, name, p).await?.to_string()); }
+        if s(a, "kind") != "mcp" {
+            let route = if a["via"] == "composio" { Some(self.route(a)?) } else { None };
+            let auth = match &route { Some(r) => email_api::Auth::Composio(r), None => email_api::Auth::Bearer(token) };
+            return Ok(email_api::call(&self.http, s(a, "kind"), &auth, name, p).await?.to_string());
+        }
         let mut ses = Session::open(&self.http, s(a, "url"), token).await?;
         // the tool must still be exactly what the human saw
         let live = ses.tools().await?;
@@ -490,9 +500,10 @@ impl Accounts {
     async fn add(&self, mut a: Value) -> anyhow::Result<Value> {
         match s(&a, "kind") {
             "mcp" => { let (url, tok) = (s(&a, "url").to_string(), s(&a, "access").to_string()); a["tools"] = json!(Session::open(&self.http, &url, &tok).await?.tools().await?); }
-            "chatgpt" => {}
+            "chatgpt" | "composio" => {}
+            _ if a["via"] == "composio" => {} // its address came from Gmail through Composio already
             "imap" => { mail::call(&imap_account(&a)?, "check", &json!({})).await.map_err(|e| anyhow!(format!("{e:#}").replace(s(&a, "password"), "[hidden]")))?; }
-            k => a["who"] = json!(email_api::whoami(&self.http, k, s(&a, "access")).await?),
+            k => a["who"] = json!(email_api::whoami(&self.http, k, &email_api::Auth::Bearer(s(&a, "access"))).await?),
         }
         let who = if s(&a, "who").is_empty() { s(&a, "url").to_string() } else { s(&a, "who").to_string() };
         self.change(|m| {
@@ -510,6 +521,94 @@ impl Accounts {
             m.insert(id.clone(), a);
             Ok(json!({"connected": id}))
         })
+    }
+
+    // ------------------------------------------------------------ apps through Composio
+    /// The Composio sign-in an account was made through, ready for calls.
+    fn route(&self, a: &Value) -> anyhow::Result<crate::composio::Route> {
+        let c = self.get(s(a, "composio")).context("the Composio sign-in behind this account was removed; connect it again")?;
+        Ok(crate::composio::Route { key: s(&c, "access").into(), org: s(&c, "org").into(), project: s(&c, "project").into(), user: s(&c, "user").into(), account: s(a, "ca").into() })
+    }
+    fn composio_id(&self) -> Option<String> { self.all.lock().unwrap().iter().find(|(_, a)| a["kind"] == "composio").map(|(k, _)| k.clone()) }
+    /// Connections of the app that are not on this device yet.
+    async fn app_unused(&self, toolkit: &str) -> anyhow::Result<Vec<String>> {
+        let id = self.composio_id().context("not signed in to Composio")?;
+        let all = crate::composio::active(&self.http, &self.route(&json!({"composio": id}))?, toolkit).await?;
+        let here: Vec<String> = self.all.lock().unwrap().values().filter(|a| a["via"] == "composio").map(|a| s(a, "ca").to_string()).collect();
+        Ok(all.into_iter().filter(|x| !here.contains(x)).collect())
+    }
+    /// Add the app's connections that are not here yet, each as its own account.
+    async fn app_adopt(&self, toolkit: &str, ids: &[String]) -> anyhow::Result<Option<String>> {
+        let composio = self.composio_id().context("not signed in to Composio")?;
+        let mut last = None;
+        for ca in ids {
+            let a = json!({"kind": toolkit, "via": "composio", "composio": composio, "ca": ca, "title": "Gmail", "permissions": {}, "tools": [], "status": "connected"});
+            let route = self.route(&a)?;
+            let mut a = a;
+            a["who"] = json!(email_api::whoami(&self.http, toolkit, &email_api::Auth::Composio(&route)).await?);
+            last = self.add(a).await?["connected"].as_str().map(String::from);
+        }
+        Ok(last)
+    }
+
+    /// Connect an app with nothing to set up. `{connected}` when it is already there, else a page
+    /// to open: Composio's sign-in (`step: signin`) or Google's Allow page (`step: link`).
+    async fn app_start(&self, p: &Value) -> anyhow::Result<Value> {
+        let toolkit = s(p, "toolkit");
+        if !COMPOSIO_APPS.contains(&toolkit) { bail!("{toolkit} cannot be connected this way yet"); }
+        let request: String = s(p, "request").chars().take(64).collect();
+        let (cli, url, known, step) = if self.composio_id().is_none() {
+            let (cli, url) = crate::composio::login_start(&self.http).await?;
+            (cli, url, vec![], "signin")
+        } else {
+            let unused = self.app_unused(toolkit).await?;
+            // already connected at Composio (on another device, say): nothing more to approve
+            if !unused.is_empty() && p["another"] != true {
+                let id = self.app_adopt(toolkit, &unused).await?;
+                let mut r = json!({"connected": id});
+                if !request.is_empty() { r["request"] = json!(request); }
+                return Ok(r);
+            }
+            let r = self.route(&json!({"composio": self.composio_id()}))?;
+            (String::new(), crate::composio::link(&self.http, &r, toolkit).await?, crate::composio::active(&self.http, &r, toolkit).await?, "link")
+        };
+        let id = random();
+        let mut m = self.apps.lock().unwrap();
+        m.retain(|_, x| now() - x.created < PENDING_S);
+        if m.len() >= 5 { bail!("too many unfinished sign-ins; try again in a few minutes"); }
+        m.insert(id.clone(), AppLink { created: now(), toolkit: toolkit.into(), cli, url: url.clone(), known, request });
+        Ok(json!({"id": id, "url": url, "step": step}))
+    }
+
+    /// One look how far the human got. Signing in to Composio leads straight on to Google's page.
+    async fn app_poll(&self, id: &str) -> anyhow::Result<Value> {
+        let (toolkit, cli, known, request) = {
+            let m = self.apps.lock().unwrap();
+            let x = m.get(id).filter(|x| now() - x.created < PENDING_S).context("this sign-in expired; start again")?;
+            (x.toolkit.clone(), x.cli.clone(), x.known.clone(), x.request.clone())
+        };
+        if !cli.is_empty() {
+            let Some((route, who)) = crate::composio::login_poll(&self.http, &cli).await? else { return Ok(json!({"pending": true, "step": "signin"})); };
+            // one Composio sign-in at a time
+            self.change(|m| { m.retain(|_, a| a["kind"] != "composio"); Ok(()) })?;
+            self.add(json!({"kind": "composio", "title": "Composio", "who": if who.is_empty() { "Composio".to_string() } else { who }, "access": route.key,
+                "org": route.org, "project": route.project, "user": route.user, "permissions": {}, "tools": [], "status": "connected"})).await?;
+            let unused = self.app_unused(&toolkit).await?;
+            if !unused.is_empty() { self.apps.lock().unwrap().remove(id); return self.app_done(&toolkit, &unused, &request).await; }
+            let r = self.route(&json!({"composio": self.composio_id()}))?;
+            let (url, known) = (crate::composio::link(&self.http, &r, &toolkit).await?, crate::composio::active(&self.http, &r, &toolkit).await?);
+            if let Some(x) = self.apps.lock().unwrap().get_mut(id) { x.cli.clear(); x.url = url.clone(); x.known = known; }
+            return Ok(json!({"pending": true, "step": "link", "url": url}));
+        }
+        let fresh: Vec<String> = self.app_unused(&toolkit).await?.into_iter().filter(|x| !known.contains(x)).collect();
+        if fresh.is_empty() { return Ok(json!({"pending": true, "step": "link"})); }
+        self.apps.lock().unwrap().remove(id);
+        self.app_done(&toolkit, &fresh, &request).await
+    }
+    async fn app_done(&self, toolkit: &str, ids: &[String], request: &str) -> anyhow::Result<Value> {
+        let mut r = json!({"connected": self.app_adopt(toolkit, ids).await?});
+        if !request.is_empty() { r["request"] = json!(request); }
+        Ok(r)
     }
 
     async fn device_start(&self, p: &Value) -> anyhow::Result<Value> {
@@ -570,6 +669,8 @@ impl Accounts {
             "account.finish" => self.finish(s(p, "url").trim()).await?,
             "account.device_start" => self.device_start(p).await?,
             "account.device_poll" => self.device_poll(s(p, "id")).await?,
+            "account.app_start" => self.app_start(p).await?,
+            "account.app_poll" => self.app_poll(id).await?,
             "account.add_mail" => {
                 let email = s(p, "email").trim();
                 let (ih, ip, sh, sp) = match mail::preset(email) { Some((a, b, c, d)) => (a.to_string(), b, c.to_string(), d),
@@ -600,7 +701,11 @@ impl Accounts {
                 })?;
                 json!({"ok": true})
             }
-            "account.remove" => { self.change(|m| { m.remove(id).context("no such account")?; Ok(()) })?; json!({"ok": true}) }
+            "account.remove" => {
+                // what was connected through a Composio sign-in stops working without it
+                self.change(|m| { m.remove(id).context("no such account")?; m.retain(|_, a| a["via"] != "composio" || s(a, "composio") != id); Ok(()) })?;
+                json!({"ok": true})
+            }
             _ => bail!("unknown method {method}"),
         })
     }
@@ -743,6 +848,47 @@ mod tests {
         assert!(a.handle("account.device_poll", &json!({"id": "guess"})).await.is_err());
         assert!(!a.list().to_string().contains("r1"), "tokens never leave");
     }
+    #[tokio::test] async fn gmail_connects_through_composio_without_a_password() {
+        let (base, w) = crate::composio::fake::start().await;
+        std::env::set_var("PIAGENT_TEST_COMPOSIO", &base);
+        let a = accounts();
+        assert!(connectable("gmail") && !connectable("gmail_own_app"));
+        assert!(a.handle("account.app_start", &json!({"toolkit": "slack"})).await.is_err(), "only apps the Pi has a client for");
+        // step 1: Composio's own sign-in page
+        let start = a.handle("account.app_start", &json!({"toolkit": "gmail", "request": "item_3"})).await.unwrap();
+        assert_eq!((start["step"].as_str(), start["url"].as_str()), (Some("signin"), Some("https://dashboard.composio.dev/?cliKey=sess-1")));
+        let id = s(&start, "id").to_string();
+        assert_eq!(a.handle("account.app_poll", &json!({"id": id})).await.unwrap()["pending"], true);
+        // approved: straight on to Google's Allow page
+        w.lock().unwrap().approved = true;
+        let next = a.handle("account.app_poll", &json!({"id": id})).await.unwrap();
+        assert_eq!((next["step"].as_str(), next["url"].as_str()), (Some("link"), Some("https://connect.composio.dev/link/lk_1")));
+        assert_eq!(a.handle("account.app_poll", &json!({"id": id})).await.unwrap()["pending"], true);
+        // the human pressed Allow
+        w.lock().unwrap().accounts.push("ca_one".into());
+        let done = a.handle("account.app_poll", &json!({"id": id})).await.unwrap();
+        assert_eq!((done["request"].as_str(), done["connected"].as_str()), (Some("item_3"), Some("acct_gmail")));
+        let list = a.list().to_string();
+        assert!(list.contains("ca_one@gmail.com") && !list.contains("uak_test_key_123"), "the key never leaves: {list}");
+        assert!(!list.contains("calendar_"), "no calendar through this sign-in");
+        // the Pi's own Gmail client works through it, and reading is allowed by default
+        assert_eq!(a.risk(&json!({"service": "acct_gmail", "method": "list"})).unwrap(), Risk::Read);
+        assert_eq!(a.risk(&json!({"service": "acct_gmail", "method": "send"})).unwrap(), Risk::Danger);
+        let inbox = a.call(&json!({"service": "acct_gmail", "method": "list", "params": {}})).await.unwrap();
+        assert!(inbox.contains("Hello"), "{inbox}");
+        a.call(&json!({"service": "acct_gmail", "method": "send", "params": {"to": "x@y.z", "subject": "Hi", "body": "Yo"}})).await.unwrap();
+        assert!(w.lock().unwrap().sent[0]["raw"].is_string());
+        assert!(a.call(&json!({"service": "acct_gmail", "method": "read", "params": {"id": "missing"}})).await.unwrap_err().to_string().contains("not found"));
+        // a second Gmail: already connected at Composio counts at once, a new one gets its own Allow page
+        w.lock().unwrap().accounts.push("ca_two".into());
+        assert_eq!(a.handle("account.app_start", &json!({"toolkit": "gmail"})).await.unwrap()["connected"], "acct_gmail_2");
+        let again = a.handle("account.app_start", &json!({"toolkit": "gmail"})).await.unwrap();
+        assert_eq!(again["step"], "link");
+        // removing the Composio sign-in removes what depends on it
+        let cid = a.composio_id().unwrap();
+        a.handle("account.remove", &json!({"id": cid})).await.unwrap();
+        assert_eq!(a.list(), json!([]));
+    }
     #[tokio::test] async fn a_card_sign_in_from_the_phone_comes_back_by_itself() {
         let ((f, base), a) = (fake().await, accounts());
         let r = a.handle("account.connect", &json!({"url": format!("{base}/mcp"), "title": "Demo", "origin": "https://pi.tail1.ts.net", "request": "item_7"})).await.unwrap();
@@ -785,7 +931,7 @@ mod tests {
         let a = accounts();
         assert!(a.finish("http://127.0.0.1/oauth/callback?code=x&state=guess").await.is_err());
         for u in ["http://example.com/mcp", "file:///etc/passwd", "https://user:pw@example.com"] { assert!(a.connect(&json!({"url": u})).await.is_err(), "{u}"); }
-        assert!(a.connect(&json!({"preset": "gmail"})).await.is_err());
+        assert!(a.connect(&json!({"preset": "gmail_own_app"})).await.is_err());
         assert_eq!(redirect_for("https://evil.example:1", "127.0.0.1"), "http://127.0.0.1:47800/oauth/callback");
     }
 
@@ -796,7 +942,7 @@ mod tests {
         }
     }
     #[tokio::test] async fn gmail_sign_in_uses_the_humans_own_app() {
-        let r = accounts().connect(&json!({"preset": "gmail", "client_id": "abc", "client_secret": "x", "origin": "http://127.0.0.1:47800"})).await.unwrap();
+        let r = accounts().connect(&json!({"preset": "gmail_own_app", "client_id": "abc", "client_secret": "x", "origin": "http://127.0.0.1:47800"})).await.unwrap();
         let u = r["auth_url"].as_str().unwrap();
         assert!(u.starts_with("https://accounts.google.com/") && u.contains("access_type=offline") && !u.contains("client_secret"));
     }
@@ -854,7 +1000,7 @@ mod tests {
         let scope = |k: &str| p.as_array().unwrap().iter().find(|x| x["id"] == k).unwrap()["scope"].clone();
         let mut old = json!({"kind": "gmail", "title": "Gmail", "who": "a@x.io", "status": "connected", "access": "token-123", "scope": "https://www.googleapis.com/auth/gmail.modify"});
         a.change(|m| { m.insert("old".into(), old.clone()); m.insert("imap".into(), json!({"kind": "imap", "who": "b@x.io", "status": "connected"}));
-            old["scope"] = scope("gmail"); m.insert("new".into(), old.clone());
+            old["scope"] = scope("gmail_own_app"); m.insert("new".into(), old.clone());
             store_tokens(&mut old, &json!({"access_token": "t", "scope": "https://www.googleapis.com/auth/gmail.modify"})); m.insert("unticked".into(), old.clone());
             m.insert("ms".into(), json!({"kind": "outlook", "status": "reconnect", "scope": scope("outlook")})); Ok(()) }).unwrap();
         let args = |id: &str, m: &str| json!({"service": id, "method": m, "params": {}});

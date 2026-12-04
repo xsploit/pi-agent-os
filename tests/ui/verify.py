@@ -102,6 +102,20 @@ with sync_playwright() as pw:
         assert not page.get_by_role('button',name='Always allow',exact=True).count()
         page.get_by_role('button',name='Allow once',exact=True).click()
         page.get_by_text('The reminder is saved.',exact=True).wait_for()
+        # Gmail with nothing to set up: Composio's sign-in, then by itself Google's Allow page
+        gmail = page.locator('.approval',has=page.get_by_role('heading',name='Connect Gmail',exact=True))
+        gmail.get_by_role('button',name='Connect',exact=True).click()
+        page.get_by_text('Step 1 of 2',exact=True).wait_for()
+        assert page.get_by_role('link',name='Sign in to Composio',exact=True).get_attribute('href') == 'https://dashboard.composio.dev/?cliKey=s1'
+        assert not page.locator('#dialog input[type=password]').count(), 'no password field'
+        page.get_by_role('link',name='Choose your Google account',exact=True).wait_for(timeout=15000)
+        page.get_by_text('Step 2 of 2',exact=True).wait_for()
+        assert page.get_by_role('link',name='Choose your Google account',exact=True).get_attribute('href') == 'https://connect.composio.dev/link/lk_1'
+        page.screenshot(path=out / f'{width}-Gmail.png')
+        page.keyboard.press('Escape')
+        page.locator('#dialog').wait_for(state='hidden')
+        gmail.get_by_role('button',name='Not now').click()
+        page.get_by_role('heading',name='Connect Gmail',exact=True).wait_for(state='detached')
         # the agent asks to connect a service: one tap opens its sign-in page, Not now drops the card
         page.get_by_role('heading',name='Connect Demo notes',exact=True).wait_for()
         page.get_by_text('To read your workshop notes.',exact=True).wait_for()
@@ -133,7 +147,7 @@ with sync_playwright() as pw:
         page.get_by_text('At most 3 unasked messages a day. 2 waiting.').wait_for()
         page.get_by_role('heading',name='Demo notes').wait_for()
         page.get_by_text('CHANGED, blocked until you review').wait_for(state='attached')
-        page.get_by_role('button',name='Gmail',exact=True).click()
+        page.get_by_role('button',name='Gmail with my own Google Cloud app',exact=True).click()
         page.get_by_label('Client ID').fill('abc')
         page.get_by_role('button',name='Continue',exact=True).click()
         assert page.get_by_role('link',name='Open sign-in page at example.invalid').get_attribute('rel') == 'noopener noreferrer'
