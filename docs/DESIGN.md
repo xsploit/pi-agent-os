@@ -1,7 +1,7 @@
-# Muse parity: design, API contract, status
+# Design, API contract, status
 
-Source: `docs/research/muse-feature-checklist.md`, `docs/research/muse-self-description.md`, and a look at the live client.
-We copy layout, behaviour and features. We do not copy Meta's name, logo, mascot art or fonts: our agent has its own name and avatar.
+What the web UI looks like, the API it uses, and what is built.
+The agent's name and avatar are the owner's choice; nothing here names a person.
 
 ## Front-end design (single file `agentd/web/index.html`, no external assets)
 
@@ -42,7 +42,7 @@ Spaces are agent-written HTML. Show them ONLY in `<iframe sandbox="allow-scripts
 
 ## Status (2026-12-02)
 
-| Muse feature | State |
+| Feature | State |
 |---|---|
 | Continuous main chat, side chats, search, reactions, quick replies, attachments | built; unit/e2e/UI tests on mocks; not yet driven by a real model |
 | Approval cards and history, secure entry cards | built, tested |

@@ -10,9 +10,11 @@
 #   FIRST_USER_PASS=... build/qemu-virt-boot.sh <image.img>
 set -euo pipefail
 IMG="${1:?usage: qemu-virt-boot.sh <image.img>}"
-WORK="${QEMU_WORK:-~/piagent-build/qemu}"
-[ "$(uname -s | cut -c1-5)" = MINGW ] || WORK="${QEMU_WORK:-~/piagent-build/qemu}"
-PASS="${FIRST_USER_PASS:?set FIRST_USER_PASS (see ~/piagent-build/CREDENTIALS.txt)}"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+[ -f "$repo/build/local.env" ] && . "$repo/build/local.env"   # this machine's own folders (not in git)
+BUILD_DIR="${BUILD_DIR:-$HOME/piagent-build}"
+WORK="${QEMU_WORK:-$BUILD_DIR/qemu}"
+PASS="${FIRST_USER_PASS:?set FIRST_USER_PASS (see CREDENTIALS.txt in your build folder)}"
 mkdir -p "$WORK"
 export MSYS_NO_PATHCONV=1
 

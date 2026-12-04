@@ -1,6 +1,6 @@
 //! The agent's "life": everything around single tasks - continuous chats, feed,
 //! ideas, spaces, skills, journal, files, profile, secure entry, and the
-//! built-in background jobs. Contract: docs/PARITY.md.
+//! built-in background jobs. Contract: docs/DESIGN.md.
 //!
 //! Trust rules:
 //!  * The broker is the only writer; it never opens files in agent-owned

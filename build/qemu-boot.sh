@@ -11,8 +11,10 @@ set -euo pipefail
 
 IMG="${1:?usage: qemu-boot.sh <image.img> [--interactive]}"
 MODE="${2:-smoke}"
-WORK="${QEMU_WORK:-~/piagent-build/qemu}"
-case "$(uname -s)" in MINGW*|MSYS*) WORK="${QEMU_WORK:-~/piagent-build/qemu}";; esac
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+[ -f "$repo/build/local.env" ] && . "$repo/build/local.env"   # this machine's own folders (not in git)
+BUILD_DIR="${BUILD_DIR:-$HOME/piagent-build}"
+WORK="${QEMU_WORK:-$BUILD_DIR/qemu}"
 PASS="${FIRST_USER_PASS:-raspberry}"
 mkdir -p "$WORK"
 cp -f "$IMG" "$WORK/sd.img"

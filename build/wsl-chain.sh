@@ -3,8 +3,10 @@
 # Docker engine, so nothing large lands on a Windows drive until the finished image is copied out.
 #   wsl -d piagent -u root -- bash /mnt/c/.../pi-agent-os/build/wsl-chain.sh
 set -euo pipefail
-SRC="${SRC:-/path/to/pi-agent-os}"
-DEST="${DEST:-~/piagent-build}"
+SRC="${SRC:-$(cd "$(dirname "$0")/.." && pwd)}"
+[ -f "$SRC/build/local.env" ] && . "$SRC/build/local.env"   # this machine's own folders (not in git)
+BUILD_DIR="${BUILD_DIR:-$HOME/piagent-build}"
+DEST="${DEST:-$BUILD_DIR}"
 REPO=/root/pi-agent-os
 export OUT=/root/piagent-build QEMU_WORK=/root/qemu-test
 git config --global --get-all safe.directory | grep -qx '\*' || git config --global --add safe.directory '*'

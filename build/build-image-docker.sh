@@ -9,7 +9,10 @@
 set -euo pipefail
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${OUT:-~/piagent-build}"
+[ -f "$repo/build/local.env" ] && . "$repo/build/local.env"   # this machine's own folders (not in git)
+BUILD_DIR="${BUILD_DIR:-$HOME/piagent-build}"
+OUT="${OUT:-$BUILD_DIR}"
+PI_USER="${PI_USER:-pi}"; PI_HOSTNAME="${PI_HOSTNAME:-piagent}"
 ctx="$OUT/pi-gen"
 src="$repo/upstream/pi-gen-arm64"
 agentd="$repo/build/out/aarch64/agentd"
@@ -25,22 +28,24 @@ rm -rf "$ctx"; mkdir -p "$ctx"
 (cd "$src" && tar --exclude=.git -cf - .) | (cd "$ctx" && tar -xf -)
 cp -r "$repo/os/stage-agent" "$ctx/stage-agent"
 cp "$agentd" "$ctx/stage-agent/files/agentd"
+# official images trust the publisher's update key; your own builds can trust yours (UPDATE_PUB=file)
+[ -z "${UPDATE_PUB:-}" ] || cp "$UPDATE_PUB" "$ctx/stage-agent/files/update.pub"
 touch "$ctx/stage2/SKIP_IMAGES" "$ctx/stage4/SKIP_IMAGES"
 
 # 2. config (password passed at run time, never written into the image layer)
 pass="${FIRST_USER_PASS:-}"
 if [ -z "$pass" ]; then
 	pass="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
-	printf 'Pi Agent OS image\nuser: pi\npassword: %s\n' "$pass" > "$OUT/CREDENTIALS.txt"
-	echo "generated a password for user pi -> $OUT/CREDENTIALS.txt"
+	mkdir -p "$OUT"; printf 'Pi Agent OS image\nuser: %s\npassword: %s\n' "$PI_USER" "$pass" > "$OUT/CREDENTIALS.txt"
+	echo "generated a password for user $PI_USER -> $OUT/CREDENTIALS.txt"
 fi
 cat > "$ctx/config" <<EOF
 IMG_NAME=piagentos
 ARCHIVE_FILENAME=piagentos
 DEPLOY_COMPRESSION=none
 RELEASE=trixie
-TARGET_HOSTNAME=piagent
-FIRST_USER_NAME=pi
+TARGET_HOSTNAME=$PI_HOSTNAME
+FIRST_USER_NAME=$PI_USER
 ENABLE_SSH=1
 DISABLE_FIRST_BOOT_USER_RENAME=1
 LOCALE_DEFAULT=${LOCALE_DEFAULT:-en_US.UTF-8}

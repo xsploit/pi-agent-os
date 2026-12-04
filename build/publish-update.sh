@@ -3,7 +3,9 @@
 #   build/publish-update.sh [agentd binary]     (Git Bash on the PC; KEY = private signing key)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-KEY="${KEY:-~/piagent-build/update-key.pem}"; HOST="${HOST:-piagent}"; BIN="${1:-build/out/aarch64/agentd}"
+[ -f "./build/local.env" ] && . "./build/local.env"   # this machine's own folders (not in git)
+BUILD_DIR="${BUILD_DIR:-$HOME/piagent-build}"
+KEY="${KEY:-$BUILD_DIR/update-key.pem}"; HOST="${HOST:-piagent}"; BIN="${1:-build/out/aarch64/agentd}"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; mkdir "$T/files"
 date +%s > "$T/VERSION"
 cp "$BIN" "$T/files/agentd"

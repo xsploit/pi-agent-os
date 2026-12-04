@@ -1,7 +1,7 @@
 #!/bin/bash
 # Unit tests, the aarch64 binary and the e2e suite from the Windows working tree, inside the WSL build system.
 set -euo pipefail
-SRC="${SRC:-/path/to/pi-agent-os}"; W=/root/work; mkdir -p $W
+SRC="${SRC:-$(cd "$(dirname "$0")/.." && pwd)}"; W=/root/work; mkdir -p $W
 rsync -a --delete --exclude .git --exclude upstream --exclude build/out "$SRC/" $W/; cd $W
 find agentd build tests os -type f \( -name '*.sh' -o -name '*.rs' -o -name '*.toml' -o -name '*.py' -o -name '*.html' \) -exec sed -i 's/\r$//' {} +
 docker build -q -t piagent-builder -f build/Dockerfile.build build >/dev/null

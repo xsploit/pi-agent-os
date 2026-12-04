@@ -35,6 +35,9 @@ install -Dm0644 "${files}/piagent.tmpfiles" "${ROOTFS_DIR}/usr/lib/tmpfiles.d/pi
 install -Dm0644 "${files}/agent-path.sh" "${ROOTFS_DIR}/etc/profile.d/piagent.sh"
 install -d -m0755 "${ROOTFS_DIR}/etc/piagent/labwc"
 install -Dm0644 "${files}/agent.toml" "${ROOTFS_DIR}/etc/piagent/agent.toml"
+if [ "${FIRST_USER_NAME}" != pi ]; then
+	sed -i "1i [general]\nsession_user = \"${FIRST_USER_NAME}\"   # the human's desktop user, set by the image build\n" "${ROOTFS_DIR}/etc/piagent/agent.toml"
+fi
 install -Dm0644 "${files}/firstboot.conf" "${ROOTFS_DIR}/etc/piagent/firstboot.conf"
 if [ ! -e "${ROOTFS_DIR}/etc/piagent/keys.env" ]; then
 	install -Dm0600 "${files}/keys.env" "${ROOTFS_DIR}/etc/piagent/keys.env"

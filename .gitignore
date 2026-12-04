@@ -6,3 +6,4 @@ build/out/
 build/deploy/
 .pytest_cache/
 target/
+build/local.env

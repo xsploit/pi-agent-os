@@ -2,7 +2,9 @@
 set -euo pipefail
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-workspace="$(realpath -m -- "${WORK_DIR:-~/piagent-build}")"
+[ -f "$repo/build/local.env" ] && . "$repo/build/local.env"   # this machine's own folders (not in git)
+BUILD_DIR="${BUILD_DIR:-$HOME/piagent-build}"
+workspace="$(realpath -m -- "${WORK_DIR:-$BUILD_DIR}")"
 pigen="${workspace}/pi-gen"
 source_tree="${repo}/upstream/pi-gen"
 stage="${repo}/os/stage-agent"
@@ -48,6 +50,8 @@ install -m0755 "${agentd}" "${stage}/files/agentd"
 mkdir -p -- "${pigen}/stage-agent"
 rsync -a --exclude='/.git' "${source_tree}/" "${pigen}/"
 rsync -a "${stage}/" "${pigen}/stage-agent/"
+# official images trust the publisher's update key; your own builds can trust yours (UPDATE_PUB=file)
+[ -z "${UPDATE_PUB:-}" ] || cp -- "${UPDATE_PUB}" "${pigen}/stage-agent/files/update.pub"
 touch "${pigen}/stage2/SKIP_IMAGES" "${pigen}/stage4/SKIP_IMAGES"
 
 password="${FIRST_USER_PASS:-}"
@@ -68,8 +72,10 @@ config="$(mktemp "${workspace}/pi-gen.config.XXXXXXXX")"
 trap 'rm -f -- "${config}"' EXIT
 {
 	printf '%s\n' 'IMG_NAME=piagentos' 'ARCHIVE_FILENAME=piagentos' 'DEPLOY_COMPRESSION=xz' \
-		'RELEASE=trixie' 'TARGET_HOSTNAME=piagent' 'FIRST_USER_NAME=pi' 'ENABLE_SSH=1' \
+		'RELEASE=trixie' 'ENABLE_SSH=1' \
 		'DISABLE_FIRST_BOOT_USER_RENAME=1' 'STAGE_LIST="stage0 stage1 stage2 stage3 stage4 stage-agent"'
+	printf 'TARGET_HOSTNAME=%q\n' "${PI_HOSTNAME:-piagent}"
+	printf 'FIRST_USER_NAME=%q\n' "${PI_USER:-pi}"
 	printf 'FIRST_USER_PASS=%q\n' "${password}"
 	printf 'LOCALE_DEFAULT=%q\n' "${LOCALE_DEFAULT:-en_US.UTF-8}"
 	printf 'KEYBOARD_KEYMAP=%q\n' "${KEYBOARD_KEYMAP:-us}"

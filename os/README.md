@@ -1,7 +1,7 @@
 # Pi Agent OS image
 
 The image adds the Pi Agent services and tools to the Raspberry Pi OS Trixie
-desktop. The human account is `pi`. The unprivileged `agent` account has its
+desktop. The human account is `pi` (`PI_USER` changes it). The unprivileged `agent` account has its
 own headless Wayland desktop and runs the brain and coding CLIs.
 
 ## Build and flash
@@ -14,7 +14,7 @@ own headless Wayland desktop and runs the brain and coding CLIs.
 2. The script uses `build/out/aarch64/agentd` or calls
    `build/build-agentd.sh aarch64` to create it. It copies the binary into the
    stage and rsyncs pi-gen into `$WORK_DIR/pi-gen`. The `WORK_DIR` default is
-   `~/piagent-build`; use a writable absolute path without spaces on
+   `$BUILD_DIR` (`~/piagent-build`); use a writable absolute path without spaces on
    other hosts. The official pi-gen `master` branch builds armhf. When that
    is the local checkout, the script caches the official `arm64` branch at
    `$WORK_DIR/pi-gen-arm64` for this build.
