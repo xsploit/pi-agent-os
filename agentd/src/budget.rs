@@ -99,7 +99,9 @@ impl Broker {
         let research = row["research"].as_i64() == Some(1) || !t["parent"].as_str().unwrap_or("").is_empty();
         let limits = self.budget_limits(research);
         let (tools, cost) = (row["tools"].as_u64().unwrap_or(0), row["cost"].as_f64().unwrap_or(0.0));
-        let minutes = (now() - t["created"].as_f64().unwrap_or(now()) - self.waited(id)).max(0.0) / 60.0;
+        // from its first step, not from when it was queued: waiting in line for a free worker is not its time
+        let started = self.store.one("SELECT min(ts) ts FROM task_log WHERE task_id=?", params![id]).and_then(|r| r["ts"].as_f64()).unwrap_or_else(now);
+        let minutes = (now() - started - self.waited(id)).max(0.0) / 60.0;
         let off = serde_json::from_str::<Value>(&self.setting("budget")).map(|v| v["off"] == true).unwrap_or(false);
         // the lead's own calls (not its helpers'), so it splits or hands off instead of looping
         let own = self.store.one("SELECT count(*) n FROM task_log WHERE task_id=? AND kind='tool_call' AND json_extract(data,'$.depth')=0 AND json_extract(data,'$.own')=1", params![id])
@@ -216,8 +218,9 @@ mod tests {
         // dollars count too
         for _ in 0..15 { b.store.log(id, "llm", &json!({"model": "m", "usage": {"cost": 0.2}})); }
         assert!(b.task_budget(id).unwrap()["over"].as_str().unwrap().contains("$3.20"));
-        // waiting for an approval is not the task's time
-        b.store.exec("UPDATE tasks SET created=created-3600 WHERE id=?", rusqlite::params![id]);
+        // waiting in the queue is not the task's time; neither is waiting for an approval
+        b.store.exec("UPDATE tasks SET created=created-7200 WHERE id=?", rusqlite::params![id]);
+        b.store.exec("UPDATE task_log SET ts=ts-3600 WHERE task_id=?", rusqlite::params![id]);
         b.store.exec("INSERT INTO approvals(id,created,task_id,tool,args,reason,status) VALUES('a1',?,?,'shell','{}','','allowed')", rusqlite::params![crate::store::now() - 3590.0, id]);
         b.store.log(id, "tool_call", &json!({"tool": "shell"}));
         assert!(b.task_budget(id).unwrap()["minutes"].as_f64().unwrap() < 1.0);
