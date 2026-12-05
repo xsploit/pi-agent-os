@@ -372,7 +372,16 @@ impl Policy {
 
     /// classify + task grants + saved rules.
     pub fn check(&self, tool: &str, base: Risk, args: &Value, t: &TaskCtx) -> Verdict {
-        let v = self.classify(tool, base, args, t);
+        self.check_with(tool, base, args, t, false)
+    }
+
+    /// `ask_first`: the owner chose "always ask" for this kind of action. An action that would run
+    /// on its own asks instead; its risk stays the same, so read-only work and receipts are unchanged.
+    pub fn check_with(&self, tool: &str, base: Risk, args: &Value, t: &TaskCtx, ask_first: bool) -> Verdict {
+        let mut v = self.classify(tool, base, args, t);
+        if ask_first && v.decision == Decision::Allow {
+            v = Verdict { decision: Decision::Ask, reason: "you chose to be asked first (Settings > Permissions)".into(), ..v };
+        }
         if v.decision != Decision::Ask { return v; }
         let grant = format!("{tool}|{}", v.key);
         if self.task_allow.lock().unwrap().get(&t.id).map(|s| s.contains(&grant)).unwrap_or(false) {

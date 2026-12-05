@@ -303,9 +303,12 @@ impl Broker {
         } else { tools::risk_for(&sp, &args) };
         // the owner's defaults (Settings > Permissions): "always ask" makes every app action, or every website visit, ask
         let always = (name == "connector" && self.setting("connector_default") == "always")
-            || (["http_request", "browser_open"].contains(&name) && self.setting("web_default") == "always");
-        let risk = if always && risk != crate::policy::Risk::Danger { crate::policy::Risk::Danger } else { risk };
-        let v = self.policy.check(name, risk, &args, &t);
+            || (self.setting("web_default") == "always" && (
+                ["http_request", "browser_open", "browser_back"].contains(&name)
+                // clicking or typing can follow a link to another site
+                || (["browser_click", "browser_type", "browser_press"].contains(&name))
+                || (name == "shell" && args["network"] == true)));
+        let v = self.policy.check_with(name, risk, &args, &t, always);
         Ok((args, t, v))
     }
 
@@ -653,6 +656,8 @@ impl Broker {
                 // the budget is computed from these: only the broker writes them
                 if ["llm", "research", "route", "spent", "claimed", "made", "engine_tool", "engine_llm"].contains(&p["kind"].as_str().unwrap_or("")) { bail!("that event kind is written by the system"); }
                 if p["data"].to_string().len() > 16_000 { bail!("event too large"); }
+                // a reaction is shown as it arrives: one emoji only, checked here and not only in the brain
+                if p["kind"] == "react" && crate::brain::valid_reaction(p["data"]["emoji"].as_str().unwrap_or("")).is_none() { bail!("a reaction is one emoji"); }
                 self.store.log(id, p["kind"].as_str().unwrap_or("note"), &p["data"]);
                 self.emit(json!({"event": "task_event", "id": id, "kind": p["kind"], "data": p["data"]})); json!({"ok": true}) }
             "task.finish" => {
@@ -934,6 +939,8 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         assert_eq!((made[0]["task_id"].as_str(), data["id"].as_str(), data["text"].as_str()), (Some("t-made"), m["id"].as_str(), Some("remind about the oil change")));
         assert!(data["once_at"].as_f64().unwrap() > now());
         assert!(b.handle(&Caller::Brain, "task.event", json!({"id": "t-made", "kind": "made", "data": {"text": "fake"}})).await.is_err());
+        assert!(b.handle(&Caller::Brain, "task.event", json!({"id": "t-made", "kind": "react", "data": {"emoji": "<img src=x>"}})).await.is_err());
+        assert!(b.handle(&Caller::Brain, "task.event", json!({"id": "t-made", "kind": "react", "data": {"emoji": "\u{1F37F}"}})).await.is_ok());
         // a saved memory, a new space and a real action get cards too; reading and small steps do not
         b.handle(&Caller::Brain, "memory.set", json!({"key": "car", "value": "2014 Civic", "source": "t-made"})).await.unwrap();
         b.handle(&Caller::Brain, "item.add", json!({"task": "t-made", "kind": "space", "title": "Oil log", "body": "<p>hi</p>"})).await.unwrap();
@@ -1162,8 +1169,14 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         assert!(b.handle(&Caller::Brain, "permissions.set_default", json!({"key": "connector_default", "value": "always"})).await.is_err(), "only the human");
         b.handle(&pi(), "permissions.set_default", json!({"key": "connector_default", "value": "always"})).await.unwrap();
         b.handle(&pi(), "permissions.set_default", json!({"key": "web_default", "value": "always"})).await.unwrap();
-        assert_eq!(b.judge(&Caller::Brain, &t, "connector", read).unwrap().2.risk, crate::policy::Risk::Danger);
-        assert_eq!(b.judge(&Caller::Brain, &t, "browser_open", site).unwrap().2.risk, crate::policy::Risk::Danger, "was {open:?}");
+        // asking first changes the decision, not the risk: background reading and receipts work as before
+        for (tool, args) in [("connector", read), ("browser_open", site),
+                             ("shell", json!({"command": "curl https://example.com", "network": true}))] {
+            let v = b.judge(&Caller::Brain, &t, tool, args).unwrap().2;
+            assert_eq!(v.decision, Decision::Ask, "{tool}: {v:?}");
+            if tool != "shell" { assert_eq!(v.risk, crate::policy::Risk::Read, "{tool} was {open:?}"); }
+        }
+        assert_eq!(b.judge(&Caller::Brain, &t, "shell", json!({"command": "ls"})).unwrap().2.decision, Decision::Allow, "an offline command does not touch a website");
         assert_eq!(b.handle(&pi(), "permissions.defaults", json!({})).await.unwrap(), json!({"connector_default": "always", "web_default": "always"}));
         // the export keeps what matters and never a key: the notification signing key lives in settings too
         b.set_setting("push_vapid", "SECRET-PKCS8");

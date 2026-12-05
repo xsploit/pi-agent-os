@@ -277,7 +277,11 @@ impl Accounts {
         // tidying many messages is one action (and one approval), not one per message
         let mail = ["gmail", "outlook", "imap"].contains(&s(&self.get(s(args, "service"))?, "kind"));
         if mail && ["mark", "archive", "trash"].contains(&s(args, "method")) && args["params"]["ids"].is_array() {
-            let ids: Vec<Value> = args["params"]["ids"].as_array().cloned().unwrap_or_default();
+            let mut ids: Vec<Value> = vec![];
+            for id in args["params"]["ids"].as_array().cloned().unwrap_or_default() {
+                let Some(t) = id.as_str().map(str::trim).filter(|t| !t.is_empty() && t.len() <= 300) else { bail!("each id is a message id (text)"); };
+                if !ids.iter().any(|i| i == t) { ids.push(json!(t)); }
+            }
             if ids.is_empty() || ids.len() > 50 { bail!("ids takes 1 to 50 message ids"); }
             let (mut done, mut failed) = (0, vec![]);
             for (n, id) in ids.iter().enumerate() {
@@ -289,13 +293,16 @@ impl Accounts {
                         let text = format!("{e:#}");
                         failed.push(json!({"id": id, "error": text.chars().take(200).collect::<String>()}));
                         // a lost sign-in or a rate limit stops the rest: they would fail the same way, or make it worse
-                        if text.starts_with("SIGN-IN EXPIRED") || text.starts_with("RATE LIMITED") {
+                        // and an unknown outcome needs a look before anything more is changed
+                        if text.starts_with("SIGN-IN EXPIRED") || text.starts_with("RATE LIMITED") || text.starts_with("OUTCOME UNKNOWN") {
                             failed.extend(ids[n + 1..].iter().map(|i| json!({"id": i, "error": "not tried after that"})));
                             break;
                         }
                     }
                 }
             }
+            // nothing went through: that is an error, not a result with a zero in it
+            if done == 0 { bail!("none of the {} messages changed: {}", ids.len(), json!(failed)); }
             return Ok(json!({"done": done, "failed": failed}).to_string());
         }
         self.call_one(args).await
@@ -995,10 +1002,14 @@ mod tests {
         let inbox = a.call(&json!({"service": "acct_gmail", "method": "list", "params": {}})).await.unwrap();
         assert!(inbox.contains("Hello"), "{inbox}");
         a.call(&json!({"service": "acct_gmail", "method": "send", "params": {"to": "x@y.z", "subject": "Hi", "body": "Yo"}})).await.unwrap();
+        let r: Value = serde_json::from_str(&a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": ["m3", "m3"]}})).await.unwrap()).unwrap();
+        assert_eq!(r["done"].as_u64(), Some(1), "a repeated id is done once: {r}");
         // tidying many messages is one action; each one that fails is named
         let r: Value = serde_json::from_str(&a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": ["m1", "m2", "x9"]}})).await.unwrap()).unwrap();
         assert_eq!((r["done"].as_u64(), r["failed"][0]["id"].as_str()), (Some(2), Some("x9")), "{r}");
         assert!(a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": []}})).await.is_err());
+        assert!(a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": ["x8", "x9"]}})).await.is_err(), "none went through");
+        assert!(a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": [7]}})).await.is_err());
         assert!(w.lock().unwrap().sent[0]["raw"].is_string());
         assert!(a.call(&json!({"service": "acct_gmail", "method": "read", "params": {"id": "missing"}})).await.unwrap_err().to_string().contains("not found"));
         // a second Gmail: already connected at Composio counts at once, a new one gets its own Allow page

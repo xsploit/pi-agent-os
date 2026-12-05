@@ -8,7 +8,9 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#111113">
-<script>/* the look chosen on this device, before anything draws */try{const t=localStorage.getItem('tuse-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}</script>
+<script>/* the look chosen on this device, before anything draws */try{const t=localStorage.getItem('tuse-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}
+function paintBar(){const m=document.querySelector('meta[name=theme-color]');if(m)m.content=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()||'#181819';}
+addEventListener('DOMContentLoaded',paintBar);matchMedia('(prefers-color-scheme: light)').addEventListener?.('change',paintBar);</script>
 <title>Tuse</title>
 <style>
 :root{color-scheme:dark;font:16px/1.45 system-ui;background:var(--bg);color:var(--text);--bg:#181819;--surface:#232325;--surface-2:#2e2e30;--surface-3:#404043;--line:#2c2c2e;--raised:#262628;--muted:#98989d;--text:#fff;--blue:#0a84ff}
@@ -16,6 +18,8 @@
 :root[data-theme=light]{color-scheme:light;--bg:#f4f4f6;--surface:#ffffff;--surface-2:#ebebef;--surface-3:#dcdce2;--line:#dadade;--raised:#ffffff;--muted:#6b6b72;--text:#141416;--blue:#0a7cf0}
 @media (prefers-color-scheme: light){:root:not([data-theme=dark]) :is(.danger,.notice){color:#c4161c}}
 :root[data-theme=light] :is(.danger,.notice){color:#c4161c}
+@media (prefers-color-scheme: light){:root:not([data-theme=dark]) :is(.connected,.tracking,.setup-ok){color:#1f7a3a}:root:not([data-theme=dark]) .who-words .asking{color:#0a63c9}:root:not([data-theme=dark]) :focus-visible{outline-color:#0a63c9}:root:not([data-theme=dark]) .file-image img{background:#e4e4e8}}
+:root[data-theme=light] :is(.connected,.tracking,.setup-ok){color:#1f7a3a}:root[data-theme=light] .who-words .asking{color:#0a63c9}:root[data-theme=light] :focus-visible{outline-color:#0a63c9}:root[data-theme=light] .file-image img{background:#e4e4e8}
 :root[data-theme=dark]{color-scheme:dark;--bg:#181819;--surface:#232325;--surface-2:#2e2e30;--surface-3:#404043;--line:#2c2c2e;--raised:#262628;--muted:#98989d;--text:#fff;--blue:#0a84ff}
 *{box-sizing:border-box}
 body,h1,h2,h3,p,pre{margin:0}
@@ -790,7 +794,7 @@ function taskTurn(task, open, next) {
     // only when the agent chose to react (its react tool); nothing automatic
     const reacted = state.reacts.get(task.id) || task.agent_reaction;
     if (last && reacted) {
-      const ack = el('span', 'ack', String(reacted).slice(0, 8));
+      const ack = el('span', 'ack', String(reacted));
       ack.setAttribute('role', 'img');
       ack.setAttribute('aria-label', profileName() + ' reacted');
       last.append(ack);
@@ -930,8 +934,18 @@ function attachMenu(bubble, item) {
   let timer = null;
   bubble.addEventListener('touchstart', event => {
     if (event.target.closest('button,a,input,textarea')) return;
-    timer = setTimeout(() => { timer = null; navigator.vibrate?.(10); messageMenu(bubble, item, 'both'); }, 480);
+    timer = setTimeout(() => {
+      timer = null;
+      if (!bubble.isConnected) return;
+      navigator.vibrate?.(10);
+      // lifting the finger sends a click; it must not close the menu that just opened
+      const swallow = e => { e.stopPropagation(); e.preventDefault(); };
+      document.addEventListener('click', swallow, {capture:true, once:true});
+      setTimeout(() => document.removeEventListener('click', swallow, true), 700);
+      messageMenu(bubble, item, 'both');
+    }, 480);
   }, {passive:true});
+  bubble.style.webkitTouchCallout = 'none';
   for (const stop of ['touchend', 'touchmove', 'touchcancel']) bubble.addEventListener(stop, () => { clearTimeout(timer); timer = null; }, {passive:true});
   bubble.addEventListener('contextmenu', event => { if (window.matchMedia('(pointer: coarse)').matches) event.preventDefault(); });
 }
@@ -1132,10 +1146,15 @@ function fileSize(bytes) {
   if (!Number.isFinite(n) || n <= 0) return '';
   return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
 }
+// the newest few files only: each one is held whole in memory, and a long chat has many
 const fileCache = new Map();
 function fileData(file) {
-  if (!fileCache.has(file.id)) fileCache.set(file.id, rpc('file.get', {id:file.id}).catch(error => { fileCache.delete(file.id); throw error; }));
-  return fileCache.get(file.id);
+  let value = fileCache.get(file.id);
+  if (value) fileCache.delete(file.id);
+  else value = rpc('file.get', {id:file.id}).catch(error => { fileCache.delete(file.id); throw error; });
+  fileCache.set(file.id, value);
+  while (fileCache.size > 12) fileCache.delete(fileCache.keys().next().value);
+  return value;
 }
 async function saveFile(file) {
   const value = await fileData(file);
@@ -1230,11 +1249,23 @@ async function shrinkImage(file) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const ctx = canvas.getContext('2d');
+  const base = file.name.replace(/\.[^.]+$/, '');
+  // PNG and WebP can be see-through: keep that as WebP where this browser can write it
+  if (/png|webp/.test(file.type)) {
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const webp = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.9));
+    if (webp && webp.type === 'image/webp') { bitmap.close?.(); return new File([webp], base + '.webp', {type:'image/webp'}); }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  // JPEG has no see-through parts: put them on white rather than black
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close?.();
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
   if (!blob) return file;
-  return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', {type:'image/jpeg'});
+  return new File([blob], base + '.jpg', {type:'image/jpeg'});
 }
 async function upload(files, attach = true) {
   const chat = state.chat;
@@ -1242,7 +1273,8 @@ async function upload(files, attach = true) {
   drawComposer();
   try {
     for (const original of files) {
-      const file = await shrinkImage(original);
+      // a photo for the model is made smaller; a file kept in the library stays exactly as it was
+      const file = attach ? await shrinkImage(original) : original;
       if (file.size > 16 * 1024 * 1024) {
         notice($('composer'), new Error(file.name + ' exceeds 16 MB.'));
         continue;
@@ -2382,6 +2414,7 @@ function openSetup() {
 function setTheme(value) {
   try { if (value === 'system') localStorage.removeItem('tuse-theme'); else localStorage.setItem('tuse-theme', value); } catch {}
   if (value === 'light' || value === 'dark') document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme;
+  paintBar();
 }
 /** Settings: a short grouped menu; each row opens its own page. */
 const SETTINGS = [
@@ -2515,7 +2548,7 @@ function drawSettings(target) {
           };
           when.append(
             choice('connector_default', 'Apps and accounts', [['risky', 'Ask for some actions', 'Before it sends, posts, changes or deletes something'], ['always', 'Always ask', 'Before any action, reading included']]),
-            choice('web_default', 'Websites', [['risky', 'Ask for some actions', 'When your information may be shared or a page acts for you'], ['always', 'Always ask', 'Before visiting any website you have not allowed']]));
+            choice('web_default', 'Websites', [['risky', 'Ask for some actions', 'When your information may be shared or a page acts for you'], ['always', 'Always ask', 'Before opening a website, clicking on a page or using the internet from a command. Web searches still run.']]));
         }),
         section(apps, 'account.list', {}, rows => {
           const allowed = rows.map(a => ({a, ms:(a.methods || []).filter(m => m.permission === 'allow')})).filter(x => x.ms.length);
@@ -3177,7 +3210,7 @@ function bind() {
       };
       return item;
     };
-    menu.append(pick('Camera', 'Camera', 'image/*', true), pick('Photos', 'Photo', 'image/*'), pick('Videos', 'Video', 'video/*'), pick('Files', 'Clip', ''));
+    menu.append(pick('Camera', 'Camera', 'image/*', true), pick('Photos', 'Photo', 'image/*'), pick('Files', 'Clip', ''));
     $('composer').append(menu);
     menu.querySelector('button').focus();
     const close = e => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('click', close); } };

@@ -12,7 +12,19 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
-pub struct Browser { pub port: u16, labels: Mutex<HashMap<String, HashMap<u64, String>>>, hosts: Mutex<HashMap<String, String>>, start: tokio::sync::Mutex<()> }
+pub struct Browser { pub port: u16, labels: Mutex<HashMap<String, HashMap<u64, String>>>, hosts: Mutex<HashMap<String, String>>, start: tokio::sync::Mutex<()>,
+    /// tabs the agent opened, oldest first
+    opened: Mutex<Vec<String>> }
+
+/// Tabs kept open at most: each one costs a few hundred MB, and a 4 GB Pi runs out after about eight.
+const MAX_TABS: usize = 4;
+/// Which tabs to close so one more fits: unknown ones (from before a restart) first, then the oldest the agent opened.
+fn tabs_to_close(open: &[String], opened_in_order: &[String]) -> Vec<String> {
+    if open.len() < MAX_TABS { return vec![]; }
+    let mut oldest: Vec<String> = open.iter().filter(|t| !opened_in_order.contains(t)).cloned().collect();
+    oldest.extend(opened_in_order.iter().filter(|t| open.contains(t)).cloned());
+    oldest.into_iter().take(open.len() + 1 - MAX_TABS).collect()
+}
 
 const SNAPSHOT_JS: &str = r#"(() => {
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=option],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -67,7 +79,7 @@ impl Conn {
 const STEP_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
 
 impl Browser {
-    pub fn new(port: u16) -> Self { Browser { port, labels: Default::default(), hosts: Default::default(), start: Default::default() } }
+    pub fn new(port: u16) -> Self { Browser { port, labels: Default::default(), hosts: Default::default(), start: Default::default(), opened: Default::default() } }
     fn base(&self) -> String { format!("http://127.0.0.1:{}", self.port) }
 
     async fn alive(&self, ctx: &Ctx) -> bool {
@@ -132,6 +144,18 @@ impl Browser {
         let url = p["webSocketDebuggerUrl"].as_str().context("tab has no debugger url (DevTools open?)")?;
         let (ws, _) = tokio_tungstenite::connect_async(url).await?;
         Ok((p["id"].as_str().unwrap_or("").to_string(), Conn { ws, id: 0 }))
+    }
+
+    /// Close the oldest tabs so a new one fits: ones from before a restart first, then the agent's oldest.
+    async fn make_room(&self, ctx: &Ctx) {
+        let Ok(pages) = self.pages(ctx).await else { return };
+        let ids: Vec<String> = pages.iter().filter_map(|p| p["id"].as_str().map(String::from)).collect();
+        if ids.len() < MAX_TABS { return; }
+        let order = { let mut o = self.opened.lock().unwrap(); o.retain(|t| ids.contains(t)); o.clone() };
+        for t in &tabs_to_close(&ids, &order) {
+            let _ = ctx.http.get(format!("{}/json/close/{t}", self.base())).send().await;
+            self.opened.lock().unwrap().retain(|o| o != t);
+        }
     }
 
     async fn new_tab(&self, ctx: &Ctx, url: &str) -> anyhow::Result<Value> {
@@ -228,7 +252,12 @@ impl Browser {
                 self.ensure(ctx).await?;
                 let id = match tab {
                     Some(t) => { let (id, mut c) = self.connect(ctx, Some(t)).await?; c.call("Page.navigate", json!({"url": url})).await?; id }
-                    None => self.new_tab(ctx, url).await?["id"].as_str().unwrap_or("").to_string(),
+                    None => {
+                        self.make_room(ctx).await;
+                        let id = self.new_tab(ctx, url).await?["id"].as_str().unwrap_or("").to_string();
+                        self.opened.lock().unwrap().push(id.clone());
+                        id
+                    }
                 };
                 let (id, mut c) = self.connect(ctx, Some(&id)).await?;
                 Self::settle(&mut c).await;
@@ -307,6 +336,15 @@ impl Browser {
 
 #[cfg(test)]
 mod hang_tests {
+    #[test] fn old_tabs_make_room_for_new_ones() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(tabs_to_close(&v(&["a", "b"]), &v(&["a", "b"])).is_empty());
+        // four open: one goes, a tab from before a restart first
+        assert_eq!(tabs_to_close(&v(&["x", "a", "b", "c"]), &v(&["a", "b", "c"])), v(&["x"]));
+        // eight piled up: five go, oldest first, keeping the three newest
+        assert_eq!(tabs_to_close(&v(&["a", "b", "c", "d", "e", "f", "g", "h"]), &v(&["a", "b", "c", "d", "e", "f", "g", "h"])), v(&["a", "b", "c", "d", "e"]));
+    }
+
     use super::*;
     #[tokio::test] async fn a_hung_browser_never_holds_a_task() {
         // answers the health check, then hangs on everything a step needs
