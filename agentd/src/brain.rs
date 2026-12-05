@@ -320,6 +320,8 @@ impl Run {
             let (mut tools, os_names) = self.os_tools(&mut c, &ns).await?;
             if !browser { tools.extend(team_tools(depth)); } else { tools.push(search_tool()); }
             if depth == 0 { tools.extend(life_tools()); }
+            // helpers can look up connected services too (reading the list; connecting stays with the lead)
+            else if !browser { tools.extend(life_tools().into_iter().filter(|t| t["function"]["name"] == "connectors")); }
             if self.mail { tools.retain(|t| t["function"]["name"] == MAIL_TOOL); }
             let mut sys = system_prompt(&role, &memory, &secrets, &self.user, &soul, &skills);
             let people = people_index(&c.call("item.list", json!({"kind": "person", "limit": 500})).await.unwrap_or(json!([])));
@@ -546,7 +548,7 @@ impl Run {
                     if !out.to_string().contains("still running after") { let _ = std::fs::remove_file(&token_file); }
                     out
                 }
-                n if depth == 0 && life_tools().iter().any(|t| t["function"]["name"] == n) =>
+                n if (depth == 0 || n == "connectors") && life_tools().iter().any(|t| t["function"]["name"] == n) =>
                     text(match self.life_call(n, &args).await { Ok(t) => t, Err(e) => format!("ERROR: {e:#}") }),
                 n if os_names.iter().any(|x| x == n) => self.os_call(n, args).await,
                 _ => text(format!("unknown tool {name}")),

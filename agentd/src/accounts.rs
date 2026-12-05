@@ -274,6 +274,34 @@ impl Accounts {
 
     // ------------------------------------------------------------ calls
     pub async fn call(&self, args: &Value) -> anyhow::Result<String> {
+        // tidying many messages is one action (and one approval), not one per message
+        let mail = ["gmail", "outlook", "imap"].contains(&s(&self.get(s(args, "service"))?, "kind"));
+        if mail && ["mark", "archive", "trash"].contains(&s(args, "method")) && args["params"]["ids"].is_array() {
+            let ids: Vec<Value> = args["params"]["ids"].as_array().cloned().unwrap_or_default();
+            if ids.is_empty() || ids.len() > 50 { bail!("ids takes 1 to 50 message ids"); }
+            let (mut done, mut failed) = (0, vec![]);
+            for (n, id) in ids.iter().enumerate() {
+                let mut one = args.clone();
+                if let Some(p) = one["params"].as_object_mut() { p.remove("ids"); p.insert("id".into(), id.clone()); }
+                match self.call_one(&one).await {
+                    Ok(_) => done += 1,
+                    Err(e) => {
+                        let text = format!("{e:#}");
+                        failed.push(json!({"id": id, "error": text.chars().take(200).collect::<String>()}));
+                        // a lost sign-in or a rate limit stops the rest: they would fail the same way, or make it worse
+                        if text.starts_with("SIGN-IN EXPIRED") || text.starts_with("RATE LIMITED") {
+                            failed.extend(ids[n + 1..].iter().map(|i| json!({"id": i, "error": "not tried after that"})));
+                            break;
+                        }
+                    }
+                }
+            }
+            return Ok(json!({"done": done, "failed": failed}).to_string());
+        }
+        self.call_one(args).await
+    }
+
+    async fn call_one(&self, args: &Value) -> anyhow::Result<String> {
         let (a, m) = self.method(args)?;
         if m["reconnect"] == true { bail!(email_api::NO_CALENDAR); }
         let (id, name, p) = (s(args, "service"), s(&m, "name"), &args["params"]);
@@ -967,6 +995,10 @@ mod tests {
         let inbox = a.call(&json!({"service": "acct_gmail", "method": "list", "params": {}})).await.unwrap();
         assert!(inbox.contains("Hello"), "{inbox}");
         a.call(&json!({"service": "acct_gmail", "method": "send", "params": {"to": "x@y.z", "subject": "Hi", "body": "Yo"}})).await.unwrap();
+        // tidying many messages is one action; each one that fails is named
+        let r: Value = serde_json::from_str(&a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": ["m1", "m2", "x9"]}})).await.unwrap()).unwrap();
+        assert_eq!((r["done"].as_u64(), r["failed"][0]["id"].as_str()), (Some(2), Some("x9")), "{r}");
+        assert!(a.call(&json!({"service": "acct_gmail", "method": "trash", "params": {"ids": []}})).await.is_err());
         assert!(w.lock().unwrap().sent[0]["raw"].is_string());
         assert!(a.call(&json!({"service": "acct_gmail", "method": "read", "params": {"id": "missing"}})).await.unwrap_err().to_string().contains("not found"));
         // a second Gmail: already connected at Composio counts at once, a new one gets its own Allow page

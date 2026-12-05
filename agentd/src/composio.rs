@@ -304,6 +304,8 @@ pub mod fake {
                     else if url.starts_with("https://www.googleapis.com/calendar/v3/calendars/primary/events?") { json!({"items": [{"id": "g1", "summary": "Dentist", "start": {"dateTime": "2026-12-04T10:00:00Z"}, "end": {"dateTime": "2026-12-04T11:00:00Z"}}]}) }
                     else if url.ends_with("/profile") { json!({"emailAddress": format!("{}@gmail.com", b["connected_account_id"].as_str().unwrap_or(""))}) }
                     else if url.contains("/messages/send") { w.lock().unwrap().sent.push(b["body"].clone()); json!({"id": "m9"}) }
+                    // trashing m1..m9 works; anything else is not found
+                    else if url.ends_with("/trash") { if url.contains("/messages/m") { json!({"id": "ok"}) } else { return Json(json!({"status": 404, "data": {"error": {"message": "not found"}}})) } }
                     else if url.contains("/messages?") {
                         let total = w.lock().unwrap().inbox;
                         if total == 0 { return Json(json!({"status": 200, "data": {"messages": [{"id": "m1"}]}})); }

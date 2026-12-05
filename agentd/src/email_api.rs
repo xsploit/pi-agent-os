@@ -16,9 +16,9 @@ pub const METHODS: &[(&str, &str, &str, bool)] = &[
     ("read", "Read one message by id", "id", false),
     ("draft", "Save a draft (does not send)", "to, cc, subject, body, reply_to_id", true),
     ("send", "Send an email", "to, cc, bcc, subject, body, reply_to_id", true),
-    ("mark", "Mark read or unread", "id, read", true),
-    ("archive", "Archive a message", "id", true),
-    ("trash", "Move a message to the trash", "id", true),
+    ("mark", "Mark read or unread. Several at once: ids (a list, up to 50) instead of id", "id or ids, read", true),
+    ("archive", "Archive a message. Several at once: ids (a list, up to 50) instead of id", "id or ids", true),
+    ("trash", "Move a message to the trash. Several at once: ids (a list, up to 50) instead of id", "id or ids", true),
 ];
 
 /// Gmail and Outlook only.
