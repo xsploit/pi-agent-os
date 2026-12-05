@@ -376,6 +376,33 @@ impl Broker {
             }
 
             // ---- profile
+            // ---- data controls (human only): everything you would want to keep, never a key or a password
+            "data.export" => {
+                need_human()?;
+                let settings: serde_json::Map<String, Value> = ["name", "soul", "feed_brief", "connector_default", "web_default", "budget"].iter()
+                    .map(|k| (k.to_string(), json!(self.setting(k)))).collect();
+                json!({
+                    "exported": now(), "format": "tuse-export-1",
+                    "chats": self.store.q("SELECT id,created,title,archived FROM chats ORDER BY created", params![]),
+                    "messages": self.store.q("SELECT id,chat_id,created,source,prompt,result,status,reaction FROM tasks WHERE parent='' AND source NOT IN ('triage','job') ORDER BY created", params![]),
+                    "memory": self.store.q("SELECT key,value,updated FROM memory ORDER BY key", params![]),
+                    "goals": self.store.q("SELECT id,created,text,status,every_s,at_hhmm,once_at,parent FROM goals ORDER BY created", params![]),
+                    "library": self.store.q("SELECT id,created,updated,kind,title,CASE WHEN kind='file' THEN '' ELSE body END body,data,status FROM items WHERE kind<>'secret_request' ORDER BY created", params![]),
+                    "settings": settings,
+                })
+            }
+            "memory.reset" => { need_human()?; let n = self.store.exec("DELETE FROM memory", params![]); self.store.log("memory", "reset", &json!({"removed": n})); json!({"removed": n}) }
+            "rules.reset" => { need_human()?; json!({"removed": self.store.exec("DELETE FROM rules", params![])}) }
+            // when the agent asks first: only for risky actions (the default) or always, for apps and for websites
+            "permissions.defaults" => json!({"connector_default": if self.setting("connector_default") == "always" { "always" } else { "risky" },
+                                             "web_default": if self.setting("web_default") == "always" { "always" } else { "risky" }}),
+            "permissions.set_default" => {
+                need_human()?;
+                let (k, v) = (s(p, "key"), s(p, "value"));
+                if !["connector_default", "web_default"].contains(&k) || !["risky", "always"].contains(&v) { bail!("key is connector_default or web_default; value is risky or always"); }
+                self.set_setting(k, if v == "always" { "always" } else { "" });
+                ok
+            }
             "profile.get" => {
                 let name = self.setting("name");
                 // a brand-new Pi (setup never finished, nobody has written to it yet) opens the welcome flow

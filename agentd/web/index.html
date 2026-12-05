@@ -180,6 +180,14 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .react-pick:hover,.react-pick:focus-visible{background:var(--surface-3)} .react-pick[aria-pressed=true]{background:#0a84ff55}
 .msg-item{text-align:left;padding:11px 14px;border-radius:10px;background:transparent;border:0;color:inherit;font-size:1rem} .msg-item:hover,.msg-item:focus-visible{background:var(--surface-3)}
 .my-reaction{position:absolute;right:-6px;bottom:-12px;min-height:0;padding:3px 6px;border-radius:999px;background:var(--surface-2);box-shadow:0 0 0 2px var(--bg);font-size:14px;line-height:1}
+.app-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.app-tile{display:grid;gap:3px;justify-items:start;text-align:left;padding:14px;border-radius:16px;background:var(--surface);border:1px solid var(--line);color:inherit;min-height:0}
+.app-tile b{font-weight:600} .app-tile small{line-height:1.3}
+.app-mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:var(--surface-3);font-weight:700;margin-bottom:6px}
+.app-state{margin-top:8px;font-size:.8rem;padding:3px 10px;border-radius:999px;background:var(--surface-2)} .app-state.on{background:#1f7a3a;color:#fff}
+.shelf-head{margin:14px 0 2px}
+.choice{display:grid;gap:2px;width:100%;text-align:left;padding:12px 14px;margin-top:8px;border-radius:14px;background:var(--surface-2);border:2px solid transparent;color:inherit}
+.choice[aria-pressed=true]{border-color:var(--blue)} .choice b{font-weight:600}
 .attach-menu{position:absolute;left:12px;bottom:calc(100% - 4px);z-index:3;display:grid;gap:2px;padding:8px;min-width:200px;border-radius:20px;background:var(--surface-2);box-shadow:0 10px 30px #000a}
 .attach-item{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px;background:transparent;border:0;color:inherit;font-size:1.05rem;text-align:left}
 .attach-item:hover,.attach-item:focus-visible{background:var(--surface-3)} .attach-item svg{width:24px;height:24px}
@@ -1760,15 +1768,48 @@ function appSearch() {
     query.wrapper, button('Search', run, 'primary'), results);
   query.input.focus();
 }
+// apps that connect through Composio, grouped like an app store (any other app: Search all apps)
+const APP_SHELF = [
+  ['Productivity', [['googledrive', 'Google Drive', 'Find and manage your files'], ['googledocs', 'Google Docs', 'Read and write documents'], ['googlesheets', 'Google Sheets', 'Read and update spreadsheets'],
+    ['notion', 'Notion', 'Pages and databases'], ['todoist', 'Todoist', 'Tasks and projects'], ['dropbox', 'Dropbox', 'Files in your Dropbox']]],
+  ['Chat', [['slack', 'Slack', 'Read channels and send messages'], ['discord', 'Discord', 'Servers and messages'], ['telegram', 'Telegram', 'Chats and messages']]],
+  ['Developer', [['github', 'GitHub', 'Repos, issues and pull requests'], ['linear', 'Linear', 'Issues and projects']]],
+  ['Music and media', [['spotify', 'Spotify', 'Play music and manage your library'], ['youtube', 'YouTube', 'Videos and playlists']]]];
+function appTile(title, sub, connect, connected) {
+  const tile = el('button', 'app-tile');
+  tile.type = 'button';
+  tile.append(el('span', 'app-mark', title.slice(0, 1)), el('b', '', title), el('small', 'muted', sub), el('span', connected ? 'app-state on' : 'app-state', connected ? 'Connected' : 'Connect'));
+  tile.onclick = connect;
+  return tile;
+}
 function drawAccounts(target) {
-  const connected = el('div', 'stack');
-  const available = row();
-  target.append(connected, el('h3', '', 'Connect'), available);
-  return Promise.all([
-    section(connected, 'account.list', {}, rows => list(connected, rows, 'Nothing connected yet.', accountCard)),
-    section(available, 'account.presets', {}, rows => available.append(...[...rows, {id:'custom', kind:'custom', title:'Other MCP service'}]
-      .map(preset => button(preset.title, () => connectDialog(preset))), button('More apps…', appSearch, 'primary')))
-  ]);
+  const tabs = row(), body = el('div', 'stack');
+  tabs.classList.add('tabsrow');
+  target.append(tabs, body);
+  return Promise.all([rpc('account.list'), rpc('account.presets')]).then(([accounts, presets]) => {
+    const have = new Set(accounts.map(a => a.kind === 'composio_app' ? (a.who || '').split(' (')[0].toLowerCase() : a.kind));
+    const show = which => {
+      state.accountsTab = which;
+      tabs.replaceChildren(...[['connected', 'Connected (' + accounts.filter(a => !['chatgpt', 'composio'].includes(a.kind)).length + ')'], ['available', 'Available']].map(([key, label]) => {
+        const b = button(label, () => show(key), 'pill');
+        b.setAttribute('aria-pressed', String(which === key));
+        return b;
+      }));
+      body.replaceChildren();
+      if (which === 'connected') {
+        list(body, accounts, 'Nothing connected yet. Pick something under Available.', accountCard);
+        return;
+      }
+      const featured = presets.filter(p => ['gmail', 'outlook', 'google_calendar'].includes(p.id));
+      const shelf = (title, tiles) => { const g = el('div', 'app-grid'); g.append(...tiles); body.append(el('h3', 'shelf-head', title), g); };
+      shelf('Featured', featured.map(p => appTile(p.title.replace(/ \(.*/, ''), p.id === 'google_calendar' ? 'Events and scheduling' : 'Mail' + (p.id === 'outlook' ? ' and calendar' : ''),
+        () => connectDialog(p), have.has(p.kind || p.id))));
+      for (const [title, apps] of APP_SHELF) shelf(title, apps.map(([slug, name, sub]) => appTile(name, sub, () => appSignIn({kind:'app', toolkit:slug, title:name}), have.has(name.toLowerCase()))));
+      const rest = presets.filter(p => !['gmail', 'outlook', 'google_calendar'].includes(p.id));
+      body.append(row(button('Search all apps…', appSearch, 'primary'), ...rest.map(p => button(p.title, () => connectDialog(p))), button('Other MCP service', () => connectDialog({id:'custom', kind:'custom', title:'Other MCP service'}))));
+    };
+    show(state.accountsTab || (accounts.some(a => !['chatgpt', 'composio'].includes(a.kind)) ? 'connected' : 'available'));
+  }).catch(error => notice(target, error));
 }
 /** The optional decision model in front of the watcher: off, shadow (compare only) or on. */
 function drawDecider(target) {
@@ -2360,6 +2401,7 @@ const SETTINGS = [
   ]],
   ['This device', [
     ['appearance', 'Appearance', 'Screen', 'Light, dark, or match this device'],
+    ['data', 'Data', 'Info', 'Import memory, download everything, reset'],
     ['status', 'Status', 'Info', 'Version and what is running'],
     ['audit', 'Audit log', 'Activity', 'Every action it took, and who allowed it'],
     ['events', 'OS events', 'Screen', 'What the system reported this session'],
@@ -2395,7 +2437,8 @@ function drawSettings(target) {
   const part = title => group(target, title);
   switch (key) {
     case 'accounts': {
-      const accounts = part('Connected'), connectors = part('Token connectors');
+      const accounts = el('div', 'stack'), connectors = part('Token connectors');
+      target.append(accounts);
       return Promise.all([drawAccounts(accounts),
         section(connectors, 'connector.list', {}, rows => list(connectors, rows, 'No connectors installed.', connectorCard))]);
     }
@@ -2405,6 +2448,36 @@ function drawSettings(target) {
     }
     case 'setup': {
       target.append(card(el('p', 'copy', 'Go through the welcome screens again: name, how it talks, what it knows about you, its brain, accounts and notifications.'), button('Start the welcome setup', () => openSetup(), 'primary')));
+      return;
+    }
+    case 'data': {
+      const text = field('What should it know about you? Paste from another assistant, or write it yourself', '', 'textarea');
+      text.input.rows = 6;
+      target.append(
+        card(el('h3', '', 'Import memory'), el('p', 'muted small', 'Ask your other assistant: "List everything you know about me that would help a new assistant, one fact per line." Paste the answer here.'),
+          text.wrapper, button('Save to memory', async () => {
+            const words = text.input.value.trim();
+            if (!words) throw new Error('Paste something first.');
+            switchChat('main');
+            await submit('Here is what I want you to know about me. Save each lasting fact or preference to your memory (one entry each, skip anything temporary), then tell me in two short lines what you saved.\n\n' + words.slice(0, 40000), []);
+          }, 'primary')),
+        card(el('h3', '', 'Download your information'), el('p', 'muted small', 'Chats, memory, goals, your library and settings, as one file. Passwords, keys and sign-ins are never included.'),
+          button('Download', async () => {
+            const data = await rpc('data.export');
+            const link = el('a');
+            link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type:'application/json'}));
+            link.download = 'tuse-export-' + new Date().toISOString().slice(0, 10) + '.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+          })),
+        card(el('h3', '', 'Reset'), el('p', 'muted small', 'These cannot be undone.'),
+          row(button('Forget memory', async () => {
+            if (prompt('Type FORGET to erase everything ' + profileName() + ' remembers about you.') !== 'FORGET') return;
+            const r = await rpc('memory.reset'); toast('Forgot ' + r.removed + ' things');
+          }, 'danger'), button('Clear saved permissions', async () => {
+            if (!confirm('Clear every "always allow" rule? Actions will ask you again.')) return;
+            const r = await rpc('rules.reset'); toast('Cleared ' + r.removed + ' rules');
+          }, 'danger'))));
       return;
     }
     case 'appearance': {
@@ -2425,11 +2498,39 @@ function drawSettings(target) {
       return Promise.all([drawPrefs(prefs), drawNotifications(push)]);
     }
     case 'permissions': {
-      const permissions = part('Saved rules'), secrets = part('Secrets');
+      const when = part('When to ask'), apps = part('Apps you allowed'), sites = part('Websites you allowed'), permissions = part('Other saved rules'), secrets = part('Secrets');
       return Promise.all([
-        section(permissions, 'rules.list', {}, rules => list(permissions, rules, 'No saved rules.', rule =>
-          card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
-            remove('Remove rule', 'rules.delete', {id:rule.id})))),
+        section(when, 'permissions.defaults', {}, d => {
+          const choice = (key, title, options) => {
+            const box = card(el('h3', '', title));
+            for (const [value, label, sub] of options) {
+              const b = el('button', 'choice');
+              b.type = 'button';
+              b.setAttribute('aria-pressed', String(d[key] === value));
+              b.append(el('b', '', label), el('small', 'muted', sub));
+              b.onclick = () => change('permissions.set_default', {key, value});
+              box.append(b);
+            }
+            return box;
+          };
+          when.append(
+            choice('connector_default', 'Apps and accounts', [['risky', 'Ask for some actions', 'Before it sends, posts, changes or deletes something'], ['always', 'Always ask', 'Before any action, reading included']]),
+            choice('web_default', 'Websites', [['risky', 'Ask for some actions', 'When your information may be shared or a page acts for you'], ['always', 'Always ask', 'Before visiting any website you have not allowed']]));
+        }),
+        section(apps, 'account.list', {}, rows => {
+          const allowed = rows.map(a => ({a, ms:(a.methods || []).filter(m => m.permission === 'allow')})).filter(x => x.ms.length);
+          list(apps, allowed, 'Nothing allowed without asking.', ({a, ms}) => card(el('h3', '', a.title),
+            el('p', 'muted small', ms.length + ' action' + (ms.length === 1 ? '' : 's') + ' run without asking: ' + ms.slice(0, 6).map(m => m.name.replace(/_/g, ' ').toLowerCase()).join(', ') + (ms.length > 6 ? '…' : '')),
+            button('Ask again for all', async () => { for (const m of ms) await rpc('account.permission', {id:a.id, method:m.name, permission:'ask'}); await refreshPage(); })));
+        }),
+        section(permissions, 'rules.list', {}, rules => {
+          const isSite = rule => /^host:/.test(rule.key || '');
+          list(sites, rules.filter(isSite), 'No websites allowed ahead of time.', rule =>
+            card(el('h3', '', (rule.key || '').replace(/^host:/, '')), el('p', 'muted small', rule.tool.replace(/_/g, ' ') + ' · ' + rule.decision), remove('Remove', 'rules.delete', {id:rule.id})));
+          list(permissions, rules.filter(rule => !isSite(rule)), 'No other saved rules.', rule =>
+            card(el('h3', '', rule.tool), el('p', 'muted', [rule.decision, rule.key].filter(Boolean).join(' · ')),
+              remove('Remove rule', 'rules.delete', {id:rule.id})));
+        }),
         section(secrets, 'secrets.catalog', {}, catalog => {
           const entries = Array.isArray(catalog) ? catalog : Object.keys(catalog || {});
           list(secrets, entries, 'No saved secrets.', entry => {

@@ -301,6 +301,10 @@ impl Broker {
                 Err(e) => return Ok((args, t, Verdict { decision: Decision::Block, risk: crate::policy::Risk::Danger, reason: format!("{e:#}"), key: String::new() })),
             }
         } else { tools::risk_for(&sp, &args) };
+        // the owner's defaults (Settings > Permissions): "always ask" makes every app action, or every website visit, ask
+        let always = (name == "connector" && self.setting("connector_default") == "always")
+            || (["http_request", "browser_open"].contains(&name) && self.setting("web_default") == "always");
+        let risk = if always && risk != crate::policy::Risk::Danger { crate::policy::Risk::Danger } else { risk };
         let v = self.policy.check(name, risk, &args, &t);
         Ok((args, t, v))
     }
@@ -1147,6 +1151,29 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         let without = b.store.add_task("hi", "human", "", false, false, "", "", "main", "[]");
         assert_eq!((&with["tainted"], &without["tainted"]), (&json!(1), &json!(0)));
     }
+    #[tokio::test] async fn always_ask_defaults_make_apps_and_websites_ask() {
+        let b = test_broker();
+        b.accounts.test_add("acct_mail", json!({"kind": "gmail", "title": "Gmail", "status": "connected", "permissions": {}}));
+        let t = lead(&b, "check").await;
+        let read = json!({"service": "acct_mail", "method": "list", "params": {}});
+        let site = json!({"url": "https://example.com/"});
+        assert_eq!(b.judge(&Caller::Brain, &t, "connector", read.clone()).unwrap().2.risk, crate::policy::Risk::Read);
+        let open = b.judge(&Caller::Brain, &t, "browser_open", site.clone()).unwrap().2.risk;
+        assert!(b.handle(&Caller::Brain, "permissions.set_default", json!({"key": "connector_default", "value": "always"})).await.is_err(), "only the human");
+        b.handle(&pi(), "permissions.set_default", json!({"key": "connector_default", "value": "always"})).await.unwrap();
+        b.handle(&pi(), "permissions.set_default", json!({"key": "web_default", "value": "always"})).await.unwrap();
+        assert_eq!(b.judge(&Caller::Brain, &t, "connector", read).unwrap().2.risk, crate::policy::Risk::Danger);
+        assert_eq!(b.judge(&Caller::Brain, &t, "browser_open", site).unwrap().2.risk, crate::policy::Risk::Danger, "was {open:?}");
+        assert_eq!(b.handle(&pi(), "permissions.defaults", json!({})).await.unwrap(), json!({"connector_default": "always", "web_default": "always"}));
+        // the export keeps what matters and never a key: the notification signing key lives in settings too
+        b.set_setting("push_vapid", "SECRET-PKCS8");
+        b.handle(&pi(), "memory.set", json!({"key": "car", "value": "Jetta"})).await.unwrap();
+        let out = b.handle(&pi(), "data.export", json!({})).await.unwrap();
+        assert!(out["memory"].to_string().contains("Jetta") && !out.to_string().contains("SECRET-PKCS8"), "{out}");
+        assert!(b.handle(&Caller::Brain, "data.export", json!({})).await.is_err() && b.handle(&Caller::Brain, "memory.reset", json!({})).await.is_err());
+        assert_eq!(b.handle(&pi(), "memory.reset", json!({})).await.unwrap()["removed"], 1);
+    }
+
     #[tokio::test] async fn an_allowed_reading_action_of_an_app_asks_once_the_task_touched_private_data() {
         let b = test_broker();
         b.accounts.test_add("acct_search", json!({"kind": "composio_app", "toolkit": "tavily", "title": "Tavily", "status": "connected",

@@ -100,6 +100,7 @@ function nextMonday11() {
   local.setUTCDate(local.getUTCDate() + ((8 - local.getUTCDay()) % 7 || 7));
   return local.getTime() / 1000 - offset;
 }
+const perms = {connector_default:'risky', web_default:'risky'};
 const githubMethods = [{name:'GITHUB_FIND_REPOSITORIES', description:'Search repositories', writes:false, read_only:true, app:true, changed:false, permission:'ask'},
   {name:'GITHUB_GET_A_PULL_REQUEST', description:'Read one pull request', writes:false, read_only:true, app:true, changed:false, permission:'ask'},
   {name:'GITHUB_CREATE_AN_ISSUE', description:'Open an issue', writes:true, read_only:false, app:true, changed:false, permission:'ask'}];
@@ -304,6 +305,11 @@ function rpc(method, p) {
     case 'memory.set': Object.defineProperty(memory,p.key,{value:p.value,writable:true,enumerable:true,configurable:true}); return true;
     case 'memory.delete': return delete memory[p.key];
     case 'rules.list': return rules;
+    case 'permissions.defaults': return perms;
+    case 'permissions.set_default': perms[p.key] = p.value; return {ok:true};
+    case 'data.export': return {format:'tuse-export-1', memory:[{key:'car', value:'Jetta'}], chats, messages:tasks.slice(0, 3)};
+    case 'memory.reset': return {removed:3};
+    case 'rules.reset': return {removed:rules.length};
     case 'rules.delete': rules.splice(rules.indexOf(find(rules,p.id)),1); return true;
     case 'audit.tail': return audit.slice(0,p.limit || 50);
     case 'tools.list': return [];
