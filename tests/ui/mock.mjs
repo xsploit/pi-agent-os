@@ -241,7 +241,8 @@ function rpc(method, p) {
       if (!files.has(p.id)) throw new Error('File not found');
       return files.get(p.id);
     case 'profile.get': return profile;
-    case 'profile.set': update(profile,p,['name','avatar','soul','feed_brief']); emit('profile'); return profile;
+    case 'profile.set': update(profile,p,['name','avatar','soul','feed_brief','setup_done']); emit('profile'); return profile;
+    case 'profile.style': profile.style = p.rules; return {ok:true};
     case 'job.list': return jobs;
     case 'job.set': update(find(jobs,p.id),p,['enabled']); emit('job',{id:p.id}); return jobs;
     case 'job.run': {

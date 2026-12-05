@@ -43,10 +43,6 @@ if ! timeout 120s bash -c '
 	echo "piagent-firstboot: npm registry unavailable. Will retry next boot."
 	exit 0
 fi
-if ! as_agent test -s /var/lib/piagent/mcp.token || ! as_agent test -r /var/lib/piagent/mcp.token; then
-	echo "piagent-firstboot: broker MCP token unavailable. Will retry next boot."
-	exit 0
-fi
 
 if ! as_agent test -x /home/agent/.local/bin/claude || ! as_agent test -x /home/agent/.local/bin/codex; then
 	echo "piagent-firstboot: installing Claude Code and Codex."
@@ -56,11 +52,8 @@ fi
 if ! as_agent test -d /home/agent/.local/lib/engines/node_modules/@openai/codex-sdk; then
 	as_agent npm install --prefix /home/agent/.local/lib/engines --no-audit --no-fund 		@anthropic-ai/claude-agent-sdk@0.3.334 @openai/codex-sdk@0.173.0 @muse-code/sdk@1.4.25
 fi
+# the engine passes its own task-bound token; no user-level server with the shared one
 as_agent claude mcp remove piagent --scope user >/dev/null 2>&1 || true
-# Claude expands the header variable at runtime. Keep the token out of argv.
-# shellcheck disable=SC2016
-as_agent claude mcp add --scope user --transport http piagent http://127.0.0.1:47800/mcp \
-	--header 'Authorization: Bearer ${PIAGENT_MCP_TOKEN}'
 
 # Run as agent before touching any agent-owned paths. Preserve unrelated TOML.
 as_agent python3 - <<'PY'

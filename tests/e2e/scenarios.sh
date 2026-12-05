@@ -139,7 +139,8 @@ browser_secret() {
     # the page got the real value; the agent only ever saw the placeholder
     test "$(cat "$state/form-receipt")" = 'value=dummy-web-secret'
     audit browser_type allow
-    ! grep -q 'dummy-web-secret' "$state/requests.jsonl"
+    # (a negated command does not stop the script, so test it explicitly)
+    if grep -q 'dummy-web-secret' "$state/requests.jsonl"; then return 1; fi
 }
 desktop() {
     submit desktop
@@ -163,12 +164,17 @@ mcp_call() {
 }
 mcp() {
     local token
-    token=$(as_user agent cat /var/lib/piagent/mcp.token)
+    token=$(cat /var/lib/piagent/mcp.token)
+    # the agent cannot read the shared token at all
+    if as_user agent test -r /var/lib/piagent/mcp.token; then return 1; fi
     mcp_call initialize '{}' | jq -e '.result.serverInfo.name == "piagent"'
     mcp_call tools/list '{}' | jq -e 'any(.result.tools[]; .name == "shell")'
     mcp_call tools/call '{"name":"system_info","arguments":{}}' | jq -e '.result.content[0].text | fromjson | .os | contains("trixie")'
     test "$(curl -sS -o /dev/null -w '%{http_code}' --json '{"id":1,"method":"initialize"}' \
         -H 'Authorization: Bearer wrong' http://127.0.0.1:47800/mcp)" = 401
+    # the agent's own programs cannot use the shared token: they get one bound to a running task
+    test "$(as_user agent curl -sS -o /dev/null -w '%{http_code}' --json '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+        -H "Authorization: Bearer $token" http://127.0.0.1:47800/mcp)" = 403
 }
 dbus_rpc() {
     as_user pi busctl --json=short call org.piagent.Agent1 /org/piagent/Agent1 org.piagent.Agent1 "$@" | jq -er '.data[0] | fromjson'

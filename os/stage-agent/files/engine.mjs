@@ -10,7 +10,9 @@ import { pathToFileURL } from 'node:url';
 
 const BROKER = process.env.PIAGENT_URL || 'http://127.0.0.1:47800';
 const SDKS = process.env.PIAGENT_SDKS || `${process.env.HOME}/.local/lib/engines/node_modules`;
-const TOKEN_FILE = process.env.PIAGENT_TOKEN_FILE || '/var/lib/piagent/mcp.token';
+// the token of the task that started this engine (the broker refuses the agent the shared one)
+const TOKEN_FILE = process.env.PIAGENT_TOKEN_FILE;
+if (!TOKEN_FILE) { console.error('engine.mjs: PIAGENT_TOKEN_FILE is not set; start engines through run_coding_engine'); process.exit(2); }
 
 const FILE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep'];
 

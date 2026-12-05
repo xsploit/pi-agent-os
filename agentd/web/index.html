@@ -148,6 +148,14 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .soul,.soul:hover{background:radial-gradient(circle at 80% 70%,#e2566b,#b3202f 45%,#8c1626)} .memory,.memory:hover{background:radial-gradient(circle at 80% 60%,#5d72e8,#2b2fb4 45%,#23298a)}
 .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))} .grid .card{padding:0;overflow:visible;border-radius:18px} .grid .preview{min-height:140px;border-radius:17px 17px 0 0;font-size:44px;margin:0} .grid .item{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;margin:0} .grid .sub{grid-column:1}
 .tabsrow button[aria-pressed=true]{background:#48484b}
+.setup{position:fixed;inset:0;z-index:5;background:#181819;display:flex;flex-direction:column;padding:calc(18px + env(safe-area-inset-top)) 20px calc(16px + env(safe-area-inset-bottom));overflow:auto}
+.setup-body{flex:1;display:flex;flex-direction:column;gap:12px;width:100%;max-width:520px;margin:0 auto;padding-top:8px}
+.setup-body h1{font-size:1.7rem;margin:4px 0 0} .setup-body h2{font-size:1.4rem;margin:4px 0 0}
+.setup-face{width:112px;height:112px;border-radius:50%;overflow:hidden;align-self:center;margin:10px 0 4px;box-shadow:0 0 0 4px #232325} .setup-face .avatar{width:100%;height:100%;font-size:56px}
+.setup-dots{display:flex;gap:6px;justify-content:center} .setup-dots i{width:7px;height:7px;border-radius:50%;background:#3a3a3d} .setup-dots i.on{background:#0a84ff;width:20px;border-radius:4px} .setup-dots i.past{background:#5a5a5e}
+.setup-nav{display:flex;gap:8px;align-items:center;width:100%;max-width:520px;margin:12px auto 0} .setup-nav .grow{flex:1} .setup-nav .primary{min-width:120px}
+.setup-chips{display:flex;flex-wrap:wrap;gap:8px} .chip-toggle{border:1px solid var(--line);background:transparent} .chip-toggle[aria-pressed=true]{background:#0a84ff;border-color:#0a84ff;color:#fff}
+.setup-ok{color:#4cd964}
 main.chat #tools{position:relative} main.chat .who{position:absolute;left:50%;top:0;transform:translateX(-50%);max-width:calc(100% - 136px)} .menu-glyph{font-size:22px;line-height:1}
 .who{display:flex;flex-direction:column;align-items:center;background:transparent!important;border:0;padding:0;min-width:0;max-width:52vw;min-height:0!important}
 .who-face{display:block;width:58px;height:58px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 3px #181819} .who-face .avatar{width:100%;height:100%;font-size:30px}
@@ -604,6 +612,7 @@ async function loadProfile() {
   await section($('profile-head'), 'profile.get', {}, profile => {
     state.profile = profile || {};
     drawProfileHead();
+    if (state.profile.fresh && !state.profile.setup_done && !$('setup')) openSetup();
   });
 }
 function editProfile(title, fields) {
@@ -805,6 +814,7 @@ function stepLabel(kind, data) {
   if (typeof data === 'string') {
     try { data = JSON.parse(data); } catch { data = {}; }
   }
+  if (kind === 'review' && data?.verdict?.skipped) return 'Not reviewed: ' + String(data.verdict.issues || 'the reviewer did not answer').slice(0, 80);
   if (kind === 'review' || kind === 'approval_requested') return 'Reviewing an action…';
   if (kind === 'budget') return 'Wrapping up: it used its budget (' + (data?.over || 'limit') + ')';
   if (data?.tool === 'web_search') return 'Searching: ' + String(data?.args?.query || '').slice(0, 60);
@@ -1911,9 +1921,142 @@ function drawPhones(target) {
     }, 'primary'));
   });
 }
+// ---- first-run setup: a few screens on a brand-new Pi (and again from Settings > Welcome setup)
+const STYLE_PRESETS = [
+  ['short', 'Short and to the point', '- Keep replies short. One or two sentences when that is enough.'],
+  ['warm', 'Warm and friendly', '- Be warm and friendly, like a capable friend.'],
+  ['playful', 'A bit playful', '- A little humor is welcome, never at the cost of being clear.'],
+  ['calm', 'Calm and professional', '- Stay calm and professional.'],
+];
+const STYLE_RULES = [
+  ['answer', 'Lead with the answer', '- Lead with the answer, then the details.'],
+  ['plain', 'Plain words, no jargon', '- Use plain words and explain any technical term.'],
+  ['correct', 'Take corrections at once', '- When I correct you, take the correction at once without arguing.'],
+  ['reask', "Don't re-ask what I answered", '- Never ask again for something I already answered.'],
+  ['dash', 'No em dashes', '- Do not use em dashes.'],
+];
+function openSetup() {
+  const setup = {step:0, name:profileName() === 'Tuse' && !state.profile.name ? 'Tuse' : profileName(), styles:new Set(['short', 'warm']), rules:new Set(['answer', 'plain', 'correct']), extra:'', about:''};
+  const box = el('section', 'setup');
+  box.id = 'setup';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-label', 'Welcome setup');
+  document.body.append(box);
+  const steps = [welcome, name, brain, style, about, accounts, phone, done];
+  const close = () => box.remove();
+  const go = async delta => { setup.step = Math.max(0, Math.min(steps.length - 1, setup.step + delta)); await draw(); };
+  async function draw() {
+    const body = el('div', 'setup-body');
+    const dots = el('div', 'setup-dots');
+    steps.forEach((_, i) => dots.append(el('i', i === setup.step ? 'on' : i < setup.step ? 'past' : '')));
+    const nav = el('div', 'setup-nav');
+    box.replaceChildren(dots, body, nav);
+    const next = await steps[setup.step](body);
+    if (setup.step > 0) nav.append(button('Back', () => go(-1)));
+    nav.append(el('span', 'grow'));
+    if (setup.step > 0 && setup.step < steps.length - 1) nav.append(button('Skip', () => go(1)));
+    nav.append(button(setup.step === steps.length - 1 ? 'Start chatting' : setup.step === 0 ? "Let's go" : 'Next', async () => {
+      if (next) await next();
+      if (setup.step === steps.length - 1) return finish();
+      await go(1);
+    }, 'primary'));
+    box.querySelector('input,textarea')?.focus();
+  }
+  function face(mood) {
+    const f = el('div', 'setup-face');
+    f.append(avatar(mood));
+    return f;
+  }
+  function welcome(body) {
+    body.append(face('happy'), el('h1', '', 'Hi! Let’s set me up.'),
+      el('p', 'copy', 'A few quick questions so I sound like you want and know what matters to you. Everything you change here can be changed later in Settings.'));
+  }
+  function name(body) {
+    const field_ = field('What should I be called?', setup.name);
+    field_.input.maxLength = 60;
+    body.append(face('idle'), el('h2', '', 'My name'), field_.wrapper,
+      el('p', 'muted small', 'I’m the raspberry unless you give me another face in my profile.'));
+    return async () => { setup.name = field_.input.value.trim() || 'Tuse'; await rpc('profile.set', {name:setup.name}); state.profile.name = setup.name; drawWho(); };
+  }
+  async function brain(body) {
+    body.append(face('thinking'), el('h2', '', 'My brain'), el('p', 'copy', 'Sign in with your ChatGPT plan (no key needed), or add a key for Claude or another provider. You pay the provider directly.'));
+    const list_ = el('div', 'stack');
+    body.append(list_);
+    const providers = await rpc('provider.list').catch(() => []);
+    const ready = providers.filter(p => p.ready);
+    if (ready.length) list_.append(el('p', 'setup-ok', '✓ Ready: ' + ready.map(p => (p.title || p.id).replace(/ \(.*/, '')).join(', ')));
+    for (const p of providers.filter(p => p.kind === 'chatgpt' || p.needs_key).slice(0, 5)) {
+      const act = p.kind === 'chatgpt' ? button(p.ready ? 'Signed in ✓' : 'Sign in with ChatGPT', async () => { await deviceSignIn(); await draw(); }, p.ready ? '' : 'primary')
+        : button(p.ready ? (p.title || p.id).replace(/ \(.*/, '') + ' ✓' : 'Add your ' + (p.title || p.id).replace(/ \(.*/, '') + ' key', () => editor((p.title || p.id) + ' key', {key:['API key (stored on this device, never shown again)', '', 'password']},
+          async values => { await rpc('provider.key', {id:p.id, ...values}); await draw(); }));
+      list_.append(act);
+    }
+  }
+  function style(body) {
+    body.append(face('happy'), el('h2', '', 'How should I talk?'));
+    const chips = (items, set) => {
+      const wrap = el('div', 'setup-chips');
+      for (const [key, label] of items) {
+        const chip = button(label, () => { set.has(key) ? set.delete(key) : set.add(key); chip.setAttribute('aria-pressed', String(set.has(key))); }, 'chip-toggle');
+        chip.setAttribute('aria-pressed', String(set.has(key)));
+        wrap.append(chip);
+      }
+      return wrap;
+    };
+    const extra = field('Anything else about how I should talk?', setup.extra, 'textarea');
+    extra.input.rows = 3;
+    extra.input.placeholder = 'For example: call me Sam, keep it lowercase, no emojis';
+    body.append(el('p', 'muted small', 'Tone'), chips(STYLE_PRESETS, setup.styles), el('p', 'muted small', 'Rules'), chips(STYLE_RULES, setup.rules), extra.wrapper);
+    return () => { setup.extra = extra.input.value; };
+  }
+  function about(body) {
+    const text = field('What should I know about you?', setup.about, 'textarea');
+    text.input.rows = 7;
+    text.input.placeholder = 'Your name, where you live, when you wake up, what you like and don’t, people who matter, what you want help with. You can paste what another assistant knows about you.';
+    body.append(face('searching'), el('h2', '', 'About you'), text.wrapper,
+      el('p', 'muted small', 'I’ll save the lasting facts to my memory, and you can see or delete them in my profile.'));
+    return () => { setup.about = text.input.value.trim(); };
+  }
+  async function accounts(body) {
+    body.append(face('working'), el('h2', '', 'Your accounts'), el('p', 'copy', 'Connect your mail and calendar so I can watch for what matters. You sign in on their own page; I never see your password.'));
+    const have = await rpc('account.list').catch(() => []);
+    if (have.length) body.append(el('p', 'setup-ok', '✓ Connected: ' + have.map(a => a.title || a.service || a.id).join(', ')));
+    const presets = await rpc('account.presets').catch(() => []);
+    const wrap = el('div', 'stack');
+    for (const p of presets.filter(p => ['gmail', 'outlook', 'google_calendar', 'imap'].includes(p.id))) wrap.append(button(p.title, () => connectDialog(p)));
+    body.append(wrap, el('p', 'muted small', 'More apps (Notion, Todoist, Dropbox and others) are in Settings > Accounts.'));
+  }
+  async function phone(body) {
+    body.append(face('asking'), el('h2', '', 'Notifications'), el('p', 'copy', 'I’ll tap you when something needs you: a reply, a reminder, or an action waiting for your OK. Quiet hours apply.'));
+    const status = el('p', 'muted small');
+    if (!pushReady()) status.textContent = 'This browser cannot get notifications. Open me in the Tuse app on your phone to turn them on.';
+    else if (await currentPush()) status.textContent = '✓ This device gets notifications.';
+    else body.append(button('Turn on notifications here', async () => { const info = await rpc('push.get'); await pushOn(info.key); status.textContent = '✓ This device gets notifications.'; }, 'primary'));
+    body.append(status);
+  }
+  function done(body) {
+    body.append(face('happy'), el('h1', '', 'All set, ' + 'let’s talk.'),
+      el('p', 'copy', setup.about ? 'I’ll start by saving what you told me about yourself.' : 'Say hi, ask me something, or tell me what to keep an eye on.'));
+  }
+  async function finish() {
+    const rules = [...STYLE_PRESETS.filter(([k]) => setup.styles.has(k)), ...STYLE_RULES.filter(([k]) => setup.rules.has(k))].map(([, , rule]) => rule);
+    for (const line of setup.extra.split(/\n+/).map(l => l.trim()).filter(Boolean)) rules.push('- ' + line.replace(/^[-*]\s*/, ''));
+    await rpc('profile.style', {rules:rules.join('\n')});
+    await rpc('profile.set', {setup_done:'1'});
+    state.profile.setup_done = true;
+    close();
+    if (setup.about) {
+      if (state.chat !== 'main') switchChat('main');
+      await submit('Here is what I want you to know about me. Save each lasting fact or preference to your memory (one entry each, skip anything temporary), then tell me in two short lines what you saved.\n\n' + setup.about.slice(0, 20000), []);
+    }
+  }
+  draw();
+}
 /** Settings: a short grouped menu; each row opens its own page. */
 const SETTINGS = [
   ['Your agent', [
+    ['setup', 'Welcome setup', 'Identity', 'Name, how it talks, what it knows about you'],
     ['accounts', 'Accounts', 'Link', 'Mail, calendar and apps it may use'],
     ['models', 'Models', 'Chip', 'Which AI does each job, and what it costs'],
     ['voice', 'Voice', 'Mic', 'Calls and voice messages'],
@@ -1969,6 +2112,10 @@ function drawSettings(target) {
     case 'models': {
       const combos = part('Model combos'), roles = part('Models'), decider = part('Decider'), usage = part('Usage left');
       return Promise.all([drawCombos(combos), drawModels(roles), drawDecider(decider), drawUsage(usage)]);
+    }
+    case 'setup': {
+      target.append(card(el('p', 'copy', 'Go through the welcome screens again: name, how it talks, what it knows about you, its brain, accounts and notifications.'), button('Start the welcome setup', () => openSetup(), 'primary')));
+      return;
     }
     case 'voice': return drawVoice(part('Voice'));
     case 'phones': return drawPhones(part('Phones'));

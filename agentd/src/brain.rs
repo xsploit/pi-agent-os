@@ -72,7 +72,7 @@ fn team_tools(depth: u32) -> Vec<Value> {
     v
 }
 
-const DEFAULT_SOUL: &str = r#"# SOUL.md - who you are
+pub(crate) const DEFAULT_SOUL: &str = r#"# SOUL.md - who you are
 
 You are not a chatbot. You live in this computer and you are becoming someone.
 This file is your persona. You may refine it over time; whenever you change it, tell the human what you changed. They can edit it too.
@@ -270,6 +270,25 @@ struct Run { mail: bool, cfg: Arc<Config>, task_id: String, user: String, chat: 
 
 impl Run {
     async fn client(&self) -> anyhow::Result<Client> { Client::connect().await }
+
+    /// A fresh engine token for this task, in a file only the agent user can read.
+    async fn engine_token_file(&self) -> anyhow::Result<String> {
+        let mut c = self.client().await?;
+        let r = c.call("engine.token", json!({"task_id": self.task_id})).await?;
+        let token = r["token"].as_str().context("no token")?;
+        let dir = format!("{}/.cache/piagent", home());
+        std::fs::create_dir_all(&dir)?;
+        // files of engines long gone (an engine runs at most 30 minutes)
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().map(|d| d.as_secs() > 7200).unwrap_or(false)).unwrap_or(false);
+            if old && e.file_name().to_string_lossy().starts_with("engine-") { let _ = std::fs::remove_file(e.path()); }
+        }
+        let path = format!("{dir}/engine-{}.token", self.task_id);
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
+        std::io::Write::write_all(&mut f, token.as_bytes())?;
+        Ok(path)
+    }
 
     async fn event(&self, kind: &str, data: Value) {
         if let Ok(mut c) = self.client().await { let _ = c.call("task.event", json!({"id": self.task_id, "kind": kind, "data": data})).await; }
@@ -516,8 +535,13 @@ impl Run {
                 "run_coding_engine" => {
                     let task = args["task"].as_str().unwrap_or("");
                     let cwd = args["cwd"].as_str().unwrap_or("/home/agent/work");
-                    let cmd = engine_command(args["engine"].as_str().unwrap_or("codex"), task, cwd, args["session"].as_str().unwrap_or(""));
-                    self.os_call("shell", json!({"command": cmd, "network": true, "yield_s": 1700, "timeout_s": 1800})).await
+                    // the engine works under this task: a token that stops working when the task ends
+                    let token_file = match self.engine_token_file().await { Ok(f) => f, Err(e) => return text(format!("ERROR: the coding engine could not start: {e:#}")) };
+                    let cmd = engine_command(args["engine"].as_str().unwrap_or("codex"), task, cwd, args["session"].as_str().unwrap_or(""), &token_file);
+                    let out = self.os_call("shell", json!({"command": cmd, "network": true, "yield_s": 1700, "timeout_s": 1800})).await;
+                    // finished: its token file goes (one still running in the background keeps it until its task ends)
+                    if !out.to_string().contains("still running after") { let _ = std::fs::remove_file(&token_file); }
+                    out
                 }
                 n if depth == 0 && life_tools().iter().any(|t| t["function"]["name"] == n) =>
                     text(match self.life_call(n, &args).await { Ok(t) => t, Err(e) => format!("ERROR: {e:#}") }),
@@ -701,9 +725,13 @@ Not a problem: wording, length, format or extra detail, more checks that could h
             Ok(r) => {
                 let t = r["message"]["content"].as_str().unwrap_or("");
                 let j = t.find('{').and_then(|s| t.rfind('}').map(|e| &t[s..=e])).unwrap_or("{}");
-                serde_json::from_str(j).unwrap_or(json!({"pass": true, "issues": "reviewer reply unparseable"}))
+                // no clear verdict: the work stands, but it is marked as not reviewed rather than passed
+                match serde_json::from_str::<Value>(j) {
+                    Ok(v) if v["pass"].is_boolean() => v,
+                    _ => json!({"pass": true, "skipped": true, "issues": "the reviewer's reply could not be read"}),
+                }
             }
-            Err(e) => json!({"pass": true, "issues": format!("reviewer unavailable: {e}")}),
+            Err(e) => json!({"pass": true, "skipped": true, "issues": format!("reviewer unavailable: {e}")}),
         }
     }
 }
@@ -716,11 +744,11 @@ fn excerpt(t: &str, head: usize, tail: usize) -> String {
 }
 
 /// The SDK runner reads its job as JSON, so the human sees the whole task on an approval card.
-fn engine_command(engine: &str, task: &str, cwd: &str, session: &str) -> String {
+fn engine_command(engine: &str, task: &str, cwd: &str, session: &str, token_file: &str) -> String {
     let engine = if ["claude", "muse"].contains(&engine) { engine } else { "codex" };
     let mut job = json!({"task": task, "cwd": cwd});
     if !session.is_empty() { job["session"] = json!(session); }
-    format!("printf %s {} | node /usr/lib/piagent/engine.mjs {engine}", shell_quote(&job.to_string()))
+    format!("printf %s {} | PIAGENT_TOKEN_FILE={} node /usr/lib/piagent/engine.mjs {engine}", shell_quote(&job.to_string()), shell_quote(token_file))
 }
 
 /// Put a library file into ~/library (as the agent user) and return its path.
@@ -819,8 +847,8 @@ mod tests {
         assert_eq!(excerpt("äbcdefghij", 2, 3), "äb [...] hij");
     }
     #[test] fn engine_tasks_are_quoted() {
-        let c = engine_command("codex; reboot", "x'; rm -rf ~; '", "/home/agent/work", "s1");
-        assert!(c.ends_with("| node /usr/lib/piagent/engine.mjs codex"));
+        let c = engine_command("codex; reboot", "x'; rm -rf ~; '", "/home/agent/work", "s1", "/home/agent/.cache/piagent/engine-t 1.token");
+        assert!(c.ends_with("| PIAGENT_TOKEN_FILE='/home/agent/.cache/piagent/engine-t 1.token' node /usr/lib/piagent/engine.mjs codex"), "{c}");
         let job = json!({"task": "x'; rm -rf ~; '", "cwd": "/home/agent/work", "session": "s1"}).to_string();
         assert!(c.starts_with(&format!("printf %s {} |", shell_quote(&job))));
     }

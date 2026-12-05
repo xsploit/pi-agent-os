@@ -121,6 +121,10 @@ impl Browser {
     async fn connect(&self, ctx: &Ctx, tab: Option<&str>) -> anyhow::Result<(String, Conn)> {
         self.ensure(ctx).await?;
         let pages = self.pages(ctx).await?;
+        // forget what was read from tabs that are gone, so these maps do not grow for ever
+        let open: std::collections::HashSet<String> = pages.iter().filter_map(|p| p["id"].as_str().map(String::from)).collect();
+        self.labels.lock().unwrap().retain(|t, _| open.contains(t));
+        self.hosts.lock().unwrap().retain(|t, _| open.contains(t));
         let p = match tab {
             Some(t) => pages.into_iter().find(|p| p["id"] == t).context("no such tab")?,
             None => match pages.into_iter().next() { Some(p) => p, None => self.new_tab(ctx, "about:blank").await? },

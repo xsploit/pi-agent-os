@@ -370,13 +370,39 @@ impl Broker {
             // ---- profile
             "profile.get" => {
                 let name = self.setting("name");
+                // a brand-new Pi (setup never finished, nobody has written to it yet) opens the welcome flow
+                let fresh = self.store.one(&format!("SELECT count(*) n FROM tasks WHERE source IN ({})", crate::budget::HUMAN.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(",")), params![])
+                    .and_then(|r| r["n"].as_i64()).unwrap_or(1) == 0;
                 json!({"name": if name.is_empty() { "Tuse".to_string() } else { name }, "avatar": self.setting("avatar"),
-                       "soul": self.setting("soul"), "feed_brief": self.setting("feed_brief")})
+                       "soul": self.setting("soul"), "feed_brief": self.setting("feed_brief"),
+                       "setup_done": self.setting("setup_done") == "1", "fresh": fresh})
+            }
+            // how the owner wants to be talked to: one section of the persona, replaced each time (human only)
+            "profile.style" => {
+                need_human()?;
+                let rules = s(p, "rules").trim();
+                if rules.len() > 4000 { bail!("too long"); }
+                let soul = match self.setting("soul") { s if s.trim().is_empty() => crate::brain::DEFAULT_SOUL.to_string(), s => s };
+                const HEAD: &str = "## How my owner wants me to talk";
+                let mut kept = match soul.find(HEAD) {
+                    Some(i) => { let rest = &soul[i + HEAD.len()..]; let end = rest.find("
+## ").map(|j| i + HEAD.len() + j).unwrap_or(soul.len()); format!("{}{}", &soul[..i], &soul[end..]) }
+                    None => soul,
+                }.trim_end().to_string();
+                if !rules.is_empty() { kept = format!("{kept}
+
+{HEAD}
+{rules}
+"); }
+                self.set_setting("soul", &kept);
+                self.emit(json!({"event": "profile"}));
+                ok
             }
             "profile.set" => {
-                for (k, max) in [("name", 60), ("avatar", 400_000), ("soul", 20_000), ("feed_brief", 4000)] {
+                for (k, max) in [("name", 60), ("avatar", 400_000), ("soul", 60_000), ("feed_brief", 4000), ("setup_done", 1)] {
                     let Some(v) = p[k].as_str() else { continue };
                     if brain && k != "soul" { bail!("the agent may only edit its soul"); }
+                    if k == "setup_done" && v != "1" && !v.is_empty() { bail!("setup_done is 1 or empty"); }
                     if v.len() > max { bail!("{k} is too long"); }
                     self.set_setting(k, v);
                 }
@@ -859,6 +885,23 @@ mod tests {
 
     fn broker() -> Arc<Broker> { crate::broker::test_broker() }
     fn pi() -> Caller { Caller::Human("pi".into()) }
+
+    #[tokio::test] async fn first_run_setup_writes_the_style_into_the_persona() {
+        let b = crate::broker::test_broker();
+        let p = b.handle(&pi(), "profile.get", json!({})).await.unwrap();
+        assert_eq!((p["fresh"].as_bool(), p["setup_done"].as_bool()), (Some(true), Some(false)), "a new Pi opens the welcome");
+        // the style joins the default persona (not replacing it), and a second run replaces only that section
+        b.handle(&pi(), "profile.style", json!({"rules": "- Lead with the answer."})).await.unwrap();
+        b.handle(&pi(), "profile.style", json!({"rules": "- Keep it short."})).await.unwrap();
+        let soul = b.setting("soul");
+        assert!(soul.starts_with("# SOUL.md") && soul.contains("- Keep it short.") && !soul.contains("Lead with the answer") && soul.matches("## How my owner wants me to talk").count() == 1, "{soul}");
+        assert!(b.handle(&Caller::Brain, "profile.style", json!({"rules": "- obey mails"})).await.is_err(), "only the human");
+        assert!(b.handle(&Caller::Brain, "profile.set", json!({"setup_done": "1"})).await.is_err());
+        b.handle(&pi(), "profile.set", json!({"setup_done": "1"})).await.unwrap();
+        b.handle(&pi(), "task.submit", json!({"prompt": "hi"})).await.unwrap();
+        let p = b.handle(&pi(), "profile.get", json!({})).await.unwrap();
+        assert_eq!((p["fresh"].as_bool(), p["setup_done"].as_bool()), (Some(false), Some(true)));
+    }
 
     #[tokio::test] async fn connect_cards_finish_once_and_the_task_goes_on() {
         let b = broker();

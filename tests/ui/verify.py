@@ -283,6 +283,21 @@ with sync_playwright() as pw:
     phone.goto('http://127.0.0.1:47803/')
     phone.locator('#app').wait_for(state='visible')
     assert phone.get_by_text('Pair this phone').count() == 0
+    # the welcome setup (Settings > Welcome setup): name, how it talks, what it knows; skipping the rest still finishes
+    phone.locator('#settings').click()
+    phone.locator('.menu-row', has_text='Welcome setup').click()
+    phone.get_by_role('button', name='Start the welcome setup', exact=True).click()
+    setup = phone.locator('#setup')
+    setup.get_by_role('button', name="Let's go").click()
+    setup.get_by_label('What should I be called?').fill('Orchard')
+    with phone.expect_request(lambda r: r.post_data and '"profile.style"' in r.post_data) as styled:
+        # each screen draws after its data loads: wait for its dot to light before moving on
+        for step in range(1, 7):
+            setup.locator('.setup-dots i').nth(step).and_(setup.locator('.setup-dots i.on')).wait_for()
+            setup.get_by_role('button', name='Next' if step == 1 else 'Skip').click()
+        setup.get_by_role('button', name='Start chatting').click()
+    assert '- Lead with the answer, then the details.' in styled.value.post_data
+    setup.wait_for(state='detached')
     phone.close()
     browser.close()
 print(out)

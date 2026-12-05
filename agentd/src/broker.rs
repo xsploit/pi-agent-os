@@ -44,6 +44,8 @@ pub struct Broker {
     pub jobs_running: std::sync::Mutex<std::collections::HashSet<&'static str>>,
     /// receipts of actions under way; they outlive a brain restart, not a broker restart
     pub inflight: std::sync::Mutex<std::collections::HashSet<i64>>,
+    /// one token per coding-engine run, bound to the task that started it (token -> task)
+    pub engine_tokens: std::sync::Mutex<HashMap<String, String>>,
     #[cfg(test)] pub test_ts_user: std::sync::Mutex<Option<String>>,
 }
 
@@ -145,15 +147,18 @@ impl Broker {
         let ctx = Ctx { cfg: cfg.clone(), store: store.clone(), http, http_no_redirect, web, web_no_redirect, browser: tools::browser::Browser::new(9222), jobs: Default::default() };
         let agent_uid = config::lookup_user(&cfg.s("general.agent_user")).map(|u| u.0).unwrap_or(u32::MAX);
         let web_token = read_or_make_token(&st.join("web.token"));
+        // once: the agent's shells used to carry the shared token, so devices from before get a fresh one
+        if !st.join("mcp.token.v2").exists() { let _ = std::fs::remove_file(st.join("mcp.token")); let _ = std::fs::write(st.join("mcp.token.v2"), ""); }
         let mcp_token = read_or_make_token(&st.join("mcp.token"));
         // humans (agentctl) may read the web token; the agent may NOT (it could approve itself)
         set_perms(&st.join("web.token"), 0o640, "agentctl");
-        set_perms(&st.join("mcp.token"), 0o640, "agentsock");
+        // the human's own programs may use it; the agent's get a token bound to one running task instead
+        set_perms(&st.join("mcp.token"), 0o640, "agentctl");
         set_perms(&st.join("state.db"), 0o600, "");
         let b = Arc::new(Broker {
             keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events, hooks_dir: config::etc().join("hooks.d"),
             task_added: Notify::new(), agent_uid, running: Default::default(), jobs_running: Default::default(), inflight: Default::default(),
-            #[cfg(test)] test_ts_user: Default::default(),
+            engine_tokens: Default::default(), #[cfg(test)] test_ts_user: Default::default(),
         });
         b.deliver_handoffs(); // children that ended just before a crash
         Ok(b)
@@ -219,6 +224,18 @@ impl Broker {
     }
 
     /// Save a fact; the value it replaces stays in the history with its source.
+    /// The task a coding engine's token belongs to, while that task runs. A finished or cancelled
+    /// task's token stops working at once, which also cuts its engine off from models and tools.
+    pub fn engine_task(&self, token: &str) -> Option<String> {
+        if token.len() < 40 || !token.starts_with("eng_") { return None; }
+        let mut all = self.engine_tokens.lock().unwrap();
+        let task = all.iter().find(|(t, _)| crate::http::token_eq(t, token)).map(|(_, task)| task.clone())?;
+        if self.running.lock().unwrap().contains(&task) { return Some(task); }
+        // between a brain restart and the task being claimed again it is queued: refused, but kept
+        let queued = self.store.one("SELECT status FROM tasks WHERE id=?", params![task]).map(|r| r["status"] == "queued").unwrap_or(false);
+        if !queued { all.retain(|_, t| *t != task); }
+        None
+    }
     /// A card under the reply of a running task: proof of what it set up or did. Only the broker writes these.
     pub(crate) fn card(&self, task: &str, made: Value) {
         if task.is_empty() || !self.running.lock().unwrap().contains(task) { return; }
@@ -543,7 +560,8 @@ impl Broker {
                 "running": self.store.one("SELECT count(*) n FROM tasks WHERE status='running'", params![]).map(|r| r["n"].clone()),
                 "pending_approvals": self.store.q("SELECT id,tool,reason FROM approvals WHERE status='pending'", params![]),
                 "providers": self.cfg.get("providers").map(|p| p.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>())),
-                "keys_present": self.keys.read().unwrap().keys().cloned().collect::<Vec<_>>(), "roles": self.cfg.get("roles")}),
+                "keys_present": self.keys.read().unwrap().keys().cloned().collect::<Vec<_>>(), "roles": self.cfg.get("roles"),
+                "db_errors": self.store.errors()}),
             "tools.list" => {
                 let ns: Vec<String> = p["ns"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 let pixels = self.cfg.b("team.computer_use");
@@ -556,6 +574,20 @@ impl Broker {
                 self.tool_call(caller, &tid, p["name"].as_str().context("name")?, p["args"].clone()).await?
             }
             "secrets.catalog" => self.policy.sentinel.catalog(),
+            // a coding engine started by a running task works under that task: its taint, receipts and stop button
+            "engine.token" => {
+                need(brain)?;
+                let task = p["task_id"].as_str().context("task_id")?;
+                if !self.running.lock().unwrap().contains(task) { bail!("not a running task"); }
+                let token = format!("eng_{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+                let mut all = self.engine_tokens.lock().unwrap();
+                // forget tokens of tasks that are over
+                let live: std::collections::HashSet<String> = self.store.q("SELECT id FROM tasks WHERE status IN ('queued','running','approval')", params![])
+                    .into_iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
+                all.retain(|_, t| live.contains(t));
+                all.insert(token.clone(), task.to_string());
+                json!({"token": token})
+            }
             // ---- tasks
             "task.submit" => {
                 need(human || brain)?;
@@ -596,7 +628,7 @@ impl Broker {
             "task.event" => { need(brain)?; let id = p["id"].as_str().context("id")?;
                 if !self.running.lock().unwrap().contains(id) { bail!("not a running task"); }
                 // the budget is computed from these: only the broker writes them
-                if ["llm", "research", "route", "spent", "claimed", "made"].contains(&p["kind"].as_str().unwrap_or("")) { bail!("that event kind is written by the system"); }
+                if ["llm", "research", "route", "spent", "claimed", "made", "engine_tool", "engine_llm"].contains(&p["kind"].as_str().unwrap_or("")) { bail!("that event kind is written by the system"); }
                 if p["data"].to_string().len() > 16_000 { bail!("event too large"); }
                 self.store.log(id, p["kind"].as_str().unwrap_or("note"), &p["data"]);
                 self.emit(json!({"event": "task_event", "id": id, "kind": p["kind"], "data": p["data"]})); json!({"ok": true}) }
@@ -1094,9 +1126,25 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         let without = b.store.add_task("hi", "human", "", false, false, "", "", "main", "[]");
         assert_eq!((&with["tainted"], &without["tainted"]), (&json!(1), &json!(0)));
     }
+    #[tokio::test] async fn a_coding_engine_token_works_only_for_its_running_task() {
+        let b = test_broker();
+        let t = lead(&b, "fix the build").await;
+        assert!(b.handle(&Caller::Human("pi".into()), "engine.token", json!({"task_id": t})).await.is_err(), "only the brain asks");
+        assert!(b.handle(&Caller::Brain, "engine.token", json!({"task_id": "nope"})).await.is_err(), "only for a running task");
+        let tok = b.handle(&Caller::Brain, "engine.token", json!({"task_id": t})).await.unwrap()["token"].as_str().unwrap().to_string();
+        assert_eq!(b.engine_task(&tok).as_deref(), Some(t.as_str()));
+        assert!(b.engine_task(&b.mcp_token).is_none() && b.engine_task(&format!("{tok}x")).is_none() && b.engine_task("eng_short").is_none());
+        // the engine cannot write its own record rows
+        assert!(b.handle(&Caller::Brain, "task.event", json!({"id": t, "kind": "engine_llm", "data": {}})).await.is_err());
+        // the task ends: the token is dead and forgotten
+        b.running.lock().unwrap().remove(&t);
+        assert!(b.engine_task(&tok).is_none() && b.engine_tokens.lock().unwrap().is_empty());
+    }
+
     #[tokio::test] async fn an_action_whose_receipt_cannot_be_written_does_not_run() {
         let b = test_broker();
         let t = lead(&b, "write it").await;
+        b.store.break_on_purpose();
         b.store.exec("DROP TABLE receipts", params![]);
         let r = brain(&b, "tool.call", json!({"task_id": t, "name": "write_file", "args": {"path": "/home/agent/never.txt", "content": "x"}})).await;
         assert!(r["text"].as_str().unwrap().starts_with("NOT DONE: the record of this action could not be saved"), "{r}");

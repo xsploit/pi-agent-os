@@ -36,7 +36,8 @@ const BADGE: &[u8] = include_bytes!("../web/badge.png");
 /// The raspberry character: one picture per mood, shown when no other face is chosen.
 const MASCOT: &[(&str, &[u8])] = &[("idle", include_bytes!("../web/mascot/idle.png")), ("working", include_bytes!("../web/mascot/working.png")),
     ("asking", include_bytes!("../web/mascot/asking.png")), ("sleeping", include_bytes!("../web/mascot/sleeping.png")),
-    ("thinking", include_bytes!("../web/mascot/thinking.png")), ("happy", include_bytes!("../web/mascot/happy.png"))];
+    ("thinking", include_bytes!("../web/mascot/thinking.png")), ("happy", include_bytes!("../web/mascot/happy.png")),
+    ("searching", include_bytes!("../web/mascot/searching.png"))];
 async fn mascot(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
     match MASCOT.iter().find(|(n, _)| format!("{n}.png") == name) { Some((_, data)) => png(data), None => StatusCode::NOT_FOUND.into_response() }
 }
@@ -49,7 +50,7 @@ fn bearer(h: &HeaderMap) -> String {
 pub struct Web { b: Arc<Broker>, trust_tailscale: bool }
 
 /// Constant-time token comparison.
-fn token_eq(a: &str, b: &str) -> bool {
+pub(crate) fn token_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -167,11 +168,81 @@ async fn events(State(w): State<Web>, h: HeaderMap, req: Request) -> Response {
     r
 }
 
+/// The most model calls one task's coding engine may make.
+pub const ENGINE_MODEL_CALLS: u64 = 400;
+
+/// The address a TCP request came from (set by the TCP listener; absent in tests that call the router directly).
+pub struct Peer(Option<std::net::SocketAddr>);
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Peer(parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0)))
+    }
+}
+
+/// The user and process on this machine that own the other end of a TCP connection, from /proc.
+/// None when the connection did not come from this machine (or /proc cannot tell).
+fn local_owner(peer: std::net::SocketAddr, listen_port: u16) -> Option<(u32, Vec<i32>)> {
+    use std::net::IpAddr;
+    let hex4 = |o: [u8; 4]| format!("{:08X}", u32::from_le_bytes(o));
+    let v6 = |o: [u8; 16]| o.chunks(4).map(|c| format!("{:08X}", u32::from_le_bytes([c[0], c[1], c[2], c[3]]))).collect::<String>();
+    let port = peer.port();
+    let (as4, as6) = match peer.ip() {
+        IpAddr::V4(ip) => (Some(format!("{}:{port:04X}", hex4(ip.octets()))), format!("{}:{port:04X}", v6(ip.to_ipv6_mapped().octets()))),
+        IpAddr::V6(ip) => (ip.to_ipv4_mapped().map(|m| format!("{}:{port:04X}", hex4(m.octets()))), format!("{}:{port:04X}", v6(ip.octets()))),
+    };
+    // the whole connection: their address and port, and our listening port at the other end
+    // (two sockets may share a source port when they go to different places)
+    let ours = format!(":{listen_port:04X}");
+    let mut found = vec![];
+    for (file, want) in [("/proc/net/tcp", as4), ("/proc/net/tcp6", Some(as6))] {
+        let (Some(want), Ok(text)) = (want, std::fs::read_to_string(file)) else { continue };
+        for line in text.lines().skip(1) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() > 9 && f[1] == want && f[2].ends_with(&ours) { found.push((f[7].parse::<u32>().ok()?, f[9].to_string())); }
+        }
+    }
+    // exactly one, still open (a closed socket shows inode 0 and no owner)
+    let [(uid, inode)] = found.as_slice() else { return None };
+    let (uid, inode) = (*uid, inode.clone());
+    if inode == "0" { return None; }
+    // every process that holds that socket (it can be passed on); the cgroup tells agent-side programs that run as the human
+    let target = format!("socket:[{inode}]");
+    let pids = std::fs::read_dir("/proc").ok()?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()).filter(|pid| {
+        std::fs::read_dir(format!("/proc/{pid}/fd")).map(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).map(|l| l.to_string_lossy() == target).unwrap_or(false))).unwrap_or(false)
+    }).collect();
+    Some((uid, pids))
+}
+
+/// Who may use the engine endpoints. The shared token is for the human's own programs on this device; the
+/// agent's programs (and engines it starts) get a token bound to one running task instead.
+enum EngineAuth { Shared, Task(String) }
+async fn engine_auth(b: &Broker, h: &HeaderMap, peer: Option<std::net::SocketAddr>) -> Result<EngineAuth, Response> {
+    // only requests addressed to this device by name: a web page that rebinds a domain to 127.0.0.1 names its own
+    let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let name = host.rsplit_once(':').map(|(n, p)| if p.chars().all(|c| c.is_ascii_digit()) { n } else { host }).unwrap_or(host);
+    if !["127.0.0.1", "localhost", "[::1]"].contains(&name) { return Err((StatusCode::FORBIDDEN, "local requests only").into_response()); }
+    let t = bearer(h);
+    if let Some(task) = b.engine_task(&t) { return Ok(EngineAuth::Task(task)); }
+    if !token_eq(&t, &b.mcp_token) { return Err((StatusCode::UNAUTHORIZED, "token required").into_response()); }
+    // the shared token is for the human's own programs: a process we can find, not the agent's user, not in its cgroups
+    let Some(peer) = peer else { return Ok(EngineAuth::Shared) }; // in-process tests only; the TCP listener always sets it
+    let port = b.cfg.s("general.web_bind").rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(47800);
+    let agent_uid = b.agent_uid;
+    let owner = tokio::task::spawn_blocking(move || local_owner(peer, port)).await.ok().flatten();
+    if shared_allowed(owner, agent_uid) { Ok(EngineAuth::Shared) }
+    else { Err((StatusCode::FORBIDDEN, "the agent's programs use the token of the task that started them").into_response()) }
+}
+/// The shared token's rule: holder processes we found, not the agent's user, none of them in the agent's cgroups.
+fn shared_allowed(owner: Option<(u32, Vec<i32>)>, agent_uid: u32) -> bool {
+    matches!(owner, Some((uid, pids)) if uid != agent_uid && !pids.is_empty() && !pids.iter().any(|p| crate::broker::agent_side_pid(*p)))
+}
+
 /// Minimal MCP (streamable HTTP, JSON responses) so external agents such as
 /// Claude Code or Codex can use the OS tools - still under the same policy.
-async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Response {
+async fn mcp(State(w): State<Web>, Peer(peer): Peer, h: HeaderMap, Json(req): Json<Value>) -> Response {
     let b = w.b.clone();
-    if !token_eq(&bearer(&h), &b.mcp_token) { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+    let auth = match engine_auth(&b, &h, peer).await { Ok(a) => a, Err(r) => return r };
     let id = req["id"].clone();
     let method = req["method"].as_str().unwrap_or("");
     if id.is_null() { return StatusCode::ACCEPTED.into_response(); } // notification
@@ -184,7 +255,15 @@ async fn mcp(State(w): State<Web>, h: HeaderMap, Json(req): Json<Value>) -> Resp
         "ping" => Ok(json!({})),
         "tools/list" => b.handle(&caller, "tools.list", json!({})).await.map(|v| json!({"tools": v.as_array().cloned().unwrap_or_default().iter()
             .map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["parameters"]})).collect::<Vec<_>>()})),
-        "tools/call" => b.handle(&caller, "tool.call", json!({"name": req["params"]["name"], "args": req["params"]["arguments"]})).await.map(|v| {
+        "tools/call" => match &auth {
+            // an engine's call is its task's call: same taint, receipts, approvals and stop button
+            EngineAuth::Task(task) => {
+                let name = req["params"]["name"].as_str().unwrap_or("").to_string();
+                b.store.log(task, "engine_tool", &json!({"tool": name}));
+                b.tool_call(&Caller::Brain, task, &name, req["params"]["arguments"].clone()).await
+            }
+            EngineAuth::Shared => b.handle(&caller, "tool.call", json!({"name": req["params"]["name"], "args": req["params"]["arguments"]})).await,
+        }.map(|v| {
             let mut content = vec![json!({"type": "text", "text": v["text"]})];
             if let Some(img) = v.get("image") { content.push(json!({"type": "image", "mimeType": img["mime"], "data": img["data"]})); }
             json!({"content": content, "isError": v["ok"] == false})
@@ -216,12 +295,21 @@ async fn oauth_callback(State(w): State<Web>, uri: axum::http::Uri) -> Response 
 }
 
 /// Coding engines (agent user) reach models here with the local MCP token; see relay.rs.
-async fn llm_status(State(w): State<Web>, h: HeaderMap) -> Response {
-    if !token_eq(&bearer(&h), &w.b.mcp_token) { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+async fn llm_status(State(w): State<Web>, Peer(peer): Peer, h: HeaderMap) -> Response {
+    if let Err(r) = engine_auth(&w.b, &h, peer).await { return r; }
     crate::relay::status(&w.b).await
 }
-async fn llm(State(w): State<Web>, Path((family, path)): Path<(String, String)>, h: HeaderMap, body: axum::body::Bytes) -> Response {
-    if !token_eq(&bearer(&h), &w.b.mcp_token) { return (StatusCode::UNAUTHORIZED, "token required").into_response(); }
+async fn llm(State(w): State<Web>, Peer(peer): Peer, Path((family, path)): Path<(String, String)>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    match engine_auth(&w.b, &h, peer).await {
+        Err(r) => return r,
+        Ok(EngineAuth::Task(task)) => {
+            // each model call is on the task's record; a run has a ceiling (the cost of a streamed reply is not visible here)
+            let n = w.b.store.one("SELECT count(*) n FROM task_log WHERE task_id=? AND kind='engine_llm'", rusqlite::params![task]).and_then(|r| r["n"].as_u64()).unwrap_or(u64::MAX);
+            if n >= ENGINE_MODEL_CALLS { return (StatusCode::TOO_MANY_REQUESTS, format!("this task's coding engine reached its limit of {ENGINE_MODEL_CALLS} model calls")).into_response(); }
+            w.b.store.log(&task, "engine_llm", &json!({"family": family, "path": path}));
+        }
+        Ok(EngineAuth::Shared) => {}
+    }
     // the Anthropic client adds /v1 itself, the OpenAI client does not
     crate::relay::forward(&w.b, &family, path.strip_prefix("v1/").unwrap_or(&path), &h, body).await
 }
@@ -291,13 +379,54 @@ pub async fn serve(b: Arc<Broker>) -> anyhow::Result<()> {
     }
     let l = tokio::net::TcpListener::bind(&bind).await?;
     eprintln!("agentd: web UI on http://{bind}/");
-    axum::serve(l, router(Web { b, trust_tailscale: false })).await?;
+    axum::serve(l, router(Web { b, trust_tailscale: false }).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test] async fn the_engine_endpoints_know_who_is_calling() {
+        // a real connection on this machine: /proc names our own user and process
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let client = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (_server, peer) = l.accept().unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        let owner = local_owner(peer, port);
+        assert_eq!(owner, Some((unsafe { libc::geteuid() }, vec![std::process::id() as i32])), "found in /proc/net/tcp");
+        // the same source port towards another place is a different connection
+        assert!(local_owner(peer, port.wrapping_add(1)).is_none());
+        // a connection from elsewhere is not ours to look up
+        assert!(local_owner("203.0.113.9:4242".parse().unwrap(), port).is_none());
+        // the human's program may use the shared token; the agent's user, or nobody we can find, may not
+        assert!(shared_allowed(owner.clone(), u32::MAX));
+        assert!(!shared_allowed(owner.clone(), owner.unwrap().0), "the agent's own user");
+        assert!(!shared_allowed(Some((0, vec![])), u32::MAX), "a closed socket: no process holds it");
+        assert!(!shared_allowed(None, u32::MAX));
+        // a hung-up connection disappears or loses its owner, so it can never pass
+        drop(client);
+        assert!(!shared_allowed(local_owner(peer, port), u32::MAX));
+
+        let b = crate::broker::test_broker();
+        let with = |t: &str, host: &str| { let mut h = HeaderMap::new(); h.insert("authorization", format!("Bearer {t}").parse().unwrap()); h.insert("host", host.parse().unwrap()); h };
+        assert!(engine_auth(&b, &with("wrong", "127.0.0.1:47800"), None).await.is_err());
+        // a page that rebinds its own domain to this device names that domain
+        assert!(engine_auth(&b, &with(&b.mcp_token, "evil.example:47800"), None).await.is_err());
+        assert!(matches!(engine_auth(&b, &with(&b.mcp_token, "localhost:47800"), None).await, Ok(EngineAuth::Shared)));
+        // an engine's token names its task
+        let t = b.handle(&Caller::Human("pi".into()), "task.submit", json!({"prompt": "build"})).await.unwrap()["id"].as_str().unwrap().to_string();
+        b.running.lock().unwrap().insert(t.clone());
+        let tok = b.handle(&Caller::Brain, "engine.token", json!({"task_id": t})).await.unwrap()["token"].as_str().unwrap().to_string();
+        assert!(matches!(engine_auth(&b, &with(&tok, "127.0.0.1:47800"), None).await, Ok(EngineAuth::Task(x)) if x == t));
+        // a brain restart puts the task back in the queue: refused meanwhile, but not forgotten
+        b.running.lock().unwrap().remove(&t);
+        b.store.exec("UPDATE tasks SET status='queued' WHERE id=?", rusqlite::params![t]);
+        assert!(b.engine_task(&tok).is_none());
+        b.running.lock().unwrap().insert(t.clone());
+        assert_eq!(b.engine_task(&tok).as_deref(), Some(t.as_str()));
+    }
 
     #[tokio::test] async fn the_internet_side_needs_a_key() {
         let b = crate::broker::test_broker();

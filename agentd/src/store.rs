@@ -74,7 +74,19 @@ fn migrate(db: &Connection) {
     let _ = db.execute("CREATE INDEX IF NOT EXISTS tasks_children ON tasks(parent) WHERE parent<>''", []);
 }
 
-pub struct Store { db: Mutex<Connection> }
+static SQL_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_SQL_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// A failed statement. Callers get an empty answer, so it must never pass unseen: tests stop on it,
+/// and the running broker logs it, counts it and shows the last one in status.
+fn sql_failed(e: &str, sql: &str, on_purpose: bool) {
+    let first = sql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>();
+    if cfg!(test) && !on_purpose { panic!("sql failed: {e}: {first}"); }
+    eprintln!("agentd: sql failed: {e}: {first}");
+    SQL_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *LAST_SQL_ERROR.lock().unwrap() = format!("{e}: {first}");
+}
+
+pub struct Store { db: Mutex<Connection>, broken_on_purpose: std::sync::atomic::AtomicBool }
 
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -82,42 +94,66 @@ impl Store {
         let db = Connection::open(path)?;
         db.execute_batch(SCHEMA)?;
         migrate(&db);
-        Ok(Store { db: Mutex::new(db) })
+        Ok(Store { db: Mutex::new(db), broken_on_purpose: Default::default() })
     }
     pub fn memory() -> anyhow::Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
         migrate(&db);
-        Ok(Store { db: Mutex::new(db) })
+        Ok(Store { db: Mutex::new(db), broken_on_purpose: Default::default() })
     }
 
     /// Run a query and return rows as JSON objects.
     pub fn q(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Value> {
-        let db = self.db.lock().unwrap();
-        let mut st = match db.prepare(sql) { Ok(s) => s, Err(e) => { eprintln!("sql: {e}: {sql}"); return vec![]; } };
-        let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
-        let rows = st.query_map(args, |r| {
-            let mut o = serde_json::Map::new();
-            for (i, n) in names.iter().enumerate() {
-                let v: rusqlite::types::Value = r.get(i)?;
-                o.insert(n.clone(), match v {
-                    rusqlite::types::Value::Null => Value::Null,
-                    rusqlite::types::Value::Integer(i) => json!(i),
-                    rusqlite::types::Value::Real(f) => json!(f),
-                    rusqlite::types::Value::Text(t) => json!(t),
-                    rusqlite::types::Value::Blob(_) => Value::Null,
-                });
-            }
-            Ok(Value::Object(o))
-        });
-        match rows { Ok(it) => it.filter_map(|r| r.ok()).collect(), Err(e) => { eprintln!("sql: {e}"); vec![] } }
+        let mut errors: Vec<String> = vec![];
+        // the lock is let go before a failure is reported, so a failing test does not poison it for the next one
+        let rows = {
+            let db = self.db.lock().unwrap();
+            let out = match db.prepare(sql) {
+                Err(e) => { errors.push(e.to_string()); vec![] }
+                Ok(mut st) => {
+                    let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+                    let mapped = st.query_map(args, |r| {
+                        let mut o = serde_json::Map::new();
+                        for (i, n) in names.iter().enumerate() {
+                            let v: rusqlite::types::Value = r.get(i)?;
+                            o.insert(n.clone(), match v {
+                                rusqlite::types::Value::Null => Value::Null,
+                                rusqlite::types::Value::Integer(i) => json!(i),
+                                rusqlite::types::Value::Real(f) => json!(f),
+                                rusqlite::types::Value::Text(t) => json!(t),
+                                rusqlite::types::Value::Blob(_) => Value::Null,
+                            });
+                        }
+                        Ok(Value::Object(o))
+                    });
+                    match mapped {
+                        // a row that cannot be read is an error too, not a row that is quietly left out
+                        Ok(it) => it.filter_map(|r| r.map_err(|e| errors.push(e.to_string())).ok()).collect(),
+                        Err(e) => { errors.push(e.to_string()); vec![] }
+                    }
+                }
+            };
+            out
+        };
+        let on_purpose = self.broken_on_purpose.load(std::sync::atomic::Ordering::Relaxed);
+        for e in &errors { sql_failed(e, sql, on_purpose); }
+        rows
     }
     pub fn one(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Option<Value> {
         self.q(sql, args).into_iter().next()
     }
     pub fn exec(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> usize {
-        let db = self.db.lock().unwrap();
-        db.execute(sql, args).unwrap_or_else(|e| { eprintln!("sql: {e}: {sql}"); 0 })
+        let result = { let db = self.db.lock().unwrap(); db.execute(sql, args) };
+        result.unwrap_or_else(|e| { sql_failed(&e.to_string(), sql, self.broken_on_purpose.load(std::sync::atomic::Ordering::Relaxed)); 0 })
+    }
+    /// For a test that breaks the database on purpose (to check what happens when storage fails).
+    #[cfg(test)]
+    pub fn break_on_purpose(&self) { self.broken_on_purpose.store(true, std::sync::atomic::Ordering::Relaxed); }
+    /// How many statements have failed since the broker started, and the last one: shown in status.
+    pub fn errors(&self) -> Value {
+        let last = LAST_SQL_ERROR.lock().unwrap().clone();
+        json!({"count": SQL_ERRORS.load(std::sync::atomic::Ordering::Relaxed), "last": last})
     }
 
     // ---- tasks

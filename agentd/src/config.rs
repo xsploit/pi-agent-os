@@ -155,7 +155,7 @@ fn merge(base: &mut toml::Value, over: toml::Value) {
     }
 }
 
-/// KEY=VALUE lines from keys.env; real environment variables win.
+/// KEY=VALUE lines from keys.env; the file wins, the environment only fills keys it lacks.
 pub fn load_keys() -> HashMap<String, String> {
     let mut keys = HashMap::new();
     if let Ok(s) = std::fs::read_to_string(etc().join("keys.env")) {
@@ -168,8 +168,9 @@ pub fn load_keys() -> HashMap<String, String> {
             }
         }
     }
+    // the file the human edits in Settings always wins; the environment only fills a key the file does not have
     for k in ["AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "VERCEL_TOKEN"] {
-        if let Ok(v) = std::env::var(k) { if !v.is_empty() { keys.insert(k.into(), v); } }
+        if let Ok(v) = std::env::var(k) { if !v.is_empty() { keys.entry(k.into()).or_insert(v); } }
     }
     keys
 }
