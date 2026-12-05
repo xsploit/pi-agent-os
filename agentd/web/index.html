@@ -156,10 +156,18 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .file-image .file-badge{display:none} .file-image .file-words{padding:6px 10px 8px}
 .bubble.user .file-open{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.18)} .bubble.user .file-words small{color:rgba(255,255,255,.75)}
 .toast{position:fixed;left:50%;bottom:calc(110px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:7;padding:10px 16px;border-radius:999px;background:#3a3a3d;color:#fff;font-size:.95rem;box-shadow:0 6px 20px #0008}
-.msg-more{position:absolute;top:4px;right:4px;width:30px;height:30px;min-height:0;padding:0;border-radius:50%;background:transparent;border:0;color:var(--muted);font-size:18px;line-height:1;opacity:0;transition:opacity .15s}
-.bubble:hover .msg-more,.bubble:focus-within .msg-more,.msg-more:focus-visible{opacity:1} @media (pointer: coarse){.msg-more{display:none}}
-.bubble:not(.user) .msg-more{top:50%;right:-36px;transform:translateY(-50%)} .bubble.user .msg-more{top:50%;right:auto;left:-36px;transform:translateY(-50%)}
-.bubble:hover .msg-more,.msg-more:hover{background:#2a2a2c}
+.msg-actions{position:absolute;bottom:4px;right:-100px;display:flex;gap:2px;opacity:0;transition:opacity .12s}
+.bubble.user .msg-actions{right:auto;left:-72px}
+.bubble:hover .msg-actions,.bubble:focus-within .msg-actions{opacity:1} @media (pointer: coarse){.msg-actions{display:none}}
+.msg-act{width:30px;height:30px;min-height:0;padding:0;border-radius:50%;background:transparent;border:0;color:var(--muted);font-size:17px;line-height:1;display:grid;place-items:center}
+.msg-act:hover,.msg-act:focus-visible{background:#2a2a2c;color:#fff}
+.msg-menu.pill{border-radius:999px;padding:4px 6px} .msg-menu.pill .react-tray{border:0;margin:0;padding:0;flex-wrap:nowrap}
+.msg-menu.picker{width:min(340px,calc(100vw - 16px));padding:6px}
+.emoji-tabs{display:flex;gap:2px;padding:2px 2px 6px;border-bottom:1px solid var(--line);overflow-x:auto}
+.emoji-tab{width:34px;height:34px;min-height:0;padding:0;border-radius:50%;background:transparent;border:0;font-size:18px;flex:none}
+.emoji-tab:hover{background:#3a3a3d} .emoji-grid{max-height:300px;overflow-y:auto;padding:4px 2px}
+.emoji-head{margin:8px 4px 4px;font-size:.78rem;color:var(--muted)} .emoji-cells{display:grid;grid-template-columns:repeat(8,1fr)}
+.emoji-cells .react-pick{width:100%;height:38px;border-radius:10px}
 .msg-menu{position:fixed;z-index:6;min-width:220px;max-width:calc(100vw - 16px);padding:8px;border-radius:18px;background:#2c2c2e;box-shadow:0 12px 34px #000b;display:grid;gap:2px}
 .react-tray{display:flex;flex-wrap:wrap;gap:2px;padding:2px 2px 8px;margin-bottom:4px;border-bottom:1px solid var(--line)} .react-tray.all{max-width:300px}
 .react-pick{width:40px;height:40px;min-height:0;padding:0;border-radius:50%;background:transparent;border:0;font-size:22px;display:grid;place-items:center}
@@ -866,7 +874,17 @@ function madeCard(made) {
 }
 // ---- the message menu: react, reply, copy, share. From the ⋯ button or a long press.
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
-const MORE_REACTIONS = ['🔥', '🎉', '👏', '💯', '🤔', '👀', '😅', '🙌', '💪', '✅', '❌', '🍿', '😎', '🥲', '😡', '🤝', '💀', '🫡'];
+const EMOJI_GROUPS = [
+  ['😀', 'Smileys', '😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬😮‍💨🤥😌😔😪🤤😴😷🤒🤕🤢🤮🥵🥶🥴😵🤯🤠🥳😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈💀💩🤡👻👽🤖'],
+  ['👋', 'People', '👋🤚🖐️✋🖖👌🤌🤏✌️🤞🤟🤘🤙👈👉👆👇☝️👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏✍️💪🦾🧠👀👁️👅👄🫡🫶'],
+  ['❤️', 'Hearts', '❤️🧡💛💚💙💜🖤🤍🤎💔❣️💕💞💓💗💖💘💝💟'],
+  ['🐶', 'Animals', '🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮🐷🐸🐵🙈🙉🙊🐔🐧🐦🐤🦆🦅🦉🐺🐗🐴🦄🐝🐛🦋🐌🐞🐢🐍🐙🦑🦀🐠🐬🐳🦈'],
+  ['🍕', 'Food', '🍏🍎🍐🍊🍋🍌🍉🍇🍓🍒🍑🥭🍍🥥🥝🍅🥑🍆🌶️🌽🥕🥔🍞🥐🧀🍳🥓🍔🍟🍕🌭🥪🌮🌯🍝🍜🍣🍦🍩🍪🎂🍰🍫🍿☕🍵🍺🍻🍷🥂🍹'],
+  ['⚽', 'Activity', '⚽🏀🏈⚾🎾🏐🎱🏓🏸🥊🎳⛳🎣🎿🛹🏆🥇🎮🎲🧩🎯🎸🎹🎤🎧🎬🎨'],
+  ['🚀', 'Travel', '🚗🚕🚙🚌🏎️🚓🚑🚒🚚🚜🏍️🚲✈️🚀🛸🚁⛵🚢⚓🗺️🏠🏡🏢🏰🗽🌋🏖️🏕️🌅🌄🌃🌉'],
+  ['✨', 'Symbols', '✨🔥💯✅❌⭐🌟💫⚡💥💢💤🎉🎊🎈🎁🏁🚩💡📌📍🔔🔕⏰⌛💰💸📈📉✔️➕➖❓❗‼️⚠️🚫♻️🔒🔓']];
+/** One string of emoji, split into the emoji themselves (keeping joined and modified ones whole). */
+function emojiList(text) { return [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].map(x => x.segment); }
 /** A reaction as shown: the old "heart" value counts as ❤️. */
 function reactionEmoji(value) { return value === 'heart' ? '❤️' : String(value || ''); }
 /** A short neutral message at the bottom of the screen. */
@@ -878,29 +896,45 @@ function toast(text) {
   setTimeout(() => t.remove(), 1800);
 }
 function attachMenu(bubble, item) {
-  const more = el('button', 'msg-more', '⋯');
-  more.type = 'button';
-  more.setAttribute('aria-label', 'More options');
+  // on hover: react, reply and more, in a small row under the message
+  const bar = el('div', 'msg-actions');
+  const action = (label, icon, run) => {
+    const b = el('button', 'msg-act', icon);
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.onclick = event => { event.stopPropagation(); run(b); };
+    return b;
+  };
+  if (item.reactable) bar.append(action('React', '☺', b => messageMenu(b, item, 'react')));
+  bar.append(action('Reply', '↩', () => replyTo(item.text)));
+  const more = action('More options', '⋯', b => messageMenu(b, item, 'menu'));
   more.setAttribute('aria-haspopup', 'menu');
-  more.onclick = event => { event.stopPropagation(); messageMenu(more, item); };
-  bubble.append(more);
+  bar.append(more);
+  bubble.append(bar);
   // a long press does the same on a phone
   let timer = null;
   bubble.addEventListener('touchstart', event => {
     if (event.target.closest('button,a,input,textarea')) return;
-    timer = setTimeout(() => { timer = null; navigator.vibrate?.(10); messageMenu(more, item); }, 480);
+    timer = setTimeout(() => { timer = null; navigator.vibrate?.(10); messageMenu(bubble, item, 'both'); }, 480);
   }, {passive:true});
   for (const stop of ['touchend', 'touchmove', 'touchcancel']) bubble.addEventListener(stop, () => { clearTimeout(timer); timer = null; }, {passive:true});
   bubble.addEventListener('contextmenu', event => { if (window.matchMedia('(pointer: coarse)').matches) event.preventDefault(); });
 }
-function messageMenu(anchor, item) {
+function replyTo(raw) {
+  const quote = asText(raw || '').split(/\n/).slice(0, 3).join(' ').slice(0, 200);
+  $('message').value = '> ' + quote + '\n' + $('message').value;
+  drawComposer();
+  $('message').focus();
+}
+/** `mode`: 'react' (the emoji pill), 'menu' (reply, copy, share) or 'both' (a long press on a phone). */
+function messageMenu(anchor, item, mode = 'both') {
   document.querySelector('.msg-menu')?.remove();
   const menu = el('div', 'msg-menu');
   menu.setAttribute('role', 'menu');
   const close = () => { menu.remove(); document.removeEventListener('click', outside, true); };
   const outside = event => { if (!menu.contains(event.target)) close(); };
   const current = reactionEmoji(item.task.reaction);
-  if (item.reactable) {
+  if (item.reactable && mode !== 'menu') {
     const tray = el('div', 'react-tray');
     const pick = emoji => {
       const b = button(emoji, async () => { close(); await change('task.react', {id:item.task.id, reaction:current === emoji ? '' : emoji}); }, 'react-pick');
@@ -909,27 +943,44 @@ function messageMenu(anchor, item) {
       return b;
     };
     tray.append(...QUICK_REACTIONS.map(pick));
-    const plus = button('+', () => { tray.replaceChildren(...[...QUICK_REACTIONS, ...MORE_REACTIONS].map(pick)); tray.classList.add('all'); }, 'react-pick');
+    const plus = button('+', () => {
+      // the full picker: category tabs over a scrolling grid
+      const tabs = el('div', 'emoji-tabs'), grid = el('div', 'emoji-grid');
+      const sections = EMOJI_GROUPS.map(([icon, name, list]) => {
+        const head = el('p', 'emoji-head', name);
+        const cells = el('div', 'emoji-cells');
+        cells.append(...emojiList(list).map(pick));
+        grid.append(head, cells);
+        const tab = button(icon, () => head.scrollIntoView({block:'start'}), 'emoji-tab');
+        tab.setAttribute('aria-label', name);
+        tabs.append(tab);
+        return head;
+      });
+      menu.replaceChildren(tabs, grid);
+      menu.classList.remove('pill');
+      menu.classList.add('picker');
+      place();
+      sections[0]?.focus?.();
+    }, 'react-pick');
     plus.setAttribute('aria-label', 'More reactions');
     tray.append(plus);
     menu.append(tray);
+    if (mode === 'react') menu.classList.add('pill');
   }
   const text = asText(item.text || '');
   const entry = (label, run) => { const b = button(label, async () => { close(); await run(); }, 'msg-item'); b.setAttribute('role', 'menuitem'); return b; };
-  menu.append(
-    entry('Reply', () => {
-      const quote = text.split(/\n/).slice(0, 3).join(' ').slice(0, 200);
-      $('message').value = '> ' + quote + '\n' + $('message').value;
-      drawComposer();
-      $('message').focus();
-    }),
+  if (mode !== 'react') menu.append(
+    entry('Reply', () => replyTo(item.text)),
     entry('Copy', async () => { await navigator.clipboard.writeText(text); toast('Copied'); }),
     entry('Share', async () => { if (navigator.share) await navigator.share({text}).catch(() => {}); else { await navigator.clipboard.writeText(text); toast('Copied'); } }));
   document.body.append(menu);
-  // under the ⋯, kept on screen
-  const r = anchor.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
-  menu.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
-  menu.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+  // next to what opened it, kept on screen
+  function place() {
+    const r = anchor.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
+    menu.style.top = (r.top - h - 6 > 8 ? r.top - h - 6 : Math.min(innerHeight - h - 8, r.bottom + 6)) + 'px';
+  }
+  place();
   menu.addEventListener('keydown', event => { if (event.key === 'Escape') { close(); anchor.focus(); } });
   setTimeout(() => document.addEventListener('click', outside, true));
   menu.querySelector('button')?.focus();
