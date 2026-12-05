@@ -101,12 +101,12 @@ with sync_playwright() as pw:
         page.locator('.bubble.typing').first.wait_for(state='detached')
         turn = page.locator('article.turn', has_text='Think slowly about this.').last
         assert turn.locator('.bubble.arrive').count() == 1
-        page.get_by_role('button',name='☰ Chats',exact=True).click()
+        page.get_by_role('button',name='Chats',exact=True).click()
         page.get_by_role('button',name='New side chat',exact=True).click()
         page.get_by_role('textbox',name='Title',exact=True).fill('Garden notes')
         page.get_by_role('button',name='Save',exact=True).click()
         page.get_by_text('Start a side chat',exact=True).wait_for()
-        page.get_by_role('button',name='☰ Chats',exact=True).click()
+        page.get_by_role('button',name='Chats',exact=True).click()
         # the side menu: pages, spaces, side chats, and Settings / search / new chat at the bottom
         for name in ['Feed', 'Ideas', 'Goals', 'Library', 'Create a space', 'Garden notes', 'Settings', 'New side chat']:
             page.locator('#dialog').get_by_role('button',name=name,exact=True).wait_for()
