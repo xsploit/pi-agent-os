@@ -77,6 +77,11 @@ with sync_playwright() as pw:
         space.get_by_role('button',name='Checked',exact=True).wait_for()
         page.get_by_role('button',name='Close',exact=True).click()
         page.get_by_role('button',name='Chat',exact=True).click()
+        # links inside bold text, and bare addresses, become links; unsafe ones stay text
+        links = page.evaluate(r"""() => { const d = document.createElement('div');
+          renderResult(d, "- **[Dispatch is retiring](https://mail.example/a)** soon\n- **Access for [Composio](https://mail.example/b).** See https://example.com/x. [bad](javascript:alert(1))");
+          return [...d.querySelectorAll('a')].map(a => a.textContent + ' ' + a.getAttribute('href')); }""")
+        assert links == ['Dispatch is retiring https://mail.example/a', 'Composio https://mail.example/b', 'example.com/x https://example.com/x'], links
         # a question answered by typing something else: its answers are locked, none ticked
         old = page.get_by_role('button',name='Draft the checklist',exact=True)
         assert old.is_disabled() and old.get_attribute('aria-pressed') == 'false'
