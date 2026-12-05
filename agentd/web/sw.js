@@ -12,13 +12,18 @@ self.addEventListener('push', event => {
     const watching = windows.some(w => w.visibilityState === 'visible' && w.focused) && message.kind !== 'approval' && message.kind !== 'test';
     // Chrome allows a push with nothing shown while the app is in front; Safari and Firefox count it against the site
     if (watching && self.navigator.userAgentData) return;
+    const answers = Array.isArray(message.answers) ? message.answers.filter(a => typeof a === 'string').slice(0, 2) : [];
+    const icon = typeof message.icon === 'string' && message.icon.startsWith('/') ? message.icon : '/icon-192.png';
     await self.registration.showNotification(message.title || 'Tuse', {
       body: message.body || '',
       tag: message.tag || undefined,
       renotify: Boolean(message.tag),
-      icon: '/icon-192.png',
+      icon,                 // the agent's face, big on the left
+      badge: '/badge.png',  // the small white T in the status bar
       requireInteraction: message.kind === 'approval',
-      data: {url: message.url || '/'},
+      // the answers it offered, as buttons; tapping one sends it as your reply
+      actions: answers.map((title, index) => ({action: 'answer-' + index, title})),
+      data: {url: message.url || '/', chat: typeof message.chat === 'string' ? message.chat : '', answers},
     });
     if (watching) (await self.registration.getNotifications({tag: message.tag})).forEach(n => n.close());
   })());
@@ -26,13 +31,18 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  const url = new URL(event.notification.data?.url || '/', self.location.origin);
+  const data = event.notification.data || {};
+  const url = new URL(data.url || '/', self.location.origin);
   if (url.origin !== self.location.origin) return;
+  const index = /^answer-(\d)$/.exec(event.action || '');
+  const say = index ? data.answers?.[Number(index[1])] : null;
   event.waitUntil((async () => {
+    // an answer button: kept here for the app to send. Never in the address, so no link can send words for you.
+    if (say) await (await caches.open('tuse-answer')).put('/answer', new Response(JSON.stringify({chat: data.chat || 'main', say, at: Date.now()})));
     const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
     const open = windows.find(w => new URL(w.url).origin === url.origin);
     if (open) {
-      open.postMessage({open: url.pathname + url.search});
+      open.postMessage({open: url.pathname + url.search, answer: Boolean(say)});
       return open.focus();
     }
     return self.clients.openWindow(url.href);

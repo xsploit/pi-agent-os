@@ -205,13 +205,26 @@ impl Broker {
     /// Tell the human's phones, if they want this kind of message. Never waits for the sending.
     /// `kind`: reply (an answer to them), background (the agent speaking first), approval.
     pub fn push(&self, kind: &str, title: &str, body: &str, chat: &str, tag: &str, urgent: bool, ttl: u64) {
+        self.push_with(kind, title, body, chat, tag, urgent, ttl, &[]);
+    }
+
+    /// The same, with up to two answers the phone shows as buttons (only when previews are on: they give away the message).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_with(&self, kind: &str, title: &str, body: &str, chat: &str, tag: &str, urgent: bool, ttl: u64, answers: &[String]) {
         let prefs = self.push_prefs();
         if prefs[kind] != true { return; }
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         let body = if prefs["preview"] == true { plain_text(&self.policy.sentinel.redact(body), 240) }
             else if kind == "approval" { "Something is waiting for your OK.".into() } else { "You have a new message.".into() };
         let url = if chat.is_empty() { "/".to_string() } else { format!("/?chat={chat}") };
-        let msg = json!({"title": plain_text(&self.policy.sentinel.redact(title), 80), "body": body, "tag": tag, "url": url, "kind": kind});
+        // the agent's face: the raspberry in the mood of the message, unless the human picked another face
+        let mood = if kind == "approval" { "asking" } else { "idle" };
+        let icon = if self.setting("avatar").is_empty() { format!("/mascot/{mood}.png") } else { "/icon-192.png".into() };
+        let answers: Vec<String> = if prefs["preview"] == true && kind != "approval" {
+            answers.iter().map(|a| plain_text(&self.policy.sentinel.redact(a), 40)).filter(|a| !a.is_empty()).take(2).collect()
+        } else { vec![] };
+        let msg = json!({"title": plain_text(&self.policy.sentinel.redact(title), 80), "body": body, "tag": tag, "url": url, "kind": kind,
+                         "icon": icon, "chat": chat, "answers": answers});
         for o in self.push_outs(&msg, urgent, ttl) {
             let store = self.store.clone();
             rt.spawn(async move { if let Err(e) = send(store, o).await { eprintln!("agentd: notification: {e}"); } });
@@ -240,7 +253,12 @@ impl Broker {
         let kind = if crate::budget::HUMAN.contains(&source) || (source == "handoff" && delivery.is_empty()) { "reply" }
             else if (delivery == "shown" || delivery == "urgent") && !crate::broker::nothing(result) { "background" } else { return };
         let chat = t["chat_id"].as_str().unwrap_or("main");
-        self.push(kind, &self.agent_name(), result, chat, &format!("task-{}", t["id"].as_str().unwrap_or("")), delivery == "urgent", 86_400);
+        let id = t["id"].as_str().unwrap_or("");
+        // the tappable answers it offered under this reply
+        let answers: Vec<String> = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='options' ORDER BY ts DESC LIMIT 1", params![id])
+            .and_then(|r| serde_json::from_str::<Value>(r["data"].as_str().unwrap_or("")).ok())
+            .and_then(|d| d["choices"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(String::from)).collect())).unwrap_or_default();
+        self.push_with(kind, &self.agent_name(), result, chat, &format!("task-{id}"), delivery == "urgent", 86_400, &answers);
     }
 }
 
@@ -338,6 +356,8 @@ mod tests {
         // the secret sits where the text is cut, and markdown around it is stripped: it is still kept out
         let long = format!("**Found it.** {} hunter2hunter2 and more", "x".repeat(215));
         b.store.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,result,chat_id) VALUES('t1',1,1,'web','hi','','done',?,'c1')", params![long]);
+        // the answers it offered become (at most two) buttons, with the secret kept out of them too
+        b.store.log("t1", "options", &json!({"choices": ["Sweet, thanks", "Use hunter2hunter2", "Okay"]}));
         b.push_finished(&b.store.task("t1").unwrap());
         for _ in 0..50 { if !got.lock().unwrap().is_empty() { break } tokio::time::sleep(Duration::from_millis(20)).await; }
         let (h, body) = got.lock().unwrap().remove(0);
@@ -346,6 +366,9 @@ mod tests {
         let m: Value = serde_json::from_slice(&open(ua, &[9; 16], &body)).unwrap();
         assert_eq!((m["kind"].as_str(), m["url"].as_str(), m["tag"].as_str()), (Some("reply"), Some("/?chat=c1"), Some("task-t1")));
         assert!(m["body"].as_str().unwrap().starts_with("Found it.") && !m["body"].as_str().unwrap().contains("hunt"), "{m}");
+        let answers: Vec<&str> = m["answers"].as_array().unwrap().iter().filter_map(|a| a.as_str()).collect();
+        assert!(answers.len() == 2 && answers[0] == "Sweet, thanks" && !answers[1].contains("hunt"), "{answers:?}");
+        assert_eq!((m["icon"].as_str(), m["chat"].as_str()), (Some("/mascot/idle.png"), Some("c1")));
         // a reply that starts with "Nothing" is still a reply
         b.store.exec("INSERT INTO tasks(id,created,updated,source,prompt,role,status,result) VALUES('t0',1,1,'web','calendar?','','done','Nothing tomorrow.')", params![]);
         b.push_finished(&b.store.task("t0").unwrap());

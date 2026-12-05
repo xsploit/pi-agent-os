@@ -92,6 +92,14 @@ function taskStatus(task, status, result) {
   Object.assign(task, {status, result, updated:now()});
   emit('task_status', {id:task.id, status, result});
 }
+// the next Monday at 11:00 AM, for the demo reminder
+function nextMonday11() {
+  // on the mock Pi's clock (UTC-7, as 'status' reports), not this computer's
+  const offset = -25200, local = new Date(Date.now() + offset * 1000);
+  local.setUTCHours(11, 0, 0, 0);
+  local.setUTCDate(local.getUTCDate() + ((8 - local.getUTCDay()) % 7 || 7));
+  return local.getTime() / 1000 - offset;
+}
 function submit(params) {
   find(chats, params.chat || 'main').updated = now();
   const task = {id:id(), chat_id:params.chat || 'main', prompt:params.prompt, created:now(), updated:now(),
@@ -111,14 +119,16 @@ function submit(params) {
     emit('tool_done', {task_id:task.id, tool:step.tool, ok:true, preview:'Done'});
     // what it set up shows as cards under the reply
     if (/remind/i.test(task.prompt)) {
-      task.made = [{kind:'goal', id:'goal-oil', text:'Remind the user to book an oil change', every_s:0, at:'', once_at:Date.now()/1000 + 3*86400},
-        {kind:'action', tool:'connector', text:'create event in google calendar'}];
+      task.made = [{kind:'goal', id:'goal-oil', text:'Remind the user to book an oil change', every_s:0, at:'', once_at:nextMonday11()},
+        {kind:'action', tool:'connector', text:'create event in Google Calendar'}];
       for (const data of task.made) emit('task_event', {id:task.id, kind:'made', data});
     }
-    task.options = ['Save this as an idea', 'Show a shorter version'];
+    const oil = /oil change/i.test(task.prompt);
+    task.options = oil ? ['Sweet, thanks', 'Make it 9 AM'] : ['Save this as an idea', 'Show a shorter version'];
     emit('task_event', {id:task.id, kind:'options', data:{choices:task.options}});
-    taskStatus(task, 'done', 'Here is a mock reply to your request. The workshop notes are ready to review.');
-  }, /slowly/.test(task.prompt) ? 1500 : 250);
+    taskStatus(task, 'done', oil ? "Done. I'll remind you **Monday at 11:00 AM** to book the oil change, and I put it on your calendar."
+      : 'Here is a mock reply to your request. The workshop notes are ready to review.');
+  }, /slowly|oil change/.test(task.prompt) ? 1500 : 250);
   return task;
 }
 const budget = {off:false, chat:{own_tools:5, tools:25, minutes:3, dollars:0.5}, research:{own_tools:10, tools:200, minutes:30, dollars:3},
@@ -306,7 +316,7 @@ const server = createServer(async (request,response) => {
     if (url.pathname === '/sw.js') {
       return send(response,200,'text/javascript; charset=utf-8',await readFile(new URL('../../agentd/web/sw.js',import.meta.url)));
     }
-    if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png' || /^\/mascot\/[a-z]+\.png$/.test(url.pathname)) {
+    if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png' || url.pathname === '/badge.png' || /^\/mascot\/[a-z]+\.png$/.test(url.pathname)) {
       return send(response,200,'image/png',await readFile(new URL('../../agentd/web' + url.pathname,import.meta.url)));
     }
     if (url.pathname === '/manifest.webmanifest') {

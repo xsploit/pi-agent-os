@@ -1,10 +1,47 @@
-# Tuse
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.png">
+    <img src="docs/brand/logo-light.png" alt="Tuse" width="220">
+  </picture>
+</p>
+
+<h3 align="center">An AI that lives on your Raspberry Pi and never switches off.</h3>
+
+<p align="center">
+  It watches your mail, keeps your reminders, works through its own errands in the background,
+  and taps you on the phone when something needs you. It asks before it acts, and your passwords never reach it.
+</p>
+
+<p align="center">
+  <img alt="Raspberry Pi 5" src="https://img.shields.io/badge/Raspberry%20Pi-5-c51a4a?logo=raspberrypi&logoColor=white">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/core-Rust-b7410e?logo=rust&logoColor=white">
+  <img alt="Signed updates" src="https://img.shields.io/badge/updates-signed%20OTA-0a7cff">
+  <img alt="Unofficial" src="https://img.shields.io/badge/status-unofficial-555">
+</p>
+
+<p align="center"><img src="docs/brand/screens.png" alt="Tuse on a phone: working on a request, a reply with a reminder card, goals, and notification settings" width="100%"></p>
 
 > **Unofficial and unsupported.** This is a personal project shared as is: no releases, no support, no promises. Anything an AI tells you about it may be wrong; the code and [AGENTS.md](AGENTS.md) are the source of truth.
 
-Raspberry Pi OS with an always-on AI agent built into the operating system: a root broker that starts at boot, the agent's own Linux user, desktop and browser, phone and voice access, and a policy layer the agent cannot rewrite. Passwords and sign-ins stay with the broker; the agent only ever sees placeholders.
+## What it does
 
-Models: your own ChatGPT plan (sign in, no key), Claude with your Anthropic key, Meta's models, any OpenAI-compatible provider, Vercel AI Gateway for the rest, and a local model through Ollama. You pick a model for each job in Settings.
+- **Always on.** Goals that run on a schedule, watchers on your inbox and events, one-time reminders. It speaks up only when it finds something worth your time, inside your quiet hours and a daily limit you set.
+- **On your phone.** Install the app from your Pi, get notifications encrypted end to end, answer with one tap, or call it and talk.
+- **Shows its work.** Every reminder it sets, file it saves, email it sends or app it uses appears as a card under its reply. The Pi writes those cards, not the agent, so they cannot be faked.
+- **Asks first.** Risky actions wait for your OK, with a second model's opinion attached. The rules live in a root process the agent cannot rewrite.
+- **Your accounts stay yours.** Passwords and sign-ins stay in the broker. The agent works with placeholders and never sees the real thing.
+- **Its own computer.** A Linux user, a desktop and a browser of its own on the Pi, so it can get things done without touching yours.
+- **Any model.** Your ChatGPT plan (sign in, no key), Claude with your Anthropic key, Meta's models, any OpenAI-compatible provider, Vercel AI Gateway, or a local model through Ollama. Pick one per job in Settings.
+
+## Meet the raspberry
+
+<p align="center"><img src="docs/brand/mascot-strip.png" alt="The Tuse raspberry: standing, at a laptop, thinking, searching, coding, cheering, and asking" width="100%"></p>
+
+Unless you give it another face, your agent is the raspberry, and it shows what it is doing: at the laptop while it works, waving a "!" when it needs your OK, asleep when the Pi is offline.
+
+## Under the hood
+
+Raspberry Pi OS with the agent built into the operating system: a root broker that starts at boot, the agent's own Linux user, desktop and browser, phone and voice access, and a policy layer the agent cannot rewrite.
 
 - How it works and what access it has: [docs/PLAN.md](docs/PLAN.md)
 - What we learned from other agent products: [docs/RESEARCH.md](docs/RESEARCH.md)
