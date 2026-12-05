@@ -1326,10 +1326,20 @@ function permissionRow(method, save, node) {
 }
 function accountCard(account) {
   const actions = row();
-  if (account.methods.some(method => method.changed) || account.kind === 'mcp') actions.append(button('Review tools', () => {
-    const tools = account.methods.map(method => card(el('h3', '', method.name + (method.changed ? ' · changed' : '')), el('p', 'copy small', method.description)));
-    dialog('Review ' + account.title, el('p', 'muted', 'These descriptions come from the service. Accepting loads its current tools; changed ones will ask you again.'),
-      button('Accept current tools', async () => { await rpc('account.review', {id:account.id}); $('dialog').close(); await refreshPage(); }, 'primary'), ...tools);
+  if (account.methods.some(method => method.changed) || ['mcp', 'composio_app'].includes(account.kind)) actions.append(button('Review tools', async () => {
+    // what accepting would load, as the service describes it now
+    const live = await rpc('account.review_preview', {id:account.id});
+    const label = {new:' · new', changed:' · changed', same:''};
+    const order = {changed:0, new:1, same:2};
+    const tools = live.sort((x, y) => order[x.state] - order[y.state]).map(tool => card(el('h3', '', tool.name + label[tool.state]), el('p', 'copy small', tool.description)));
+    dialog('Review ' + account.title, el('p', 'muted', 'These descriptions come from the service, as it describes its tools now. Accepting loads them; new and changed ones ask you first.'),
+      button('Accept current tools', async () => { await rpc('account.review', {id:account.id, hashes:live.map(tool => tool.hash)}); $('dialog').close(); await refreshPage(); }, 'primary'), ...tools);
+  }));
+  // an app through Composio: one tap lets its reading actions run on their own
+  const reads = account.methods.filter(method => method.app && method.read_only && method.permission !== 'allow' && !method.changed);
+  if (reads.length) actions.append(button('Allow ' + reads.length + ' reading actions', async () => {
+    if (!confirm('Let ' + account.title + "'s " + reads.length + ' reading actions run without asking? They still ask once a task has read your private data, and anything that sends or changes something always asks.')) return;
+    await change('account.allow_reads', {id:account.id});
   }));
   actions.append(remove('Disconnect ' + account.title, 'account.remove', {id:account.id}));
   const node = card(el('h3', account.status === 'connected' ? 'connected' : 'notice', account.title), el('p', 'small muted', [account.who, account.status === 'connected' ? '' : 'Sign in again: connect it once more below'].filter(Boolean).join(' · ')), actions);
@@ -1344,6 +1354,8 @@ function connectEntry(item) {
     row(button('Connect', async () => {
       const target = String(item.data.connect);
       if (target.startsWith('https://')) return signIn({preset:'', url:target, title:asText(item.title), request:item.id});
+      // any app through Composio
+      if (target.startsWith('composio:')) return appSignIn({kind:'app', toolkit:target.slice(9), title:asText(item.title)}, item.id);
       const presets = await rpc('account.presets');
       const preset = presets.find(entry => entry.id === target);
       if (!preset) throw new Error('This service is no longer offered.');
@@ -1475,6 +1487,21 @@ function connectDialog(preset, request) {
   if (preset.kind === 'custom') fields.push(disclosure('My own app', add('client_id', 'Client ID'), add('client_secret', 'Client secret', 'password')));
   return dialog(preset.title, help, ...fields, button('Continue', () => signIn({preset:preset.kind === 'custom' ? '' : preset.id, ...values()}), 'primary'));
 }
+/** Any app Composio can connect: search, pick, sign in on the app's own page. */
+function appSearch() {
+  const query = field('Search apps (GitHub, Slack, Discord, Spotify, Drive…)', '', 'search');
+  const results = el('div', 'stack');
+  const run = async () => {
+    results.replaceChildren(el('p', 'muted small', 'Searching…'));
+    const apps = await rpc('account.app_search', {query:query.input.value});
+    results.replaceChildren(...(apps.length ? apps.map(app => entryRow({icon:glyph('Link'), chip:'chip round', title:app.name, sub:app.description,
+      acts:[button('Connect', () => appSignIn({kind:'app', toolkit:app.slug, title:app.name}), 'primary')]})) : [el('p', 'muted', 'No app by that name.')]));
+  };
+  query.input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); run().catch(error => notice(results, error)); } });
+  dialog('More apps', el('p', 'muted copy', "Through Composio, which keeps the sign-in and sees what passes through. Every action asks you first; you can let an app's reading actions run on their own with one tap."),
+    query.wrapper, button('Search', run, 'primary'), results);
+  query.input.focus();
+}
 function drawAccounts(target) {
   const connected = el('div', 'stack');
   const available = row();
@@ -1482,7 +1509,7 @@ function drawAccounts(target) {
   return Promise.all([
     section(connected, 'account.list', {}, rows => list(connected, rows, 'Nothing connected yet.', accountCard)),
     section(available, 'account.presets', {}, rows => available.append(...[...rows, {id:'custom', kind:'custom', title:'Other MCP service'}]
-      .map(preset => button(preset.title, () => connectDialog(preset)))))
+      .map(preset => button(preset.title, () => connectDialog(preset))), button('More apps…', appSearch, 'primary')))
   ]);
 }
 /** The optional decision model in front of the watcher: off, shadow (compare only) or on. */

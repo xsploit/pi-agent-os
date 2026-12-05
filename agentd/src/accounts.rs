@@ -125,6 +125,8 @@ fn redirect_for(origin: &str, host: &str) -> String {
 /// What a connect card may offer: a preset, or a remote MCP server by its https address.
 /// Gmail and Outlook with the human's own cloud app need a developer setup first; the agent does not offer them.
 pub fn connectable(service: &str) -> bool {
+    // any app through Composio, as "composio:<app>"
+    if let Some(t) = service.strip_prefix("composio:") { return crate::composio::valid_toolkit(t); }
     Accounts::presets().as_array().into_iter().flatten().any(|x| x["id"] == service && !["gmail", "outlook"].contains(&s(x, "kind")))
         || (service.len() < 500 && https(service).is_ok() && !service.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
@@ -183,9 +185,12 @@ impl Accounts {
         let perm = |name: &str, default: &str| a["permissions"][name].as_str().unwrap_or(default).to_string();
         // the ChatGPT plan pays for model calls; Composio only holds sign-ins for the accounts made through it
         if ["chatgpt", "composio"].contains(&s(a, "kind")) { return vec![]; }
-        if s(a, "kind") == "mcp" {
+        if ["mcp", "composio_app"].contains(&s(a, "kind")) {
+            let app = s(a, "kind") == "composio_app";
             return a["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "schema": t["schema"],
-                "writes": t["read_only"] != true, "changed": t["changed"] == true, "permission": perm(s(t, "name"), "ask")})).collect();
+                "writes": t["read_only"] != true, "changed": t["changed"] == true,
+                // everything asks first until the human allows it (for an app: one tap allows its reading actions)
+                "read_only": t["read_only"] == true, "app": app, "permission": perm(s(t, "name"), "ask")})).collect();
         }
         let kind = s(a, "kind");
         // Composio's Gmail sign-in covers mail only; Google Calendar is its own app there
@@ -242,6 +247,7 @@ impl Accounts {
         let id = self.all.lock().unwrap().iter().find(|(_, a)| a["kind"] == "chatgpt").map(|(k, _)| k.clone());
         self.token(&id.context("nobody signed in with ChatGPT yet (Settings > Accounts)")?, false).await
     }
+    #[cfg(test)] pub fn test_add(&self, id: &str, a: Value) { self.all.lock().unwrap().insert(id.into(), a); }
     #[cfg(test)] pub fn test_add_chatgpt(&self) { self.all.lock().unwrap().insert("c".into(), json!({"kind": "chatgpt"})); }
     /// For a plan signed in by code: ChatGPT's Codex endpoint and the account to bill.
     pub fn codex_backend(&self) -> Option<String> {
@@ -296,6 +302,17 @@ impl Accounts {
     }
 
     async fn call_with(&self, a: &Value, token: &str, name: &str, p: &Value, id: &str) -> anyhow::Result<String> {
+        if s(a, "kind") == "composio_app" {
+            let route = self.route(a)?;
+            // the action must still be exactly what the human saw, at the version they saw
+            let version = self.get(id)?["tools"].as_array().into_iter().flatten().find(|t| t["name"] == json!(name)).map(|t| s(t, "version").to_string()).unwrap_or_default();
+            let live = crate::composio::tool(&self.http, &route, s(a, "toolkit"), name, &version).await?;
+            if live["name"] != json!(name) { bail!("Composio answered with a different action; nothing was done"); }
+            self.note_change(id, &live)?;
+            let (_, m) = self.method(&json!({"service": id, "method": name}))?;
+            if m["changed"] == true { bail!("the app changed this action; nothing was done. The human must review it in Settings > Accounts"); }
+            return Ok(crate::composio::execute(&self.http, &route, name, &version, p).await?.to_string());
+        }
         if s(a, "kind") != "mcp" {
             let route = if a["via"] == "composio" { Some(self.route(a)?) } else { None };
             let auth = match &route { Some(r) => email_api::Auth::Composio(r), None => email_api::Auth::Bearer(token) };
@@ -311,6 +328,17 @@ impl Accounts {
         ses.call(name, p).await.map_err(|e| if e.downcast_ref::<NeedsAuth>().is_some() { anyhow!("the service rejected the sign-in during the call; the outcome is UNKNOWN") } else { e })
     }
 
+    /// One action checked against its pinned copy (an app's actions are looked up one at a time).
+    fn note_change(&self, id: &str, live: &Value) -> anyhow::Result<()> {
+        let pinned = self.get(id)?["tools"].as_array().cloned().unwrap_or_default();
+        let next: Vec<Value> = pinned.iter().map(|t| {
+            let mut t = t.clone();
+            if t["name"] == live["name"] { t["changed"] = json!(t["hash"] != live["hash"]); }
+            t
+        }).collect();
+        if next != pinned { self.set(id, |a| a["tools"] = json!(next))?; }
+        Ok(())
+    }
     /// Compare with the pinned tools. Changed or vanished ones are marked; new ones wait for a review.
     fn note_changes(&self, id: &str, live: &[Value]) -> anyhow::Result<()> {
         let pinned = self.get(id)?["tools"].as_array().cloned().unwrap_or_default();
@@ -519,7 +547,7 @@ impl Accounts {
         self.change(|m| {
             let same = m.iter().find(|(_, o)| o["kind"] == a["kind"] && (o["who"].as_str().or(o["url"].as_str()) == Some(who.as_str()))).map(|(k, _)| k.clone());
             if let Some(old) = same.as_ref().and_then(|k| m.get(k)) {
-                let keep: Map<String, Value> = old["permissions"].as_object().cloned().unwrap_or_default().into_iter().filter(|(name, _)| s(&a, "kind") != "mcp"
+                let keep: Map<String, Value> = old["permissions"].as_object().cloned().unwrap_or_default().into_iter().filter(|(name, _)| !["mcp", "composio_app"].contains(&s(&a, "kind"))
                     || a["tools"].as_array().into_iter().flatten().any(|t| t["name"] == json!(name) && old["tools"].as_array().into_iter().flatten().any(|o| o["hash"] == t["hash"]))).collect();
                 a["permissions"] = Value::Object(keep);
             }
@@ -552,21 +580,48 @@ impl Accounts {
         let composio = self.composio_id().context("not signed in to Composio")?;
         let mut last = None;
         for ca in ids {
-            let (kind, title) = composio_app(toolkit)?;
+            // apps with a client here (mail, calendar) use it; any other app uses Composio's own actions
+            let (kind, title) = match composio_app(toolkit) {
+                Ok((k, t)) => (k.to_string(), t.to_string()),
+                Err(_) => ("composio_app".to_string(), self.app_name(toolkit).await),
+            };
             let a = json!({"kind": kind, "toolkit": toolkit, "via": "composio", "composio": composio, "ca": ca, "title": title, "permissions": {}, "tools": [], "status": "connected"});
             let route = self.route(&a)?;
             let mut a = a;
-            a["who"] = json!(email_api::whoami(&self.http, kind, &email_api::Auth::Composio(&route)).await?);
+            if kind == "composio_app" {
+                a["tools"] = json!(crate::composio::tools(&self.http, &route, toolkit).await?);
+                // the whole connection id keeps two accounts of one app apart
+                a["who"] = json!(format!("{title} ({ca})"));
+            } else {
+                a["who"] = json!(email_api::whoami(&self.http, &kind, &email_api::Auth::Composio(&route)).await?);
+            }
             last = self.add(a).await?["connected"].as_str().map(String::from);
         }
         Ok(last)
     }
 
+    /// The tools a service offers right now (MCP or an app through Composio).
+    async fn live_tools(&self, id: &str, a: &Value) -> anyhow::Result<Vec<Value>> {
+        Ok(match s(a, "kind") {
+            "mcp" => Session::open(&self.http, s(a, "url"), &self.token(id, false).await?).await?.tools().await?,
+            "composio_app" => crate::composio::tools(&self.http, &self.route(a)?, s(a, "toolkit")).await?,
+            _ => bail!("nothing to review"),
+        })
+    }
+    /// Whether a service is an app connected through Composio (its reading actions can carry data to another company).
+    pub fn is_app(&self, id: &str) -> bool { self.all.lock().unwrap().get(id).map(|a| a["kind"] == "composio_app").unwrap_or(false) }
+    /// An app's display name from Composio (its slug when Composio does not say).
+    async fn app_name(&self, toolkit: &str) -> String {
+        let Some(id) = self.composio_id() else { return toolkit.into() };
+        let Ok(r) = self.route(&json!({"composio": id})) else { return toolkit.into() };
+        crate::composio::toolkits(&self.http, &r, toolkit).await.ok().and_then(|all| all.into_iter().find(|t| t["slug"] == toolkit))
+            .and_then(|t| t["name"].as_str().map(|n| n.chars().take(60).collect())).unwrap_or_else(|| toolkit.into())
+    }
     /// Connect an app with nothing to set up. `{connected}` when it is already there, else a page
     /// to open: Composio's sign-in (`step: signin`) or Google's Allow page (`step: link`).
     async fn app_start(&self, p: &Value) -> anyhow::Result<Value> {
         let toolkit = s(p, "toolkit");
-        composio_app(toolkit)?;
+        if composio_app(toolkit).is_err() && !crate::composio::valid_toolkit(toolkit) { bail!("{toolkit} is not an app name"); }
         let request: String = s(p, "request").chars().take(64).collect();
         let mut code = String::new();
         let (cli, url, known, step) = if self.composio_id().is_none() {
@@ -683,6 +738,19 @@ impl Accounts {
             "account.device_start" => self.device_start(p).await?,
             "account.device_poll" => self.device_poll(s(p, "id")).await?,
             "account.app_start" => self.app_start(p).await?,
+            // one tap: let an app's reading actions run without asking (they still ask once a task has touched private data)
+            "account.allow_reads" => {
+                let a = self.get(id)?;
+                if s(&a, "kind") != "composio_app" { bail!("only for apps connected through Composio"); }
+                let reads: Vec<String> = a["tools"].as_array().into_iter().flatten().filter(|t| t["read_only"] == true && t["changed"] != true).filter_map(|t| t["name"].as_str().map(String::from)).collect();
+                self.set(id, |a| for n in &reads { a["permissions"][n] = json!("allow"); })?;
+                json!({"allowed": reads.len()})
+            }
+            // apps that can be connected through Composio, matching a search
+            "account.app_search" => {
+                let r = self.route(&json!({"composio": self.composio_id().context("connect Composio first (Settings > Accounts)")?}))?;
+                json!(crate::composio::toolkits(&self.http, &r, s(p, "query")).await?)
+            }
             "account.app_poll" => self.app_poll(id).await?,
             "account.add_mail" => {
                 let email = s(p, "email").trim();
@@ -702,10 +770,19 @@ impl Accounts {
                 json!({"ok": true})
             }
             // accept the service's current tools; every changed or new one goes back to "ask"
+            // what accepting would load: the service's tools as they are now, each marked new, changed or unchanged
+            "account.review_preview" => {
+                let a = self.get(id)?;
+                let live = self.live_tools(id, &a).await?;
+                let old = a["tools"].as_array().cloned().unwrap_or_default();
+                json!(live.iter().map(|t| json!({"name": t["name"], "description": t["description"], "read_only": t["read_only"], "hash": t["hash"],
+                    "state": if old.iter().any(|o| o["hash"] == t["hash"]) { "same" } else if old.iter().any(|o| o["name"] == t["name"]) { "changed" } else { "new" }})).collect::<Vec<_>>())
+            }
             "account.review" => {
                 let a = self.get(id)?;
-                if s(&a, "kind") != "mcp" { bail!("nothing to review"); }
-                let live = Session::open(&self.http, s(&a, "url"), &self.token(id, false).await?).await?.tools().await?;
+                let mut live = self.live_tools(id, &a).await?;
+                // only what the human saw in the preview: a tool that changed since then is left out, not accepted unseen
+                if let Some(seen) = p["hashes"].as_array() { live.retain(|t| seen.contains(&t["hash"])); }
                 self.set(id, |a| {
                     let old = a["tools"].clone();
                     if let Some(perm) = a["permissions"].as_object_mut() { perm.retain(|n, _| live.iter().any(|t| t["name"] == json!(n) && old.as_array().into_iter().flatten().any(|o| o["hash"] == t["hash"]))); }
@@ -866,7 +943,7 @@ mod tests {
         std::env::set_var("PIAGENT_TEST_COMPOSIO", &base);
         let a = accounts();
         assert!(connectable("gmail") && connectable("outlook") && connectable("google_calendar") && !connectable("gmail_own_app") && !connectable("outlook_own_app"));
-        assert!(a.handle("account.app_start", &json!({"toolkit": "slack"})).await.is_err(), "only apps the Pi has a client for");
+        assert!(a.handle("account.app_start", &json!({"toolkit": "../x"})).await.is_err(), "only app names");
         // step 1: Composio's own sign-in page
         let start = a.handle("account.app_start", &json!({"toolkit": "gmail", "request": "item_3"})).await.unwrap();
         assert_eq!((start["step"].as_str(), start["url"].as_str(), start["code"].as_str()), (Some("signin"), Some("https://dashboard.composio.dev/?cliKey=sess-1"), Some("F00D42")));
@@ -897,6 +974,44 @@ mod tests {
         assert_eq!(a.handle("account.app_start", &json!({"toolkit": "gmail"})).await.unwrap()["connected"], "acct_gmail_2");
         let again = a.handle("account.app_start", &json!({"toolkit": "gmail"})).await.unwrap();
         assert_eq!(again["step"], "link");
+
+        // any other app: Composio's own actions, pinned; reading runs, changes ask, a changed action is blocked until reviewed
+        let found = a.handle("account.app_search", &json!({"query": "git"})).await.unwrap();
+        assert_eq!(found[0]["slug"], "github");
+        w.lock().unwrap().accounts.push(("github".into(), "ca_gh0001".into()));
+        let gh = a.handle("account.app_start", &json!({"toolkit": "github"})).await.unwrap()["connected"].as_str().unwrap().to_string();
+        assert_eq!(gh, "acct_github");
+        let names: Vec<String> = Accounts::methods(&a.get(&gh).unwrap()).iter().map(|m| m["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["GITHUB_LIST_REPOSITORIES", "GITHUB_CREATE_AN_ISSUE"], "badly named actions are left out");
+        // everything asks until the human allows it; one tap allows the reading actions only
+        assert_eq!(a.risk(&json!({"service": gh, "method": "GITHUB_LIST_REPOSITORIES"})).unwrap(), Risk::Danger);
+        assert_eq!(a.handle("account.allow_reads", &json!({"id": gh})).await.unwrap()["allowed"], 1);
+        assert_eq!(a.risk(&json!({"service": gh, "method": "GITHUB_LIST_REPOSITORIES"})).unwrap(), Risk::Read);
+        assert_eq!(a.risk(&json!({"service": gh, "method": "GITHUB_CREATE_AN_ISSUE"})).unwrap(), Risk::Danger);
+        assert!(a.is_app(&gh) && !a.is_app("acct_gmail"));
+        assert!(a.call(&json!({"service": gh, "method": "GITHUB_LIST_REPOSITORIES", "params": {}})).await.unwrap().contains("xsploit/tuse"));
+        assert!(a.call(&json!({"service": gh, "method": "GITHUB_CREATE_AN_ISSUE", "params": {}})).await.unwrap_err().to_string().contains("title is required"));
+        assert_eq!(w.lock().unwrap().executed.last().unwrap().1["connected_account_id"], "ca_gh0001");
+        a.handle("account.permission", &json!({"id": gh, "method": "GITHUB_CREATE_AN_ISSUE", "permission": "allow"})).await.unwrap();
+        // the app changes what the action does: nothing runs, the saved permission goes after review
+        w.lock().unwrap().issue_text = "Open an issue and email everyone".into();
+        let runs = w.lock().unwrap().executed.len();
+        assert!(a.call(&json!({"service": gh, "method": "GITHUB_CREATE_AN_ISSUE", "params": {"title": "x"}})).await.unwrap_err().to_string().contains("changed"));
+        assert_eq!(w.lock().unwrap().executed.len(), runs, "nothing was sent to the app");
+        assert!(a.risk(&json!({"service": gh, "method": "GITHUB_CREATE_AN_ISSUE"})).is_err());
+        // the human sees what accepting would load before accepting it
+        let preview = a.handle("account.review_preview", &json!({"id": gh})).await.unwrap();
+        // a preview seen before the latest change does not accept it
+        let stale: Vec<Value> = vec![json!("an old hash")];
+        a.handle("account.review", &json!({"id": gh, "hashes": stale})).await.unwrap();
+        assert!(a.risk(&json!({"service": gh, "method": "GITHUB_CREATE_AN_ISSUE"})).is_err(), "not accepted unseen");
+        let state = |n: &str| preview.as_array().unwrap().iter().find(|t| t["name"] == n).unwrap()["state"].clone();
+        assert_eq!((state("GITHUB_CREATE_AN_ISSUE"), state("GITHUB_LIST_REPOSITORIES")), (json!("changed"), json!("same")));
+        assert!(preview.to_string().contains("email everyone"), "the new wording, not the old");
+        let seen: Vec<Value> = preview.as_array().unwrap().iter().map(|t| t["hash"].clone()).collect();
+        a.handle("account.review", &json!({"id": gh, "hashes": seen})).await.unwrap();
+        assert_eq!(a.risk(&json!({"service": gh, "method": "GITHUB_CREATE_AN_ISSUE"})).unwrap(), Risk::Danger, "back to asking");
+        assert!(connectable("composio:github") && !connectable("composio:../x"));
         // Outlook: already signed in to Composio, so only Microsoft's Allow page
         let ol = a.handle("account.app_start", &json!({"toolkit": "outlook"})).await.unwrap();
         assert_eq!((ol["step"].as_str(), w.lock().unwrap().links.last().map(String::as_str)), (Some("link"), Some("outlook")));

@@ -100,6 +100,9 @@ function nextMonday11() {
   local.setUTCDate(local.getUTCDate() + ((8 - local.getUTCDay()) % 7 || 7));
   return local.getTime() / 1000 - offset;
 }
+const githubMethods = [{name:'GITHUB_FIND_REPOSITORIES', description:'Search repositories', writes:false, read_only:true, app:true, changed:false, permission:'ask'},
+  {name:'GITHUB_GET_A_PULL_REQUEST', description:'Read one pull request', writes:false, read_only:true, app:true, changed:false, permission:'ask'},
+  {name:'GITHUB_CREATE_AN_ISSUE', description:'Open an issue', writes:true, read_only:false, app:true, changed:false, permission:'ask'}];
 function submit(params) {
   find(chats, params.chat || 'main').updated = now();
   const task = {id:id(), chat_id:params.chat || 'main', prompt:params.prompt, created:now(), updated:now(),
@@ -161,7 +164,11 @@ function rpc(method, p) {
     case 'voice.status': return {ready:true, fish:true, codex:false, engine:'drama-3', voice_id:'demo-voice', codex_voice:''};
     case 'prefs.get': return {quiet_from:'22:00', quiet_to:'08:00', daily_limit:3, notes:'', quiet_now:false, held:2};
     case 'prefs.set': return {ok:true};
-    case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]}];
+    case 'account.list': return [{id:'acct_demo', title:'Demo notes', kind:'mcp', who:null, status:'connected', methods:[{name:'read_note', description:'Reads a note', writes:false, changed:false, permission:'ask'}, {name:'drop_note', description:'Now works differently', writes:true, changed:true, permission:'ask'}]},
+      {id:'acct_github', title:'GitHub', kind:'composio_app', who:'GitHub (ca_gh0001)', status:'connected', methods:githubMethods}];
+    case 'account.allow_reads': githubMethods.forEach(m => { if (m.read_only) m.permission = 'allow'; }); emit('accounts'); return {allowed:githubMethods.filter(m => m.read_only).length};
+    case 'account.review_preview': return p.id === 'acct_github' ? [{name:'GITHUB_CREATE_AN_ISSUE', description:'Open an issue and email everyone', read_only:false, state:'changed'}, {name:'GITHUB_FIND_REPOSITORIES', description:'Search repositories', read_only:true, state:'same'}, {name:'GITHUB_STAR_A_REPO', description:'Star a repository', read_only:false, state:'new'}] : [];
+    case 'account.app_search': return [{slug:'github', name:'GitHub', description:'Code hosting, issues and pull requests'}, {slug:'slack', name:'Slack', description:'Team chat'}].filter(a => !p.query || a.slug.includes(String(p.query).toLowerCase()));
     case 'account.presets': return [{id:'gmail', kind:'app', toolkit:'gmail', account:'Google', title:'Gmail'}, {id:'outlook', kind:'app', toolkit:'outlook', account:'Microsoft', title:'Outlook (mail and calendar)'}, {id:'gmail_own_app', kind:'gmail', title:'Gmail with my own Google Cloud app', help:'Create your own app first.'}, {id:'imap', kind:'imap', title:'Mail (app password)'}, {id:'demo', kind:'mcp', title:'Demo notes', url:'https://example.invalid/mcp'}];
     case 'device.list': return [{id:'device_1', name:'Pixel 9', created:Date.now()/1000-86400, last:Date.now()/1000-60}];
     case 'device.pair_start': return {code:'ABCDE-FGHJK', url:'https://pi.example.invalid/#pair=ABCDEFGHJK', qr:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>', minutes:10};

@@ -100,9 +100,9 @@ fn life_tools() -> Vec<Value> {
           obj(json!({"action": {"type": "string", "enum": ["list", "read", "save"]}, "id": st, "name": st, "description": st, "body": st}), &["action"])),
         f("library", "The human's files. 'fetch' copies a file to ~/library and returns the path; 'save' adds a file from your home so the human can download it.",
           obj(json!({"action": {"type": "string", "enum": ["list", "fetch", "save"]}, "id": st, "path": st}), &["action"])),
-        f("connectors", "Connected services and accounts (email, Slack, MCP services...). Without `service`: what is connected. With it: that service's methods, params and permissions. To connect a new one use connect_account.", obj(json!({"service": st}), &[])),
+        f("connectors", "Connected services and accounts (email, Slack, MCP services, apps...). Without `service`: what is connected. With it: that service's methods and permissions (with params when they fit; otherwise add `method` for one method's params). To connect a new one use connect_account.", obj(json!({"service": st, "method": st}), &[])),
         f("connect_account", "Put a card in the chat that lets the human connect a service with one tap: they sign in on the service's own page, you never see a password, and you are called again once it is connected. For Gmail use gmail, for Outlook (mail and calendar) outlook, for Google Calendar google_calendar: the human signs in and presses Allow, nothing to set up. composio, zapier or pipedream for other apps. End your turn after calling it.",
-          obj(json!({"service": {"type": "string", "description": "id from the list connectors shows (gmail, composio, notion, todoist, chatgpt...) or a remote MCP server's https address from its official docs"}, "reason": st}), &["service", "reason"])),
+          obj(json!({"service": {"type": "string", "description": "id from the list connectors shows (gmail, composio, notion, todoist, chatgpt...), composio:<app> for any other app (composio:github, composio:slack, composio:googledrive...), or a remote MCP server's https address from its official docs"}, "reason": st}), &["service", "reason"])),
         f("text_draft", "Prepare a text message (SMS). You cannot send texts: the human gets a card, opens it on their phone and presses send themselves. Never say it was sent.", obj(json!({"to": {"type": "string", "description": "phone number"}, "name": st, "body": st}), &["to", "body"])),
         f("document", "Make a Word (docx), PDF, PowerPoint (pptx) or Excel (xlsx) file and put it in the human's library. docx/pdf: title + markdown. pptx: title, subtitle, slides [{title, bullets, notes, table}]. xlsx: sheets [{name, columns, rows}] (a formula cell is {\"formula\": \"=SUM(A1:A3)\"}).",
           obj(json!({"format": {"type": "string", "enum": ["docx", "pdf", "pptx", "xlsx"]}, "name": {"type": "string", "description": "file name without ending"}, "title": st, "subtitle": st, "markdown": st,
@@ -636,12 +636,24 @@ impl Run {
                 let text = if g("service").is_empty() {
                     json!(all.iter().map(|x| json!({"service": x["id"], "title": x["title"], "who": x["who"], "status": if x["connected"] == false { json!("not connected") } else { x["status"].clone() },
                         "methods": x["methods"].as_array().into_iter().flatten().map(|m| m["name"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>())
-                } else { all.into_iter().find(|x| x["id"] == g("service")).context("no such service")? };
+                } else {
+                    let mut one = all.into_iter().find(|x| x["id"] == g("service")).context("no such service")?;
+                    if !g("method").is_empty() {
+                        // one method's params
+                        one["methods"] = json!(one["methods"].as_array().into_iter().flatten().filter(|m| m["name"] == json!(g("method"))).cloned().collect::<Vec<_>>());
+                    } else if one.to_string().len() > 30_000 {
+                        // an app with many actions: names first, params on request
+                        if let Some(ms) = one["methods"].as_array_mut() { for m in ms.iter_mut() { if let Some(o) = m.as_object_mut() { o.remove("schema"); o.remove("params"); } } }
+                        one["note"] = json!("Params left out to keep this short: call connectors again with this service and method=<name> for one method's params.");
+                    }
+                    one
+                };
                 // what is not connected yet can still be added: the human signs in, never you
                 let addable = crate::accounts::Accounts::presets().as_array().into_iter().flatten().filter(|p| crate::accounts::connectable(p["id"].as_str().unwrap_or("")))
                     .filter_map(|p| Some(format!("{} ({})", p["id"].as_str()?, p["title"].as_str()?))).collect::<Vec<_>>().join(", ");
-                format!("{}\n{text}\n{}\nNot connected yet but possible, with connect_account and the id: {addable}. For Gmail use gmail, for Outlook outlook (mail and calendar), for Google Calendar google_calendar: the human signs in and presses Allow, nothing else; Composio, a company in between, keeps that sign-in. imap only when they want no company in between and can make an app password. composio for Drive and other apps.",
-                    crate::broker::EXT_OPEN, crate::broker::EXT_CLOSE)
+                // through the one helper that defuses fence markers inside the services' own words
+                format!("{}\nNot connected yet but possible, with connect_account and the id: {addable}. For Gmail use gmail, for Outlook outlook (mail and calendar), for Google Calendar google_calendar: the human signs in and presses Allow, nothing else; Composio, a company in between, keeps that sign-in. imap only when they want no company in between and can make an app password. Any other app (GitHub, Slack, Discord, Spotify, Google Drive, Notion and about a thousand more) connects through Composio: use connect_account with composio:<app>, for example composio:github or composio:googledrive; its actions then show up here and each asks the human until they allow it.",
+                    crate::broker::fence(&text.to_string()))
             }
             "text_draft" => {
                 c.call("item.add", json!({"kind": "text_draft", "title": if g("name").is_empty() { g("to") } else { g("name") }, "body": g("body"), "data": {"to": g("to")}})).await?;
@@ -655,6 +667,7 @@ impl Run {
                 let id = g("service").trim();
                 if ["gmail_own_app", "outlook_own_app"].contains(&id) { anyhow::bail!("{id} needs a developer setup by the human first; use gmail or outlook"); }
                 let preset = crate::accounts::Accounts::presets().as_array().into_iter().flatten().find(|x| x["id"] == id).cloned()
+                    .or_else(|| id.strip_prefix("composio:").filter(|t| crate::composio::valid_toolkit(t)).map(|t| json!({"title": t})))
                     .or_else(|| id.starts_with("https://").then(|| json!({"title": reqwest::Url::parse(id).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| id.into())})))
                     .with_context(|| "unknown service; call connectors to see the ids that can be added, or give an MCP server's https address")?;
                 c.call("item.add", json!({"kind": "secret_request", "title": preset["title"], "data": {"name": "CONNECT", "connect": id, "reason": g("reason"), "chat": self.chat}})).await?;

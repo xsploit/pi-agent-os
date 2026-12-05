@@ -46,6 +46,8 @@ pub struct Broker {
     pub inflight: std::sync::Mutex<std::collections::HashSet<i64>>,
     /// one token per coding-engine run, bound to the task that started it (token -> task)
     pub engine_tokens: std::sync::Mutex<HashMap<String, String>>,
+    /// where each task's private data came from: a connected service's id, or "*" for anything else (files, mail, pages)
+    pub taint_sources: std::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>,
     #[cfg(test)] pub test_ts_user: std::sync::Mutex<Option<String>>,
 }
 
@@ -158,7 +160,7 @@ impl Broker {
         let b = Arc::new(Broker {
             keys: std::sync::RwLock::new(config::load_keys()), state_dir: st, accounts: crate::accounts::Accounts::load(config::etc().join("accounts.json"))?, web_token, mcp_token, cfg, store, policy, ctx, events, hooks_dir: config::etc().join("hooks.d"),
             task_added: Notify::new(), agent_uid, running: Default::default(), jobs_running: Default::default(), inflight: Default::default(),
-            engine_tokens: Default::default(), #[cfg(test)] test_ts_user: Default::default(),
+            engine_tokens: Default::default(), taint_sources: Default::default(), #[cfg(test)] test_ts_user: Default::default(),
         });
         b.deliver_handoffs(); // children that ended just before a crash
         Ok(b)
@@ -224,6 +226,17 @@ impl Broker {
     }
 
     /// Save a fact; the value it replaces stays in the history with its source.
+    /// Whether a task holds private data from somewhere other than `service` (reading more from the same app is fine;
+    /// handing mail or files to it is not). A task tainted before a restart counts as holding anything.
+    fn carries_other_data(&self, task_id: &str, service: &str) -> bool {
+        let tainted = self.policy.is_tainted(task_id)
+            || self.store.one("SELECT tainted FROM tasks WHERE id=?", params![task_id]).map(|r| r["tainted"] == 1).unwrap_or(false);
+        if !tainted { return false; }
+        match self.taint_sources.lock().unwrap().get(task_id) {
+            Some(from) => from.iter().any(|s| s != service),
+            None => true,
+        }
+    }
     /// The task a coding engine's token belongs to, while that task runs. A finished or cancelled
     /// task's token stops working at once, which also cuts its engine off from models and tools.
     pub fn engine_task(&self, token: &str) -> Option<String> {
@@ -281,6 +294,9 @@ impl Broker {
         let t = self.task_ctx(task_id, caller);
         let risk = if name == "connector" {
             match if self.is_account(&args) { self.accounts.risk(&args) } else { crate::connectors::risk(&args, &|k| self.setting(k)) } {
+                // an app's reading action can carry what the task already read (mail, files) to another company:
+                // once the task touched private data, even allowed reading actions ask
+                Ok(crate::policy::Risk::Read) if self.accounts.is_app(args["service"].as_str().unwrap_or("")) && self.carries_other_data(task_id, args["service"].as_str().unwrap_or("")) => crate::policy::Risk::Danger,
                 Ok(r) => r,
                 Err(e) => return Ok((args, t, Verdict { decision: Decision::Block, risk: crate::policy::Risk::Danger, reason: format!("{e:#}"), key: String::new() })),
             }
@@ -412,6 +428,8 @@ impl Broker {
         let unknown = !ok && out.text.contains("UNKNOWN");
         if tools::sys::taints(name, &real) {
             self.policy.mark_taint(task_id);
+            let source = if name == "connector" { args["service"].as_str().unwrap_or("*").to_string() } else { "*".to_string() };
+            self.taint_sources.lock().unwrap().entry(task_id.to_string()).or_default().insert(source);
             // on the row too: children copy it, and it must survive a requeue or restart
             self.store.exec("UPDATE tasks SET tainted=1 WHERE id=?", params![task_id]);
         }
@@ -519,6 +537,7 @@ impl Broker {
     pub fn requeue(&self, id: &str) {
         self.running.lock().unwrap().remove(id);
         self.policy.end_task(id); // before it can be claimed again, or it would clear the new run's taint
+        self.taint_sources.lock().unwrap().remove(id);
         self.store.exec("UPDATE tasks SET status='queued' WHERE id=? AND status='running'", params![id]);
         self.emit(json!({"event": "task_status", "id": id, "status": "queued"}));
         self.task_added.notify_waiters();
@@ -645,6 +664,7 @@ impl Broker {
                 let t = self.store.task(id).unwrap_or(json!({}));
                 let status = t["status"].as_str().unwrap_or("");
                 self.policy.end_task(id);
+                self.taint_sources.lock().unwrap().remove(id);
                 self.store.exec("UPDATE goals SET note=substr(?,1,300) WHERE id=(SELECT goal_id FROM tasks WHERE id=?)", params![result, id]);
                 let held = t["delivery"] == "held";
                 self.emit(json!({"event": "task_status", "id": id, "status": status, "result": result, "held": held}));
@@ -1126,6 +1146,25 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         let without = b.store.add_task("hi", "human", "", false, false, "", "", "main", "[]");
         assert_eq!((&with["tainted"], &without["tainted"]), (&json!(1), &json!(0)));
     }
+    #[tokio::test] async fn an_allowed_reading_action_of_an_app_asks_once_the_task_touched_private_data() {
+        let b = test_broker();
+        b.accounts.test_add("acct_search", json!({"kind": "composio_app", "toolkit": "tavily", "title": "Tavily", "status": "connected",
+            "permissions": {"TAVILY_SEARCH": "allow"}, "tools": [{"name": "TAVILY_SEARCH", "description": "web search", "read_only": true, "hash": "h"}]}));
+        let t = lead(&b, "look it up").await;
+        let call = json!({"service": "acct_search", "method": "TAVILY_SEARCH", "params": {"query": "x"}});
+        assert_eq!(b.judge(&Caller::Brain, &t, "connector", call.clone()).unwrap().2.risk, crate::policy::Risk::Read);
+        // its own results tainted the task: reading more from the same app still runs
+        b.policy.mark_taint(&t);
+        b.taint_sources.lock().unwrap().entry(t.clone()).or_default().insert("acct_search".into());
+        assert_eq!(b.judge(&Caller::Brain, &t, "connector", call.clone()).unwrap().2.risk, crate::policy::Risk::Read);
+        // after reading mail too, the search could carry the mail out: it asks
+        b.taint_sources.lock().unwrap().entry(t.clone()).or_default().insert("acct_gmail".into());
+        assert_eq!(b.judge(&Caller::Brain, &t, "connector", call.clone()).unwrap().2.risk, crate::policy::Risk::Danger);
+        // tainted with no record of where from (a restart): asks
+        b.taint_sources.lock().unwrap().clear();
+        assert_eq!(b.judge(&Caller::Brain, &t, "connector", call).unwrap().2.risk, crate::policy::Risk::Danger);
+    }
+
     #[tokio::test] async fn a_coding_engine_token_works_only_for_its_running_task() {
         let b = test_broker();
         let t = lead(&b, "fix the build").await;
