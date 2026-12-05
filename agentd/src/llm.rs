@@ -82,8 +82,8 @@ async fn openai(http: &reqwest::Client, t: &Target, messages: &[Value], tools: &
 /// "anthropic/claude-opus-5.5" (gateway slug) -> "claude-opus-5-5" (direct API id).
 pub fn anthropic_id(m: &str) -> String { m.trim_start_matches("anthropic/").replace('.', "-") }
 
-fn to_anthropic(messages: &[Value]) -> (String, Vec<Value>) {
-    let mut system = String::new();
+fn to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Value>) {
+    let mut system: Vec<String> = vec![];
     let mut out: Vec<Value> = vec![];
     let push = |out: &mut Vec<Value>, role: &str, blocks: Vec<Value>| {
         if let Some(last) = out.last_mut() {
@@ -93,7 +93,8 @@ fn to_anthropic(messages: &[Value]) -> (String, Vec<Value>) {
     };
     for m in messages {
         match m["role"].as_str().unwrap_or("") {
-            "system" => { if !system.is_empty() { system.push_str("\n\n"); } system.push_str(m["content"].as_str().unwrap_or("")); }
+            // each system message stays its own block: the first is the part that does not change between calls
+            "system" => system.push(m["content"].as_str().unwrap_or("").to_string()),
             "assistant" => {
                 if let Some(raw) = m.get("_anthropic") { push(&mut out, "assistant", raw.as_array().cloned().unwrap_or_default()); continue; }
                 let mut b = vec![];
@@ -132,7 +133,9 @@ async fn anthropic(http: &reqwest::Client, t: &Target, messages: &[Value], tools
     let atools: Vec<Value> = tools.iter().map(|x| json!({"name": x["function"]["name"], "description": x["function"]["description"],
         "input_schema": x["function"]["parameters"]})).collect();
     let mut body = json!({"model": model, "max_tokens": 16000, "messages": msgs, "thinking": {"type": "adaptive"}});
-    if !system.is_empty() { body["system"] = json!(system); }
+    if !system.is_empty() { body["system"] = anthropic_system(&system); }
+    // the conversation so far, cached as it grows (each tool round resends it all)
+    body["cache_control"] = json!({"type": "ephemeral"});
     if !atools.is_empty() { body["tools"] = json!(atools); }
     body["output_config"] = json!({"effort": effort.unwrap_or("high")});
     let mut rq = http.post(format!("{}/v1/messages", t.base)).json(&body).timeout(Duration::from_secs(900))
@@ -154,7 +157,35 @@ async fn anthropic(http: &reqwest::Client, t: &Target, messages: &[Value], tools
         "function": {"name": b["name"], "arguments": b["input"].to_string()}})).collect();
     let mut msg = json!({"role": "assistant", "content": text.join("\n"), "_anthropic": content});
     if !calls.is_empty() { msg["tool_calls"] = json!(calls); }
-    Ok(json!({"message": msg, "usage": v["usage"], "model": model}))
+    let mut usage = v["usage"].clone();
+    if let Some(cost) = anthropic_cost(&model, &usage) { usage["cost"] = json!(cost); }
+    Ok(json!({"message": msg, "usage": usage, "model": model}))
+}
+
+/// System blocks for Claude. The tools and the first block (persona, rules, memory, skills: the same on every call
+/// until the human changes them) get a cache mark; what changes per task (the clock, what is running) comes after it.
+fn anthropic_system(parts: &[String]) -> Value {
+    json!(parts.iter().filter(|p| !p.is_empty()).enumerate().map(|(i, p)| {
+        let mut b = json!({"type": "text", "text": p});
+        if i == 0 { b["cache_control"] = json!({"type": "ephemeral"}); }
+        b
+    }).collect::<Vec<_>>())
+}
+
+/// What a Claude call cost in dollars, from its token counts (Claude reports tokens, not prices), so task budgets see it.
+/// Cached reads are cheap; 5-minute cache writes cost a quarter extra.
+fn anthropic_cost(model: &str, u: &Value) -> Option<f64> {
+    // $ per million tokens in and out, and a cached read's price as a share of the input price
+    let (input, output, read) = match model {
+        m if m.starts_with("claude-haiku-5-5") => (0.10, 0.50, 0.1),
+        m if m.starts_with("claude-sonnet-5-5") => (2.0, 10.0, 0.05),
+        m if m.starts_with("claude-opus-5-5") => (4.0, 20.0, 0.05),
+        m if m.starts_with("claude-fable-5-2") => (8.0, 40.0, 0.025),
+        _ => return None,
+    };
+    let n = |k: &str| u[k].as_f64().unwrap_or(0.0);
+    let dollars = (n("input_tokens") * input + n("cache_creation_input_tokens") * input * 1.25 + n("cache_read_input_tokens") * input * read + n("output_tokens") * output) / 1e6;
+    Some((dollars * 1e6).round() / 1e6)
 }
 
 /// Chat messages -> (instructions, Responses API input items).
@@ -256,11 +287,23 @@ mod tests {
             json!({"role": "tool", "tool_call_id": "t1", "content": "out"}),
             json!({"role": "user", "content": [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}]})];
         let (s, a) = to_anthropic(&m);
-        assert_eq!(s, "sys");
+        assert_eq!(s, ["sys"]);
         assert_eq!(a.len(), 3);
         assert_eq!(a[1]["content"][0]["input"]["p"], 1);
         assert_eq!(a[2]["content"][0]["type"], "tool_result");
         assert_eq!(a[2]["content"][2]["source"]["media_type"], "image/jpeg");
+    }
+    #[test] fn claude_calls_are_cached_and_priced() {
+        // the fixed part gets the cache mark, the per-task part comes after it
+        let m = vec![json!({"role": "system", "content": "persona and rules"}), json!({"role": "system", "content": "Now: 9:41 AM"}), json!({"role": "user", "content": "hi"})];
+        let (s, _) = to_anthropic(&m);
+        let sys = anthropic_system(&s);
+        assert_eq!(sys[0]["cache_control"]["type"], "ephemeral");
+        assert!(sys[1].get("cache_control").is_none() && sys[1]["text"] == "Now: 9:41 AM");
+        // 1M uncached in + 1M cached reads + 1M out on Haiku 5.5: 0.10 + 0.01 + 0.50
+        let u = json!({"input_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 0, "output_tokens": 1_000_000});
+        assert!((anthropic_cost("claude-haiku-5-5", &u).unwrap() - 0.61).abs() < 1e-9);
+        assert!(anthropic_cost("claude-unknown", &u).is_none());
     }
     #[test] fn role_fallback() {
         let cfg = Config::from_str("").unwrap();

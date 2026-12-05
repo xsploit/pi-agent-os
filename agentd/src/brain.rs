@@ -324,8 +324,10 @@ impl Run {
             let mut sys = system_prompt(&role, &memory, &secrets, &self.user, &soul, &skills);
             let people = people_index(&c.call("item.list", json!({"kind": "person", "limit": 500})).await.unwrap_or(json!([])));
             if !people.is_empty() && !browser { sys.push_str(&format!("\n\nPeople in the human's life (read a page with the `people` tool):\n{people}")); }
+            if depth == 0 && !browser && !self.mail { sys.push_str(CONDUCT); }
+            // everything above is the same on every call until the human changes it (cached); what follows changes per task
+            let fixed = sys.len();
             if depth == 0 && !browser && !self.mail {
-                sys.push_str(CONDUCT);
                 // what is connected, so the agent neither asks to connect what is there nor guesses an account
                 let accounts = match c.call("account.list", json!({})).await {
                     Ok(v) => { let rows: Vec<String> = v.as_array().into_iter().flatten().filter(|a| !["chatgpt", "composio"].contains(&a["kind"].as_str().unwrap_or("")))
@@ -362,7 +364,8 @@ impl Run {
                 sys.push_str("\n\nYou are the BROWSER AGENT. Only you drive the browser. Work from the numbered element snapshot: open, read, click/type by [ref], re-snapshot after each action. Never type payment card numbers. Sign-ins: type placeholders like {{secret:NAME_USER}} and {{secret:NAME_PASS}} when the assignment gives them. Without them, or at a one-time code, a puzzle or a 'prove you are human' step, stop and say what is needed; the human can also take over the live screen (Screen > Take over) and sign in themselves. Never create an account unless the assignment says so. If you hit a decision you cannot make (which item, a login code, an ambiguous choice), stop and reply starting with QUESTION:. Otherwise end with a concise report of what you found or did, including URLs.");
             }
             let mut role = role;
-            let mut messages = vec![json!({"role": "system", "content": sys})];
+            let (fixed, changing) = sys.split_at(fixed);
+            let mut messages = vec![json!({"role": "system", "content": fixed}), json!({"role": "system", "content": changing.trim_start()})];
             if depth == 0 && self.with_history {
                 let rows = c.call("chat.messages", json!({"chat": self.chat, "limit": 13})).await.unwrap_or(json!([]));
                 messages.extend(history(&rows, &self.task_id));
