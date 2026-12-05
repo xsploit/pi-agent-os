@@ -306,7 +306,7 @@ const server = createServer(async (request,response) => {
     if (url.pathname === '/sw.js') {
       return send(response,200,'text/javascript; charset=utf-8',await readFile(new URL('../../agentd/web/sw.js',import.meta.url)));
     }
-    if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png') {
+    if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png' || /^\/mascot\/[a-z]+\.png$/.test(url.pathname)) {
       return send(response,200,'image/png',await readFile(new URL('../../agentd/web' + url.pathname,import.meta.url)));
     }
     if (url.pathname === '/manifest.webmanifest') {

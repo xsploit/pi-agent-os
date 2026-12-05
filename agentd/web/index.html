@@ -113,7 +113,7 @@ header{border:0;padding:24px clamp(16px,4vw,44px) 8px}
 main.chat{position:relative} main.chat header{position:absolute;inset:0 0 auto;z-index:1;padding:12px 16px;pointer-events:none;background:linear-gradient(#181819 25%,#18181900)}
 main.chat header>*{pointer-events:auto} main.chat h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 main.chat #tools{flex:1;justify-content:space-between} main.chat #tools button{background:#2e2e30;min-height:40px}
-main.chat #page{padding-top:72px}
+main.chat #page{padding-top:104px}
 main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-width:768px;margin:auto}
 #composer{border:0;padding-top:4px;padding-bottom:16px}
 .compose{background:#303032;border-radius:28px;padding:8px} .compose button{background:transparent;width:40px;height:40px;padding:0;display:grid;place-items:center}
@@ -121,6 +121,8 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .bubble{max-width:min(92%,620px);padding:14px 16px} .bubble ul,.bubble ol{margin:8px 0;padding-left:26px} .bubble li+li{margin-top:6px}
 .turn time{padding:10px 0}
 .quick{background:transparent;border:1px dashed #5a5a5e;border-radius:10px;padding:10px 12px}
+.quick.picked{border:2px solid #e8e8ea;font-weight:650;display:flex;justify-content:space-between;align-items:center;gap:10px;opacity:1} .quick.picked::after{content:'✓';display:grid;place-items:center;width:22px;height:22px;flex:none;border-radius:50%;background:#e8e8ea;color:#181819;font-size:13px;font-weight:800}
+.quick.faded{opacity:.4} .quick:disabled{cursor:default}
 .bubble{position:relative} .react{background:transparent;padding:2px 6px;color:var(--muted);min-height:28px} .react[aria-pressed=false]:not(:focus-visible){position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%)} .react[aria-pressed=true]{color:#ff5a5f}
 .approval{border:1px solid #3a3a3d;border-radius:20px;background:#222224;max-width:620px} .approval .row button{background:#3a3a3d} .approval .row button:first-child{background:#0074e8}
 .item{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:2px 14px;align-items:start;padding:10px 0;position:relative;overflow-wrap:anywhere}
@@ -146,10 +148,13 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .soul,.soul:hover{background:radial-gradient(circle at 80% 70%,#e2566b,#b3202f 45%,#8c1626)} .memory,.memory:hover{background:radial-gradient(circle at 80% 60%,#5d72e8,#2b2fb4 45%,#23298a)}
 .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))} .grid .card{padding:0;overflow:visible;border-radius:18px} .grid .preview{min-height:140px;border-radius:17px 17px 0 0;font-size:44px;margin:0} .grid .item{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;margin:0} .grid .sub{grid-column:1}
 .tabsrow button[aria-pressed=true]{background:#48484b}
-main.chat #tools{position:relative} main.chat .who{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100% - 136px)} .menu-glyph{font-size:22px;line-height:1}
-.who{display:flex;align-items:center;gap:10px;background:transparent!important;border:0;padding:2px 8px;min-width:0;max-width:52vw;text-align:left}
-.who-face .avatar{width:38px;height:38px;font-size:20px} .who-words{display:grid;line-height:1.2;min-width:0} .who-words b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.who-words small{font-size:.78rem} .who-words .busy{color:#7fb6ff}
+main.chat #tools{position:relative} main.chat .who{position:absolute;left:50%;top:0;transform:translateX(-50%);max-width:calc(100% - 136px)} .menu-glyph{font-size:22px;line-height:1}
+.who{display:flex;flex-direction:column;align-items:center;background:transparent!important;border:0;padding:0;min-width:0;max-width:52vw;min-height:0!important}
+.who-face{display:block;width:58px;height:58px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 3px #181819} .who-face .avatar{width:100%;height:100%;font-size:30px}
+.who-words{position:relative;margin-top:-10px;display:grid;justify-items:center;line-height:1.25;min-width:0;max-width:100%;padding:5px 14px;border-radius:16px;background:#2e2e30;box-shadow:0 2px 8px #0006}
+.who-words b{font-size:.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%} .who-words small{font-size:.75rem;color:#c8c8cc;white-space:nowrap} .who-words .asking{color:#4ea1ff}
+.bubble.user{position:relative} .bubble.user:has(.ack){margin-bottom:10px} .ack{position:absolute;left:-8px;bottom:-12px;font-size:14px;line-height:1;padding:4px 5px;border-radius:999px;background:#2e2e30;box-shadow:0 0 0 2px #181819;animation:pop .25s ease-out}
+@keyframes pop{from{transform:scale(.3);opacity:0}to{transform:scale(1);opacity:1}}
 #stop{background:#0074e8;border-color:var(--blue);width:44px;height:44px;display:grid;place-items:center;padding:0;flex:none} #stop[hidden]{display:none} #stop i{width:14px;height:14px;border-radius:3px;background:#fff}
 .made{display:flex;gap:14px;align-items:center;width:min(100%,520px);margin:6px 0 0;padding:14px 16px;border-radius:22px;background:var(--raised);border:1px solid var(--line);text-align:left;color:inherit}
 .made-icon{font-size:30px;line-height:1;flex:none} .made-words{display:grid;gap:3px;min-width:0;flex:1} .made-words b{font-weight:650;overflow-wrap:anywhere} .made-words b::first-letter,.made-words small::first-letter{text-transform:uppercase}
@@ -561,15 +566,22 @@ function remove(label, method, params, refresh) {
     if (confirm(label + '?')) await change(method, params, refresh);
   }, 'danger');
 }
-function avatar() {
+function avatar(mood = 'idle') {
   const value = state.profile.avatar;
+  if (!value) {
+    // no face chosen: the raspberry, in the mood of the moment
+    const img = el('img', 'avatar mascot');
+    img.src = '/mascot/' + mood + '.png';
+    img.alt = '';
+    return img;
+  }
   if (typeof value === 'string' && /^data:image\/(png|jpeg|gif|webp|avif);base64,[a-z0-9+/=]+$/i.test(value)) {
     const img = el('img', 'avatar');
     img.src = value;
     img.alt = '';
     return img;
   }
-  return el('span', 'avatar', value && !String(value).startsWith('data:') ? String(value).slice(0, 16) : '◈');
+  return el('span', 'avatar', !String(value).startsWith('data:') ? String(value).slice(0, 16) : '◈');
 }
 function profileName() { return state.profile.name || 'Tuse'; }
 function drawProfileHead() {
@@ -665,7 +677,7 @@ async function loadChat() {
     state.approvals = new Map(approvals.value.map(entry => [entry.id, {...state.approvals.get(entry.id), ...entry}]));
   } else notice(target, approvals.reason);
   if (messages.status === 'fulfilled') {
-    const turns = messages.value.map(task => taskTurn(task, open));
+    const turns = messages.value.map((task, index, all) => taskTurn(task, open, all[index + 1]));
     target.append(...turns);
     if (!turns.length) target.append(el('p', 'muted', chat === 'main' ? 'Send a message to begin.' : 'Start a side chat'));
   } else notice(target, messages.reason);
@@ -683,7 +695,7 @@ async function loadChat() {
   drawWho();
   drawComposer();
 }
-function taskTurn(task, open) {
+function taskTurn(task, open, next) {
   state.tasks.set(task.id, {...state.tasks.get(task.id), ...task, chat_id:state.chat});
   const turn = el('article', 'turn');
   turn.id = 'turn-' + task.id;
@@ -692,6 +704,13 @@ function taskTurn(task, open) {
     const user = el('div', 'bubble user');
     if (task.prompt) user.append(el('p', 'copy', task.prompt));
     for (const file of task.attachments || []) user.append(fileButton(file));
+    // a thumbs up once the Pi has picked the message up (it is no longer waiting in line)
+    if (task.status && task.status !== 'queued' && task.status !== 'cancelled') {
+      const ack = el('span', 'ack', '👍');
+      ack.setAttribute('role', 'img');
+      ack.setAttribute('aria-label', profileName() + ' got this');
+      user.append(ack);
+    }
     turn.append(user);
   }
   const working = !['done','failed','cancelled','blocked'].includes(task.status);
@@ -702,8 +721,17 @@ function taskTurn(task, open) {
     const result = el('div');
     renderResult(result, task.result);
     bubble.append(result);
+    // once you answer, the one you picked is ticked and the rest fade; only the latest question can be tapped
+    const said = next ? String(next.prompt || '').trim().toLowerCase() : null;
     for (const choice of task.options?.length ? task.options : state.options.get(task.id) || []) {
-      bubble.append(button(choice, () => submit(choice, []), 'quick'));
+      const picked = said !== null && said === String(choice).trim().toLowerCase();
+      const option = button(choice, () => submit(choice, []), 'quick' + (picked ? ' picked' : said !== null ? ' faded' : ''));
+      if (said !== null) {
+        option.disabled = true;
+        option.dataset.unavailable = 'true';
+        option.setAttribute('aria-pressed', String(picked));
+      }
+      bubble.append(option);
     }
     const react = button(task.reaction ? '♥' : '♡', () => change('task.react', {id:task.id, reaction:task.reaction ? '' : 'heart'}), 'react');
     react.setAttribute('aria-label', task.reaction ? 'Clear reaction' : 'React with heart');
@@ -897,10 +925,14 @@ function fileButton(file) {
 function drawWho() {
   const who = $('who');
   if (!who) return;
+  const asking = [...state.approvals.values()].some(entry => (state.tasks.get(entry.task_id)?.chat_id || 'main') === state.chat);
   const face = el('span', 'who-face');
-  face.append(avatar());
+  face.append(avatar(asking ? 'asking' : state.chatWorking ? 'working' : state.connected ? 'idle' : 'sleeping'));
   const words = el('span', 'who-words');
-  words.append(el('b', '', profileName()), el('small', state.chatWorking ? 'busy' : 'muted', state.chatWorking ? 'is working' : state.connected ? 'online' : 'offline'));
+  words.append(el('b', '', profileName()));
+  // like a contact: just the name, plus a line only while it is busy or unreachable
+  if (asking) words.append(el('small', 'asking', 'ⓘ Needs approval'));
+  else if (state.chatWorking || !state.connected) words.append(el('small', '', state.chatWorking ? '⚙ is working' : 'offline'));
   who.replaceChildren(face, words);
   who.setAttribute('aria-label', profileName() + (state.chatWorking ? ', working' : '') + '. Open profile');
 }

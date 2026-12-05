@@ -31,6 +31,13 @@ const VOICE_SDK: &str = include_str!("../web/vendor/fish-agent-client.js");
 const SERVICE_WORKER: &str = include_str!("../web/sw.js");
 const ICON_192: &[u8] = include_bytes!("../web/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../web/icon-512.png");
+/// The raspberry character: one picture per mood, shown when no other face is chosen.
+const MASCOT: &[(&str, &[u8])] = &[("idle", include_bytes!("../web/mascot/idle.png")), ("working", include_bytes!("../web/mascot/working.png")),
+    ("asking", include_bytes!("../web/mascot/asking.png")), ("sleeping", include_bytes!("../web/mascot/sleeping.png")),
+    ("thinking", include_bytes!("../web/mascot/thinking.png")), ("happy", include_bytes!("../web/mascot/happy.png"))];
+async fn mascot(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match MASCOT.iter().find(|(n, _)| format!("{n}.png") == name) { Some((_, data)) => png(data), None => StatusCode::NOT_FOUND.into_response() }
+}
 
 fn bearer(h: &HeaderMap) -> String {
     h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string()
@@ -259,7 +266,7 @@ fn router(w: Web) -> Router {
     let mut r = Router::new().route("/", get(ui)).route("/api/rpc", post(rpc).layer(axum::extract::DefaultBodyLimit::max(24 << 20))).route("/api/events", get(events))
         .route("/api/pair", post(pair)).route("/manifest.webmanifest", get(manifest)).route("/icon-192.png", get(|| async { png(ICON_192) }))
         .route("/sw.js", get(|| async { ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-cache")], SERVICE_WORKER) })).route("/icon-512.png", get(|| async { png(ICON_512) }))
-        .route("/.well-known/assetlinks.json", get(assetlinks)).route("/app.apk", get(apk))
+        .route("/mascot/{name}", get(mascot)).route("/.well-known/assetlinks.json", get(assetlinks)).route("/app.apk", get(apk))
         .route("/voice/sdk.js", get(voice_sdk)).route("/oauth/callback", get(oauth_callback)).route("/screen/ws", get(screen_ws)).route("/screen/{*path}", get(screen_file));
     // the coding engines' endpoints are for this device only, never the Tailscale (and Funnel) side
     if !w.trust_tailscale {

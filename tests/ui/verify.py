@@ -77,8 +77,15 @@ with sync_playwright() as pw:
         space.get_by_role('button',name='Checked',exact=True).wait_for()
         page.get_by_role('button',name='Close',exact=True).click()
         page.get_by_role('button',name='Chat',exact=True).click()
-        page.get_by_role('button',name='Draft the checklist',exact=True).click()
+        # a question answered by typing something else: its answers are locked, none ticked
+        old = page.get_by_role('button',name='Draft the checklist',exact=True)
+        assert old.is_disabled() and old.get_attribute('aria-pressed') == 'false'
+        page.fill('#message', 'Draft the checklist')
+        page.keyboard.press('Enter')
         page.get_by_text('Here is a mock reply',exact=False).first.wait_for()
+        # the newest reply's answers can be tapped; the picked one gets the tick
+        page.get_by_role('button',name='Show a shorter version',exact=True).last.click()
+        page.locator('.quick.picked',has_text='Show a shorter version').wait_for()
         with page.expect_download() as download:
             page.get_by_role('button',name='↧ workshop-notes.txt',exact=True).click()
         assert download.value.suggested_filename == 'workshop-notes.txt'
