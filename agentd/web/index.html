@@ -779,9 +779,10 @@ function taskTurn(task, open, next) {
       turn.append(user);
       last = user;
     }
-    // once the Pi has picked the message up: the agent's reaction if it chose one, else a thumbs up
-    if (last && task.status && task.status !== 'queued' && task.status !== 'cancelled') {
-      const ack = el('span', 'ack', String(state.reacts.get(task.id) || task.agent_reaction || '👍').slice(0, 8));
+    // only when the agent chose to react (its react tool); nothing automatic
+    const reacted = state.reacts.get(task.id) || task.agent_reaction;
+    if (last && reacted) {
+      const ack = el('span', 'ack', String(reacted).slice(0, 8));
       ack.setAttribute('role', 'img');
       ack.setAttribute('aria-label', profileName() + ' reacted');
       last.append(ack);
