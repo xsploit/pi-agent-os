@@ -214,6 +214,8 @@ impl Broker {
             if !["goal", "trigger", "hook", "handoff", "mail", "digest"].contains(&s(r, "source")) { r["source"] = json!("human"); }
             r["attachments"] = json!(self.attachments(s(r, "attachments")));
             let opts = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='options' ORDER BY ts DESC LIMIT 1", params![s(r, "id")]);
+            r["made"] = json!(self.store.q("SELECT data FROM task_log WHERE task_id=? AND kind='made' ORDER BY ts LIMIT 10", params![s(r, "id")])
+                .iter().filter_map(|m| serde_json::from_str::<Value>(s(m, "data")).ok()).collect::<Vec<_>>());
             r["options"] = opts.and_then(|o| serde_json::from_str::<Value>(s(&o, "data")).ok()).map(|d| d["choices"].clone()).unwrap_or(json!([]));
         }
         rows
@@ -307,7 +309,9 @@ impl Broker {
                 if kind == "secret_request" && !p["data"]["connect"].is_null() && !crate::accounts::connectable(s(&p["data"], "connect")) { bail!("connect must be a service id from Settings > Accounts or an https:// MCP address"); }
                 let status = match kind { "skill" if human => "enabled", "skill" => "draft", "space" => "active", _ => "new" };
                 let data = if p["data"].is_object() { p["data"].clone() } else { json!({}) };
-                json!({"id": self.add_item(kind, s(p, "title"), s(p, "body"), &data, status), "status": status})
+                let id = self.add_item(kind, s(p, "title"), s(p, "body"), &data, status);
+                if brain && ["feed", "idea", "space", "skill"].contains(&kind) { self.card(s(p, "task"), json!({"kind": kind, "id": id, "text": s(p, "title")})); }
+                json!({"id": id, "status": status})
             }
             "item.set" => {
                 let it = self.item(id).context("no such item")?;
@@ -328,6 +332,7 @@ impl Broker {
                 self.store.exec("UPDATE items SET updated=?, title=?, body=?, data=?, status=? WHERE id=?",
                     params![now(), clip(p["title"].as_str().unwrap_or(s(&it, "title")), 300), p["body"].as_str().unwrap_or(s(&it, "body")), data.to_string(), status, id]);
                 self.emit(json!({"event": "item", "id": id, "kind": kind}));
+                if brain { self.card(s(p, "task"), json!({"kind": kind, "id": id, "text": p["title"].as_str().unwrap_or(s(&it, "title")), "updated": true})); }
                 json!({"ok": true, "status": status})
             }
             "item.delete" => {

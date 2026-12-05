@@ -219,6 +219,12 @@ impl Broker {
     }
 
     /// Save a fact; the value it replaces stays in the history with its source.
+    /// A card under the reply of a running task: proof of what it set up or did. Only the broker writes these.
+    pub(crate) fn card(&self, task: &str, made: Value) {
+        if task.is_empty() || !self.running.lock().unwrap().contains(task) { return; }
+        self.store.log(task, "made", &made);
+        self.emit(json!({"event": "task_event", "id": task, "kind": "made", "data": made}));
+    }
     pub fn remember(&self, key: &str, value: &str, source: &Value) {
         if let Some(old) = self.store.one("SELECT value FROM memory WHERE key=?", params![key]) {
             self.store.log("memory", "superseded", &json!({"key": key, "old": old["value"], "new": value, "source": source}));
@@ -399,6 +405,7 @@ impl Broker {
         self.store.audit(task_id, &caller.name(), name, &args, &decision, ok, &text.chars().take(300).collect::<String>());
         if let Some(row) = receipt { self.store.receipt_end(row, ok, unknown, &text); self.inflight.lock().unwrap().remove(&row); }
         self.emit(json!({"event": "tool_done", "task_id": task_id, "tool": name, "ok": ok, "preview": text.chars().take(400).collect::<String>()}));
+        if ok && v.risk != Risk::Read { if let Some(made) = action_card(name, &args) { self.card(task_id, made); } }
         let mut r = json!({"text": text, "ok": ok});
         if let Some((mime, b64)) = out.image { r["image"] = json!({"mime": mime, "data": b64}); }
         Ok(r)
@@ -589,7 +596,7 @@ impl Broker {
             "task.event" => { need(brain)?; let id = p["id"].as_str().context("id")?;
                 if !self.running.lock().unwrap().contains(id) { bail!("not a running task"); }
                 // the budget is computed from these: only the broker writes them
-                if ["llm", "research", "route", "spent", "claimed"].contains(&p["kind"].as_str().unwrap_or("")) { bail!("that event kind is written by the system"); }
+                if ["llm", "research", "route", "spent", "claimed", "made"].contains(&p["kind"].as_str().unwrap_or("")) { bail!("that event kind is written by the system"); }
                 if p["data"].to_string().len() > 16_000 { bail!("event too large"); }
                 self.store.log(id, p["kind"].as_str().unwrap_or("note"), &p["data"]);
                 self.emit(json!({"event": "task_event", "id": id, "kind": p["kind"], "data": p["data"]})); json!({"ok": true}) }
@@ -665,6 +672,8 @@ impl Broker {
                 self.store.exec("INSERT INTO goals(id,created,text,status,every_s,at_hhmm,allow_actions,parent,once_at,last_run) VALUES(?,?,?,'active',?,?,?,?,?,?)",
                     params![id, now(), p["text"].as_str().context("text")?, every, at, allow as i64, parent, once, if every > 0 { now() } else { 0.0 }]);
                 self.emit(json!({"event": "goal", "id": id}));
+                // the chat shows what the agent just set up as a card under its reply
+                if brain { self.card(p["task"].as_str().unwrap_or(""), json!({"kind": "goal", "id": id, "text": p["text"], "every_s": every, "at": at, "once_at": once})); }
                 json!({"id": id, "allow_actions": allow})
             }
             "goal.list" => json!(self.store.q("SELECT * FROM goals ORDER BY created", params![])),
@@ -682,7 +691,9 @@ impl Broker {
             "memory.set" => { need(brain || human)?;
                 let k = p["key"].as_str().context("key")?;
                 if k.len() > 200 || p["value"].as_str().unwrap_or("").len() > 4000 { bail!("memory entry too large"); }
-                self.remember(k, p["value"].as_str().unwrap_or(""), &p["source"]); json!({"ok": true}) }
+                self.remember(k, p["value"].as_str().unwrap_or(""), &p["source"]);
+                if brain { self.card(p["source"].as_str().unwrap_or(""), json!({"kind": "memory", "text": k})); }
+                json!({"ok": true}) }
             "memory.delete" => { need(brain || human)?; self.store.mem_del(p["key"].as_str().unwrap_or("")); json!({"ok": true}) }
             "memory.history" => json!(self.store.q("SELECT ts,data FROM task_log WHERE task_id='memory' ORDER BY ts DESC LIMIT 50", params![])),
             "audit.tail" => json!(self.store.q("SELECT * FROM audit ORDER BY ts DESC LIMIT ?", params![p["limit"].as_i64().unwrap_or(50).clamp(1, 1000)])),
@@ -691,6 +702,25 @@ impl Broker {
             _ => self.handle_life(caller, method, &p).await?,
         })
     }
+}
+
+/// The card for an action that changed or sent something. Small steps (clicks, keys, shell) get none.
+fn action_card(name: &str, a: &Value) -> Option<Value> {
+    let g = |k: &str| a[k].as_str().unwrap_or("").chars().take(120).collect::<String>();
+    let host = || reqwest::Url::parse(&g("url")).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    let text = match name {
+        "write_file" => format!("Saved {}", g("path")),
+        "connector" => format!("{} in {}", g("method").replace(['_', '.'], " "), g("service")),
+        "http_request" => format!("Sent a request to {}", host()),
+        "app" => format!("{} app {}", g("action"), g("name")),
+        "launch_app" => format!("Opened {}", if g("name").is_empty() { g("app") } else { g("name") }),
+        "service" => format!("{} {}", g("action"), g("name")),
+        "packages" => format!("{} {}", g("action"), a["names"].as_array().map(|n| n.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| g("name"))),
+        "kill_process" => "Stopped a program".into(),
+        "network" | "audio" | "power" | "pi_hardware" => format!("Changed {} settings", name.replace('_', " ")),
+        _ => return None,
+    };
+    Some(json!({"kind": "action", "tool": name, "text": text.trim()}))
 }
 
 // ------------------------------------------------------------------ socket
@@ -838,6 +868,25 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         let row = b.store.one("SELECT * FROM goals WHERE id=?", params![o["id"].as_str().unwrap()]).unwrap();
         assert!(row["once_at"].as_f64().unwrap() > now() && row["every_s"] == 0);
         assert!(!crate::events::due(&row, now(), "09:00"));
+        // what a running task sets up is shown under its reply; others leave no card, and the agent cannot fake one
+        b.running.lock().unwrap().insert("t-made".into());
+        let m = b.handle(&Caller::Brain, "goal.add", json!({"task": "t-made", "text": "remind about the oil change", "once_at": "2099-01-05T11:00"})).await.unwrap();
+        b.handle(&Caller::Brain, "goal.add", json!({"task": "t-gone", "text": "x", "every_s": 600})).await.unwrap();
+        let made = b.store.q("SELECT task_id,data FROM task_log WHERE kind='made'", params![]);
+        assert_eq!(made.len(), 1, "{made:?}");
+        let data: Value = serde_json::from_str(made[0]["data"].as_str().unwrap()).unwrap();
+        assert_eq!((made[0]["task_id"].as_str(), data["id"].as_str(), data["text"].as_str()), (Some("t-made"), m["id"].as_str(), Some("remind about the oil change")));
+        assert!(data["once_at"].as_f64().unwrap() > now());
+        assert!(b.handle(&Caller::Brain, "task.event", json!({"id": "t-made", "kind": "made", "data": {"text": "fake"}})).await.is_err());
+        // a saved memory, a new space and a real action get cards too; reading and small steps do not
+        b.handle(&Caller::Brain, "memory.set", json!({"key": "car", "value": "2014 Civic", "source": "t-made"})).await.unwrap();
+        b.handle(&Caller::Brain, "item.add", json!({"task": "t-made", "kind": "space", "title": "Oil log", "body": "<p>hi</p>"})).await.unwrap();
+        let kinds: Vec<String> = b.store.q("SELECT data FROM task_log WHERE task_id='t-made' AND kind='made' ORDER BY ts", params![]).iter()
+            .map(|r| serde_json::from_str::<Value>(r["data"].as_str().unwrap()).unwrap()["kind"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds, ["goal", "memory", "space"]);
+        assert_eq!(action_card("connector", &json!({"service": "gmail", "method": "send_email"})).unwrap()["text"], "send email in gmail");
+        assert_eq!(action_card("write_file", &json!({"path": "/home/agent/oil.md"})).unwrap()["text"], "Saved /home/agent/oil.md");
+        for quiet in ["shell", "browser_click", "read_file", "ui_act"] { assert!(action_card(quiet, &json!({})).is_none(), "{quiet}"); }
     }
     #[test] fn peers() {
         // the agent uid is always brain; an unknown non-root user without agentctl gets brain rights

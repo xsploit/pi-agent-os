@@ -506,7 +506,7 @@ impl Run {
                 "goal" => {
                     let Ok(mut c) = self.client().await else { return text("broker unavailable".into()) };
                     let r = match args["action"].as_str().unwrap_or("list") {
-                        "add" => c.call("goal.add", json!({"text": args["text"], "every_s": args["every_minutes"].as_i64().unwrap_or(0) * 60, "at": args["at"], "once_at": args["once_at"]})).await,
+                        "add" => c.call("goal.add", json!({"task": self.task_id, "text": args["text"], "every_s": args["every_minutes"].as_i64().unwrap_or(0) * 60, "at": args["at"], "once_at": args["once_at"]})).await,
                         "list" => c.call("goal.list", json!({})).await,
                         a => { let st = match a { "pause" => "paused", "resume" => "active", _ => "done" };
                                c.call("goal.set", json!({"id": args["id"], "status": st})).await }
@@ -557,12 +557,12 @@ impl Run {
                 self.event("options", json!({"choices": choices})).await;
                 "shown under your final message".into()
             }
-            "post" => c.call("item.add", json!({"kind": if g("kind") == "idea" { "idea" } else { "feed" }, "title": g("title"), "body": g("body"),
+            "post" => c.call("item.add", json!({"task": self.task_id, "kind": if g("kind") == "idea" { "idea" } else { "feed" }, "title": g("title"), "body": g("body"),
                 "data": {"icon": g("icon"), "why": g("why"), "url": g("url"), "prompt": g("prompt")}})).await?.to_string(),
             "space" => match g("action") {
-                "create" => c.call("item.add", json!({"kind": "space", "title": g("title"), "body": g("html"), "data": {"icon": g("icon")}})).await?,
+                "create" => c.call("item.add", json!({"task": self.task_id, "kind": "space", "title": g("title"), "body": g("html"), "data": {"icon": g("icon")}})).await?,
                 "update" => {
-                    let mut p = json!({"id": g("id")});
+                    let mut p = json!({"id": g("id"), "task": self.task_id});
                     if a["title"].is_string() { p["title"] = a["title"].clone(); }
                     if a["html"].is_string() { p["body"] = a["html"].clone(); }
                     if a["icon"].is_string() { p["data"] = json!({"icon": a["icon"]}); }
@@ -573,11 +573,11 @@ impl Run {
             }.to_string(),
             "skill" => match g("action") {
                 "save" if !g("id").is_empty() => {
-                    let mut p = json!({"id": g("id"), "body": g("body")});
+                    let mut p = json!({"id": g("id"), "body": g("body"), "task": self.task_id});
                     if a["description"].is_string() { p["data"] = json!({"description": a["description"]}); }
                     c.call("item.set", p).await?
                 }
-                "save" => c.call("item.add", json!({"kind": "skill", "title": g("name"), "body": g("body"), "data": {"description": g("description"), "learned": true}})).await?,
+                "save" => c.call("item.add", json!({"task": self.task_id, "kind": "skill", "title": g("name"), "body": g("body"), "data": {"description": g("description"), "learned": true}})).await?,
                 "read" => {
                     let k = c.call("item.get", json!({"id": g("id")})).await?;
                     if k["kind"] != "skill" || k["status"] != "enabled" { anyhow::bail!("that skill is not enabled by the human"); }

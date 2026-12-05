@@ -65,7 +65,7 @@ header{padding:14px clamp(14px,3vw,32px);border-bottom:1px solid var(--line)}
 #recorder .stop::before{content:'';width:13px;height:13px;border-radius:3px;background:#eee}
 #composer{border-top:1px solid var(--line);padding:12px clamp(14px,4vw,44px)}
 #composer .content{gap:7px}
-.compose{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px;background:#222224;padding:5px}
+.compose{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:6px;background:#222224;padding:5px}
 .compose textarea{background:none;border:0;resize:vertical;max-height:25dvh;min-height:40px}
 .turn{display:grid;gap:9px} .turn time{text-align:center}
 .bubble{border-radius:20px;background:#222224;padding:12px 16px;width:fit-content;max-width:92%;overflow-wrap:anywhere}
@@ -98,6 +98,8 @@ dialog::backdrop{background:#0009} dialog textarea,dialog input:not([type=checkb
  dialog.drawer{left:0;width:min(380px,100vw)}
  nav{grid-row:2;display:flex;align-items:center;justify-content:space-around;border:0;border-top:1px solid var(--line);padding:4px 2px calc(4px + env(safe-area-inset-bottom))}
  #links{display:flex;justify-content:space-around;flex:1;padding:3px;gap:2px} #links hr{display:none}
+ /* the phone bar keeps the main pages; profile is the face at the top of the chat, search and spaces are in the Chats menu */
+ nav #avatar,#links [data-page=Search],#links [data-pin],#create-space{display:none}
  nav .icon-button{width:34px;height:40px} #profile{position:fixed;inset:0;width:auto;background:#181819;z-index:2}
  #page{padding-block:12px}.bubble{max-width:96%;padding:9px 12px}.turn{gap:6px}.content{gap:10px}.approval{padding:12px}.approval button{padding:6px 9px}
 }
@@ -119,7 +121,7 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .bubble{max-width:min(92%,620px);padding:14px 16px} .bubble ul,.bubble ol{margin:8px 0;padding-left:26px} .bubble li+li{margin-top:6px}
 .turn time{padding:10px 0}
 .quick{background:transparent;border:1px dashed #5a5a5e;border-radius:10px;padding:10px 12px}
-.react{background:transparent;padding:2px 6px;color:var(--muted);min-height:28px} .react[aria-pressed=true]{color:#ff5a5f}
+.bubble{position:relative} .react{background:transparent;padding:2px 6px;color:var(--muted);min-height:28px} .react[aria-pressed=false]:not(:focus-visible){position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%)} .react[aria-pressed=true]{color:#ff5a5f}
 .approval{border:1px solid #3a3a3d;border-radius:20px;background:#222224;max-width:620px} .approval .row button{background:#3a3a3d} .approval .row button:first-child{background:#0074e8}
 .item{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:2px 14px;align-items:start;padding:10px 0;position:relative;overflow-wrap:anywhere}
 .item>.lead{grid-row:span 3;width:40px;height:40px;display:grid;place-items:center;font-size:24px;border-radius:12px}
@@ -144,6 +146,13 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .soul,.soul:hover{background:radial-gradient(circle at 80% 70%,#e2566b,#b3202f 45%,#8c1626)} .memory,.memory:hover{background:radial-gradient(circle at 80% 60%,#5d72e8,#2b2fb4 45%,#23298a)}
 .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))} .grid .card{padding:0;overflow:visible;border-radius:18px} .grid .preview{min-height:140px;border-radius:17px 17px 0 0;font-size:44px;margin:0} .grid .item{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;margin:0} .grid .sub{grid-column:1}
 .tabsrow button[aria-pressed=true]{background:#48484b}
+.who{display:flex;align-items:center;gap:10px;background:transparent!important;border:0;padding:2px 8px;min-width:0;max-width:52vw;text-align:left}
+.who-face .avatar{width:38px;height:38px;font-size:20px} .who-words{display:grid;line-height:1.2;min-width:0} .who-words b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who-words small{font-size:.78rem} .who-words .busy{color:#7fb6ff}
+#stop{background:#0074e8;border-color:var(--blue);width:44px;height:44px;display:grid;place-items:center;padding:0;flex:none} #stop[hidden]{display:none} #stop i{width:14px;height:14px;border-radius:3px;background:#fff}
+.made{display:flex;gap:14px;align-items:center;width:min(100%,520px);margin:6px 0 0;padding:14px 16px;border-radius:22px;background:var(--raised);border:1px solid var(--line);text-align:left;color:inherit}
+.made-icon{font-size:30px;line-height:1;flex:none} .made-words{display:grid;gap:3px;min-width:0;flex:1} .made-words b{font-weight:650;overflow-wrap:anywhere} .made-words b::first-letter,.made-words small::first-letter{text-transform:uppercase}
+.made-go{font-size:26px;color:var(--muted);flex:none} button.made:hover{background:#303032}
 .clockfield{display:grid;gap:6px} .clockfield .row{flex-wrap:nowrap;align-items:center} .clockfield select{min-height:44px;font-size:1.1em} .ampm{display:flex;gap:4px;margin-left:auto} .ampm button{min-height:44px;min-width:56px;font-weight:600} .ampm button[aria-pressed=true]{background:#0074e8;color:#fff;border-color:var(--blue)}
 .perm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center} .perm select{padding:4px 8px}
 @media(max-width:720px){header{padding:16px 14px 4px} nav .icon-button svg{width:21px;height:21px} #composer{padding-bottom:8px} .big{width:112px;height:112px}}
@@ -165,6 +174,7 @@ a.button{display:inline-block;padding:8px 14px;border-radius:999px;background:#0
         <input id="files" type="file" multiple hidden>
         <textarea id="message" rows="1" placeholder="Message" aria-label="Message"></textarea>
         <button id="send" type="button" class="pill" aria-label="Dictate">🎙</button>
+        <button id="stop" type="button" class="pill" aria-label="Stop what it is doing" hidden></button>
       </div>
     </div></form>
   </main>
@@ -184,7 +194,7 @@ const state = {
   token: readToken(), stream: null, retry: 1000, connected: false,
   page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
   profile: {}, library: 'Spaces', attachments: [], drafts: new Map(), approvals: new Map(),
-  steps: new Map(), waiting: new Set(), spent: new Map(), events: [], tasks: new Map(), options: new Map(), chatVersion: 0,
+  steps: new Map(), waiting: new Set(), spent: new Map(), events: [], tasks: new Map(), options: new Map(), made: new Map(), chatVersion: 0,
   screen: 'browser', busy: false, uploads: 0, briefings: [], recognition: null, call: null, voice: '', previousFocus: null
 };
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -569,6 +579,7 @@ function drawProfileHead() {
   const status = el('p', state.connected ? 'connected' : '', state.connected ? 'Connected' : 'Disconnected');
   status.setAttribute('role', 'status');
   $('profile-head').replaceChildren(big, el('h2', '', profileName()), status);
+  drawWho();
 }
 async function loadProfile() {
   await section($('profile-head'), 'profile.get', {}, profile => {
@@ -607,6 +618,12 @@ function selectPage(name) {
   tools.replaceChildren();
   if (name === 'Chat') {
     tools.append(button('☰ Chats', openChats, 'pill'));
+    const who = el('button', 'who');
+    who.id = 'who';
+    who.type = 'button';
+    who.onclick = () => setProfile(!state.profileOpen);
+    tools.append(who);
+    drawWho();
     const call = iconButton('Call', openCall);
     if (!voiceSupported() && !navigator.mediaDevices) {
       call.dataset.unavailable = 'true';
@@ -642,6 +659,7 @@ async function loadChat() {
   const secureCards = new Map([...target.querySelectorAll('[data-secret-request]')].map(node => [node.dataset.secretRequest, node]));
   const open = new Set([...target.querySelectorAll('details[open][data-key]')].map(node => node.dataset.key));
   target.replaceChildren();
+  state.chatWorking = null;
   if (approvals.status === 'fulfilled') {
     state.approvals = new Map(approvals.value.map(entry => [entry.id, {...state.approvals.get(entry.id), ...entry}]));
   } else notice(target, approvals.reason);
@@ -661,6 +679,8 @@ async function loadChat() {
   } else notice(target, requests.reason);
   if (drafts.status === 'fulfilled' && chat === 'main') target.append(...drafts.value.filter(item => item.status === 'new').map(textDraft));
   if (nearEnd) page.scrollTop = page.scrollHeight;
+  drawWho();
+  drawComposer();
 }
 function taskTurn(task, open) {
   state.tasks.set(task.id, {...state.tasks.get(task.id), ...task, chat_id:state.chat});
@@ -688,7 +708,15 @@ function taskTurn(task, open) {
     react.setAttribute('aria-label', task.reaction ? 'Clear reaction' : 'React with heart');
     react.setAttribute('aria-pressed', String(Boolean(task.reaction)));
     bubble.append(react);
+    // double-tap a reply to heart it; the heart shows once it is set
+    bubble.ondblclick = event => { if (!event.target.closest('button,a')) react.click(); };
     turn.append(bubble);
+  }
+  const made = [...(task.made || []), ...(state.made.get(task.id) || [])];
+  const seen = new Set();
+  for (const entry of made) {
+    const key = JSON.stringify(entry);
+    if (!seen.has(key)) { seen.add(key); turn.append(madeCard(entry)); }
   }
   if (working && !task.result && task.status !== 'approval') {
     state.waiting.add(task.id);
@@ -698,12 +726,45 @@ function taskTurn(task, open) {
     dots.append(el('i'), el('i'), el('i'));
     turn.append(dots);
   }
-  if (working) turn.append(workStatus(task, open));
+  if (working) {
+    // waiting for your OK is not working; the approval card says so
+    if (task.status !== 'approval') state.chatWorking = task.id;
+    turn.append(workStatus(task, open));
+  }
   else if (task.status !== 'done') turn.append(el('p', 'small muted', task.status));
   for (const approval of state.approvals.values()) {
     if (approval.task_id === task.id) turn.append(approvalCard(approval, open));
   }
   return turn;
+}
+// proof of what the agent set up or did; the Pi writes these, the agent cannot
+function madeCard(made) {
+  const every = seconds => seconds % 86400 === 0 ? (seconds === 86400 ? 'Every day' : 'Every ' + seconds / 86400 + ' days')
+    : seconds % 3600 === 0 ? (seconds === 3600 ? 'Every hour' : 'Every ' + seconds / 3600 + ' hours') : 'Every ' + Math.round(seconds / 60) + ' min';
+  const clock = value => new Date('2000-01-01T' + value).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true});
+  const tools = {connector:'🔗', http_request:'🌐', write_file:'📄', app:'🧩', launch_app:'🖥️', service:'⚙️', packages:'📦', kill_process:'⛔', network:'📶', audio:'🔊', power:'🔌', pi_hardware:'🍓'};
+  let icon = '✅', kind = 'Done', when = '', open = null;
+  // a reminder is stored as an instruction to the agent; the card shows only the thing to do
+  const text = String(made.text || '').replace(/\s+/g, ' ').trim().replace(/^remind (the user|me|them|him|her) (to|about) /i, '');
+  switch (made.kind) {
+    case 'goal':
+      if (made.once_at) { icon = '⏰'; kind = 'Reminder'; when = time(made.once_at, {weekday:'long', month:'short', day:'numeric', hour:'numeric', minute:'2-digit', hour12:true}); }
+      else { icon = '🔁'; kind = 'Goal'; when = made.at ? 'Every day at ' + clock(made.at) : made.every_s ? every(made.every_s) : 'Tracked'; }
+      open = () => selectPage('Goals'); break;
+    case 'memory': icon = '🧠'; kind = 'Remembered'; open = () => { state.panel = 'Identity'; setProfile(true); }; break;
+    case 'feed': icon = '📰'; kind = 'Posted to your feed'; open = () => selectPage('Feed'); break;
+    case 'idea': icon = '💡'; kind = 'New idea'; open = () => selectPage('Ideas'); break;
+    case 'space': icon = '◈'; kind = made.updated ? 'Updated a space' : 'Built a space'; open = () => openSpace(made.id); break;
+    case 'skill': icon = '📘'; kind = 'Playbook saved · needs your OK'; open = () => { state.library = 'Skills'; selectPage('Library'); }; break;
+    case 'action': icon = tools[made.tool] || '✅'; kind = 'Done'; break;
+  }
+  const card = el(open ? 'button' : 'div', 'made');
+  if (open) { card.type = 'button'; card.onclick = open; }
+  const words = el('span', 'made-words');
+  words.append(el('b', '', text.length > 90 ? text.slice(0, 89) + '…' : text || kind), el('small', 'muted', [kind, when].filter(Boolean).join(' · ')));
+  card.append(el('span', 'made-icon', icon), words);
+  if (open) card.append(el('span', 'made-go', '›'));
+  return card;
 }
 function stepLabel(kind, data) {
   if (typeof data === 'string') {
@@ -832,6 +893,16 @@ function fileButton(file) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }, 'pill');
 }
+function drawWho() {
+  const who = $('who');
+  if (!who) return;
+  const face = el('span', 'who-face');
+  face.append(avatar());
+  const words = el('span', 'who-words');
+  words.append(el('b', '', profileName()), el('small', state.chatWorking ? 'busy' : 'muted', state.chatWorking ? 'is working' : state.connected ? 'online' : 'offline'));
+  who.replaceChildren(face, words);
+  who.setAttribute('aria-label', profileName() + (state.chatWorking ? ', working' : '') + '. Open profile');
+}
 function drawComposer() {
   $('attachments').replaceChildren(...state.attachments.map(file => {
     const chip = row(fileButton(file), button('Remove ' + file.name, () => {
@@ -847,6 +918,9 @@ function drawComposer() {
   $('send').setAttribute('aria-label', sending ? 'Send' : 'Record a voice message');
   $('send').disabled = state.busy || state.uploads > 0 || (!sending && !Recognition && !canRecord());
   $('send').title = !sending && !Recognition && !canRecord() ? 'Dictation is unavailable in this browser.' : '';
+  // while it works on something in this chat, one tap stops it
+  $('stop').hidden = !state.chatWorking;
+  $('stop').replaceChildren(el('i'));
 }
 async function upload(files, attach = true) {
   const chat = state.chat;
@@ -2385,6 +2459,8 @@ function handleEvent(entry) {
       }
       // what the task has used so far, shown next to its current step
       if (entry.kind === 'spent') { state.spent.set(id, entry.data || {}); break; }
+      // something it set up or did: shown as a card under its reply
+      if (entry.kind === 'made') { state.made.set(id, [...(state.made.get(id) || []), entry.data || {}].slice(-10)); break; }
       // Fall through for progress steps.
     case 'tool':
     case 'tool_done': {
@@ -2497,6 +2573,12 @@ function bind() {
   $('composer').onsubmit = event => {
     event.preventDefault();
     submitDraft().catch(error => notice($('composer'), error));
+  };
+  $('stop').onclick = async () => {
+    const id = state.chatWorking;
+    if (!id) return;
+    $('stop').disabled = true;
+    try { await change('task.cancel', {id}); } catch (error) { notice($('composer'), error); } finally { $('stop').disabled = false; }
   };
   $('send').onclick = () => {
     if (message.value.trim() || state.attachments.length) $('composer').requestSubmit();

@@ -109,6 +109,12 @@ function submit(params) {
   setTimeout(() => {
     if (task.status !== 'running') return;
     emit('tool_done', {task_id:task.id, tool:step.tool, ok:true, preview:'Done'});
+    // what it set up shows as cards under the reply
+    if (/remind/i.test(task.prompt)) {
+      task.made = [{kind:'goal', id:'goal-oil', text:'Remind the user to book an oil change', every_s:0, at:'', once_at:Date.now()/1000 + 3*86400},
+        {kind:'action', tool:'connector', text:'create event in google calendar'}];
+      for (const data of task.made) emit('task_event', {id:task.id, kind:'made', data});
+    }
     task.options = ['Save this as an idea', 'Show a shorter version'];
     emit('task_event', {id:task.id, kind:'options', data:{choices:task.options}});
     taskStatus(task, 'done', 'Here is a mock reply to your request. The workshop notes are ready to review.');
