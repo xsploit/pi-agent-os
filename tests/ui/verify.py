@@ -17,7 +17,7 @@ with sync_playwright() as pw:
         page.goto('http://127.0.0.1:47803/#token=ui-mock')
         page.locator('.approval').first.wait_for()
         page.get_by_role('button',name='Draft the checklist',exact=True).wait_for()
-        page.get_by_role('button',name='↧ workshop-notes.txt',exact=True).wait_for()
+        page.get_by_role('button',name='Download workshop-notes.txt',exact=True).wait_for()
         page.locator('#page').evaluate('(node) => node.scrollTop = 0')
         page.screenshot(path=out / f'{width}-Chat.png')
         # voice message: trash drops it, stop edits, the arrow sends
@@ -92,7 +92,7 @@ with sync_playwright() as pw:
         page.get_by_role('button',name='Show a shorter version',exact=True).last.click()
         page.locator('.quick.picked',has_text='Show a shorter version').wait_for()
         with page.expect_download() as download:
-            page.get_by_role('button',name='↧ workshop-notes.txt',exact=True).click()
+            page.get_by_role('button',name='Download workshop-notes.txt',exact=True).click()
         assert download.value.suggested_filename == 'workshop-notes.txt'
         page.locator('#files').set_input_files({'name':'demo.txt','mimeType':'text/plain','buffer':b'hello'})
         page.get_by_role('button',name='Remove demo.txt',exact=True).wait_for()

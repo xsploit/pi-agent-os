@@ -216,6 +216,9 @@ impl Broker {
             let opts = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='options' ORDER BY ts DESC LIMIT 1", params![s(r, "id")]);
             r["made"] = json!(self.store.q("SELECT data FROM task_log WHERE task_id=? AND kind='made' ORDER BY ts LIMIT 10", params![s(r, "id")])
                 .iter().filter_map(|m| serde_json::from_str::<Value>(s(m, "data")).ok()).collect::<Vec<_>>());
+            // the emoji the agent tapped on this message, if it chose one
+            r["agent_reaction"] = self.store.one("SELECT data FROM task_log WHERE task_id=? AND kind='react' ORDER BY ts DESC LIMIT 1", params![s(r, "id")])
+                .and_then(|o| serde_json::from_str::<Value>(s(&o, "data")).ok()).and_then(|d| d["emoji"].as_str().and_then(crate::brain::valid_reaction)).map(Value::from).unwrap_or(Value::Null);
             r["options"] = opts.and_then(|o| serde_json::from_str::<Value>(s(&o, "data")).ok()).map(|d| d["choices"].clone()).unwrap_or(json!([]));
         }
         rows
@@ -359,6 +362,8 @@ impl Broker {
                 let meta = json!({"mime": clip(s(p, "mime"), 100), "size": data.len()});
                 self.store.exec("INSERT INTO items VALUES(?,?,?,'file',?,'',?,'new')", params![id, now(), now(), name, meta.to_string()]);
                 self.emit(json!({"event": "item", "id": id, "kind": "file"}));
+                // a file the agent made is handed over under its reply
+                if brain { self.card(s(p, "task"), json!({"kind": "file", "id": id, "name": name, "mime": meta["mime"], "size": meta["size"]})); }
                 json!({"id": id, "name": name})
             }
             "file.get" => {

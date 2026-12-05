@@ -148,6 +148,25 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .soul,.soul:hover{background:radial-gradient(circle at 80% 70%,#e2566b,#b3202f 45%,#8c1626)} .memory,.memory:hover{background:radial-gradient(circle at 80% 60%,#5d72e8,#2b2fb4 45%,#23298a)}
 .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))} .grid .card{padding:0;overflow:visible;border-radius:18px} .grid .preview{min-height:140px;border-radius:17px 17px 0 0;font-size:44px;margin:0} .grid .item{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px;margin:0} .grid .sub{grid-column:1}
 .tabsrow button[aria-pressed=true]{background:#48484b}
+.file-card{position:relative;display:inline-flex;max-width:min(100%,300px);margin:4px 0}
+.file-open{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:8px 12px 8px 8px;border-radius:14px;background:#2a2a2c;border:1px solid var(--line);text-align:left;color:inherit}
+.file-open:hover{background:#333336} .file-badge{flex:none;display:grid;place-items:center;width:40px;height:46px;border-radius:8px;color:#fff;font:700 .7rem/1 ui-sans-serif,system-ui;letter-spacing:.04em}
+.file-words{display:grid;min-width:0;line-height:1.25} .file-words b{font-weight:600;font-size:.92rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .file-words small{color:var(--muted);font-size:.78rem}
+.file-image .file-open{flex-direction:column;align-items:stretch;padding:0;overflow:hidden;gap:0} .file-image img{display:block;width:100%;max-height:260px;object-fit:cover;background:#1f1f21}
+.file-image .file-badge{display:none} .file-image .file-words{padding:6px 10px 8px}
+.bubble.user .file-open{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.18)} .bubble.user .file-words small{color:rgba(255,255,255,.75)}
+.attach-menu{position:absolute;left:12px;bottom:calc(100% - 4px);z-index:3;display:grid;gap:2px;padding:8px;min-width:200px;border-radius:20px;background:#2c2c2e;box-shadow:0 10px 30px #000a}
+.attach-item{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px;background:transparent;border:0;color:inherit;font-size:1.05rem;text-align:left}
+.attach-item:hover,.attach-item:focus-visible{background:#3a3a3d} .attach-item svg{width:24px;height:24px}
+#composer{position:relative}
+.sent-media{position:relative;align-self:flex-end;justify-self:end;margin-left:auto;display:grid;gap:6px;justify-items:end;max-width:min(78%,360px);margin-bottom:10px}
+.sent-media .file-card{max-width:100%;margin:0} .sent-media .file-open{border:0;background:none;border-radius:20px} .sent-media .file-words{display:none}
+.sent-media .file-image img{max-height:440px;border-radius:20px}
+.sent-media .ack{left:auto;right:10px;bottom:-12px}
+.image-view{display:block;width:100%;max-height:72dvh;object-fit:contain;border-radius:12px;background:#111}
+.file-remove{position:absolute;top:-7px;right:-7px;width:24px;height:24px;min-height:0;padding:0;border-radius:50%;background:#48484b;color:#fff;border:2px solid #181819;font-size:15px;line-height:1;display:grid;place-items:center}
+#attachments{flex-wrap:nowrap;overflow-x:auto;gap:10px;padding:8px 4px 2px} #attachments .file-card{flex:none;width:220px;margin:0}
+#attachments .file-image{width:112px} #attachments .file-image .file-words{display:none} #attachments .file-image img{height:112px;max-height:none;border-radius:14px}
 .setup{position:fixed;inset:0;z-index:5;background:#181819;display:flex;flex-direction:column;padding:calc(18px + env(safe-area-inset-top)) 20px calc(16px + env(safe-area-inset-bottom));overflow:auto}
 .setup-body{flex:1;display:flex;flex-direction:column;gap:12px;width:100%;max-width:520px;margin:0 auto;padding-top:8px}
 .setup-body h1{font-size:1.7rem;margin:4px 0 0} .setup-body h2{font-size:1.4rem;margin:4px 0 0}
@@ -208,7 +227,7 @@ const state = {
   token: readToken(), stream: null, retry: 1000, connected: false,
   page: 'Chat', chat: 'main', panel: 'Activity', profileOpen: innerWidth >= 1100,
   profile: {}, library: 'Spaces', attachments: [], drafts: new Map(), approvals: new Map(),
-  steps: new Map(), waiting: new Set(), spent: new Map(), events: [], tasks: new Map(), options: new Map(), made: new Map(), chatVersion: 0,
+  steps: new Map(), waiting: new Set(), spent: new Map(), events: [], tasks: new Map(), options: new Map(), made: new Map(), reacts: new Map(), chatVersion: 0,
   screen: 'browser', busy: false, uploads: 0, briefings: [], recognition: null, call: null, voice: '', previousFocus: null
 };
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -407,7 +426,8 @@ const paths = {
   Phone:'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2', Bell:'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
   Bolt:'M13 2L4 14h7l-1 8 9-12h-7z', Info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v6M12 7.500v.01',
   Cog:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.400 15a1.700 1.700 0 0 0 .3 1.800l.1.1a2 2 0 1 1-2.800 2.800l-.1-.1a1.700 1.700 0 0 0-1.800-.3 1.700 1.700 0 0 0-1 1.500V21a2 2 0 1 1-4 0v-.1a1.700 1.700 0 0 0-1.100-1.500 1.700 1.700 0 0 0-1.800.3l-.1.1a2 2 0 1 1-2.800-2.800l.1-.1a1.700 1.700 0 0 0 .3-1.800 1.700 1.700 0 0 0-1.500-1H3a2 2 0 1 1 0-4h.1a1.700 1.700 0 0 0 1.500-1.100 1.700 1.700 0 0 0-.3-1.800l-.1-.1a2 2 0 1 1 2.800-2.800l.1.1a1.700 1.700 0 0 0 1.800.3H9a1.700 1.700 0 0 0 1-1.500V3a2 2 0 1 1 4 0v.1a1.700 1.700 0 0 0 1 1.500 1.700 1.700 0 0 0 1.800-.3l.1-.1a2 2 0 1 1 2.800 2.800l-.1.1a1.700 1.700 0 0 0-.3 1.800V9a1.700 1.700 0 0 0 1.500 1H21a2 2 0 1 1 0 4h-.1a1.700 1.700 0 0 0-1.500 1z',
-  Attach:'M12 5v14M5 12h14', Mic:'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', Send:'M12 19V5m-6 6 6-6 6 6'
+  Attach:'M12 5v14M5 12h14', Camera:'M4 8h3l2-3h6l2 3h3v11H4zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8', Photo:'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9.5h.01',
+  Video:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M10 8.5v7l6-3.5z', Clip:'M21 11.5l-8.6 8.6a5 5 0 0 1-7-7l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l8-8', Mic:'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', Send:'M12 19V5m-6 6 6-6 6 6'
 };
 function glyph(label) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -716,17 +736,30 @@ function taskTurn(task, open, next) {
   turn.id = 'turn-' + task.id;
   turn.append(el('time', '', time(task.created)));
   if (['human','web','cli','card'].includes(task.source)) {
-    const user = el('div', 'bubble user');
-    if (task.prompt) user.append(el('p', 'copy', task.prompt));
-    for (const file of task.attachments || []) user.append(fileButton(file));
-    // a thumbs up once the Pi has picked the message up (it is no longer waiting in line)
-    if (task.status && task.status !== 'queued' && task.status !== 'cancelled') {
-      const ack = el('span', 'ack', '👍');
-      ack.setAttribute('role', 'img');
-      ack.setAttribute('aria-label', profileName() + ' got this');
-      user.append(ack);
+    // photos stand on their own, like in a messaging app; other files sit in the bubble
+    const shown = file => /^image\/(png|jpeg|gif|webp|avif)$/.test(String(file.mime || '')) && !(Number(file.size) > 8 << 20);
+    const photos = (task.attachments || []).filter(shown), others = (task.attachments || []).filter(file => !shown(file));
+    let last = null;
+    if (photos.length) {
+      const media = el('div', 'sent-media');
+      for (const file of photos) media.append(fileCard(file));
+      turn.append(media);
+      last = media;
     }
-    turn.append(user);
+    if (task.prompt || others.length) {
+      const user = el('div', 'bubble user');
+      if (task.prompt) user.append(el('p', 'copy', task.prompt));
+      for (const file of others) user.append(fileCard(file));
+      turn.append(user);
+      last = user;
+    }
+    // once the Pi has picked the message up: the agent's reaction if it chose one, else a thumbs up
+    if (last && task.status && task.status !== 'queued' && task.status !== 'cancelled') {
+      const ack = el('span', 'ack', String(state.reacts.get(task.id) || task.agent_reaction || '👍').slice(0, 8));
+      ack.setAttribute('role', 'img');
+      ack.setAttribute('aria-label', profileName() + ' reacted');
+      last.append(ack);
+    }
   }
   const working = !['done','failed','cancelled','blocked'].includes(task.status);
   if (task.result) {
@@ -783,6 +816,11 @@ function taskTurn(task, open, next) {
 }
 // proof of what the agent set up or did; the Pi writes these, the agent cannot
 function madeCard(made) {
+  if (made.kind === 'file' && made.id) {
+    const box = el('div', 'made-file');
+    box.append(fileCard({id:made.id, name:String(made.name || 'file'), mime:made.mime, size:made.size}));
+    return box;
+  }
   const every = seconds => seconds % 86400 === 0 ? (seconds === 86400 ? 'Every day' : 'Every ' + seconds / 86400 + ' days')
     : seconds % 3600 === 0 ? (seconds === 3600 ? 'Every hour' : 'Every ' + seconds / 3600 + ' hours') : 'Every ' + Math.round(seconds / 60) + ' min';
   const clock = value => new Date('2000-01-01T' + value).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit', hour12:true});
@@ -927,17 +965,76 @@ function textDraft(item) {
   node.classList.add('approval');
   return node;
 }
-function fileButton(file) {
-  return button('↧ ' + file.name, async () => {
-    const value = await rpc('file.get', {id:file.id});
-    const bytes = Uint8Array.from(atob(value.data), character => character.charCodeAt(0));
-    const link = el('a');
-    link.href = URL.createObjectURL(new Blob([bytes], {type:'application/octet-stream'}));
-    link.download = value.name || 'attachment';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  }, 'pill');
+// ---- files: a card with the type, name and size; images show a preview
+const FILE_KINDS = [[/^image\//, 'IMG', '#7c5cff'], [/pdf/, 'PDF', '#e5484d'], [/word|opendocument\.text|rtf/, 'DOC', '#2f6fed'],
+  [/sheet|excel|csv/, 'XLS', '#1f9d55'], [/presentation|powerpoint/, 'PPT', '#e8710a'], [/zip|compressed|tar|7z|rar/, 'ZIP', '#8b8b8f'],
+  [/^audio\//, 'AUD', '#d6409f'], [/^video\//, 'VID', '#d6409f'], [/^text\/|json|markdown|xml/, 'TXT', '#6e6e73']];
+function fileKind(file) {
+  const mime = String(file.mime || '');
+  for (const [pattern, label, color] of FILE_KINDS) if (pattern.test(mime)) return [label, color];
+  const ext = String(file.name || '').includes('.') ? String(file.name).split('.').pop().toUpperCase().slice(0, 4) : '';
+  return [ext || 'FILE', '#6e6e73'];
 }
+function fileSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+}
+const fileCache = new Map();
+function fileData(file) {
+  if (!fileCache.has(file.id)) fileCache.set(file.id, rpc('file.get', {id:file.id}).catch(error => { fileCache.delete(file.id); throw error; }));
+  return fileCache.get(file.id);
+}
+async function saveFile(file) {
+  const value = await fileData(file);
+  const bytes = Uint8Array.from(atob(value.data), character => character.charCodeAt(0));
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob([bytes], {type:'application/octet-stream'}));
+  link.download = value.name || file.name || 'attachment';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+/** An image full screen, with a way to keep it. */
+async function viewImage(file) {
+  const value = await fileData(file);
+  const img = el('img', 'image-view');
+  img.alt = file.name;
+  img.src = 'data:' + file.mime + ';base64,' + value.data;
+  dialog(file.name, img, row(button('Save', () => saveFile(file), 'primary')));
+}
+/** A file as a card. Tap opens an image or saves anything else; `remove` adds a × (files waiting to be sent). */
+function fileCard(file, remove) {
+  const box = el('div', 'file-card');
+  const open = el('button', 'file-open');
+  open.type = 'button';
+  open.setAttribute('aria-label', 'Download ' + file.name);
+  const [label, color] = fileKind(file);
+  const image = /^image\/(png|jpeg|gif|webp|avif)$/.test(String(file.mime || '')) && !(Number(file.size) > 8 << 20);
+  open.onclick = () => (image ? viewImage(file) : saveFile(file)).catch(error => notice(box, error));
+  if (image) open.setAttribute('aria-label', 'View ' + file.name);
+  if (image) {
+    box.classList.add('file-image');
+    const img = el('img');
+    img.alt = file.name;
+    open.append(img);
+    fileData(file).then(value => { img.src = 'data:' + file.mime + ';base64,' + value.data; }).catch(() => box.classList.remove('file-image'));
+  }
+  const badge = el('span', 'file-badge', label);
+  badge.style.background = color;
+  const words = el('span', 'file-words');
+  words.append(el('b', '', file.name), el('small', '', [label === 'FILE' ? '' : label, fileSize(file.size)].filter(Boolean).join(' · ') || 'File'));
+  open.append(badge, words);
+  box.append(open);
+  if (remove) {
+    const x = el('button', 'file-remove', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Remove ' + file.name);
+    x.onclick = remove;
+    box.append(x);
+  }
+  return box;
+}
+function fileButton(file) { return fileCard(file); }
 function drawWho() {
   const who = $('who');
   if (!who) return;
@@ -953,13 +1050,10 @@ function drawWho() {
   who.setAttribute('aria-label', profileName() + (state.chatWorking ? ', working' : '') + '. Open profile');
 }
 function drawComposer() {
-  $('attachments').replaceChildren(...state.attachments.map(file => {
-    const chip = row(fileButton(file), button('Remove ' + file.name, () => {
-      state.attachments = state.attachments.filter(entry => entry !== file);
-      drawComposer();
-    }, 'pill'));
-    return chip;
-  }));
+  $('attachments').replaceChildren(...state.attachments.map(file => fileCard(file, () => {
+    state.attachments = state.attachments.filter(entry => entry !== file);
+    drawComposer();
+  })));
   const sending = Boolean($('message').value.trim() || state.attachments.length);
   $('send').replaceChildren(glyph(sending ? 'Send' : 'Mic'));
   $('send').classList.toggle('ready', sending);
@@ -971,12 +1065,32 @@ function drawComposer() {
   $('stop').hidden = !state.chatWorking;
   $('stop').replaceChildren(el('i'));
 }
+/** A photo made small enough for the model (and the Pi) before it is sent: longest side 2048 px, JPEG.
+ * HEIC and other phone formats are converted when this browser can open them; otherwise the original goes. */
+async function shrinkImage(file) {
+  const heic = /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name);
+  if (!/^image\//.test(file.type) && !heic) return file;
+  if (/gif|svg/.test(file.type)) return file;
+  let bitmap;
+  try { bitmap = await createImageBitmap(file); } catch { return file; }
+  const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+  if (scale === 1 && file.size < 1.5 * 1024 * 1024 && !heic) { bitmap.close?.(); return file; }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+  if (!blob) return file;
+  return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', {type:'image/jpeg'});
+}
 async function upload(files, attach = true) {
   const chat = state.chat;
   state.uploads++;
   drawComposer();
   try {
-    for (const file of files) {
+    for (const original of files) {
+      const file = await shrinkImage(original);
       if (file.size > 16 * 1024 * 1024) {
         notice($('composer'), new Error(file.name + ' exceeds 16 MB.'));
         continue;
@@ -2690,6 +2804,7 @@ function handleEvent(entry) {
       // what the task has used so far, shown next to its current step
       if (entry.kind === 'spent') { state.spent.set(id, entry.data || {}); break; }
       // something it set up or did: shown as a card under its reply
+      if (entry.kind === 'react') { state.reacts.set(id, String(entry.data?.emoji || '')); break; }
       if (entry.kind === 'made') { state.made.set(id, [...(state.made.get(id) || []), entry.data || {}].slice(-10)); break; }
       // Fall through for progress steps.
     case 'tool':
@@ -2781,7 +2896,33 @@ function bind() {
     if (state.previousFocus?.isConnected) state.previousFocus.focus();
     state.previousFocus = null;
   });
-  $('attach').onclick = () => $('files').click();
+  // the + opens a small menu: camera, photos, videos or any file
+  $('attach').onclick = event => {
+    event.stopPropagation();
+    const old = document.querySelector('.attach-menu');
+    if (old) return old.remove();
+    const menu = el('div', 'attach-menu');
+    menu.setAttribute('role', 'menu');
+    const pick = (label, icon, accept, capture) => {
+      const item = el('button', 'attach-item');
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.append(glyph(icon), el('span', '', label));
+      item.onclick = () => {
+        menu.remove();
+        $('files').accept = accept;
+        if (capture) $('files').setAttribute('capture', 'environment'); else $('files').removeAttribute('capture');
+        $('files').click();
+      };
+      return item;
+    };
+    menu.append(pick('Camera', 'Camera', 'image/*', true), pick('Photos', 'Photo', 'image/*'), pick('Videos', 'Video', 'video/*'), pick('Files', 'Clip', ''));
+    $('composer').append(menu);
+    menu.querySelector('button').focus();
+    const close = e => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('click', close); } };
+    setTimeout(() => document.addEventListener('click', close));
+    menu.addEventListener('keydown', e => { if (e.key === 'Escape') { menu.remove(); $('attach').focus(); } });
+  };
   $('files').onchange = async () => {
     const files = [...$('files').files];
     $('files').value = '';

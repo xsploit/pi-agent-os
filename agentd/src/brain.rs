@@ -89,6 +89,8 @@ fn life_tools() -> Vec<Value> {
     let obj = |props: Value, req: &[&str]| json!({"type": "object", "properties": props, "required": req});
     let st = json!({"type": "string"});
     vec![
+        f("react", "Tap one emoji reaction on the human's message, the way a friend reacts in a chat: humor, warmth, a small win, something specific they shared (a movie night photo might get popcorn). Not on every message, only when one fits; for a hard or sad moment a caring one, never a playful one. Then answer as usual.",
+          obj(json!({"emoji": {"type": "string", "description": "exactly one emoji"}}), &["emoji"])),
         f("quick_replies", "Offer 2-4 tappable answers under your final message, for a bounded choice. Tapping sends that exact text. Use at most once, then end your turn.",
           obj(json!({"choices": {"type": "array", "items": st}}), &["choices"])),
         f("post", "Add a post to the human's feed, or an idea card they can run with one tap (prompt = the exact instruction to run).",
@@ -566,8 +568,15 @@ impl Run {
                 Ok(p) => note.push_str(&format!("\n[attached file: {p} ({mime})]")),
                 Err(e) => note.push_str(&format!("\n[an attachment could not be opened: {e:#}]")),
             }
+            let data = file["data"].as_str().unwrap_or("");
             if ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&mime) {
-                images.push(json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{}", file["data"].as_str().unwrap_or(""))}}));
+                // the models take up to about 5 MB per image (the app shrinks photos before sending, so this is rare)
+                if data.len() > 6_500_000 { note.push_str("
+[that image is too large for you to see; say so and ask for a smaller one or a screenshot]"); }
+                else { images.push(json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{data}")}})); }
+            } else if mime.starts_with("image/") {
+                note.push_str(&format!("
+[that image is in a format you cannot see ({mime}); say so instead of guessing what it shows]"));
             }
         }
         if images.is_empty() { return json!(format!("{task}{note}")); }
@@ -580,6 +589,11 @@ impl Run {
         let mut c = self.client().await?;
         let g = |k: &str| a[k].as_str().unwrap_or("");
         Ok(match name {
+            "react" => {
+                let e = valid_reaction(g("emoji")).context("one emoji only")?;
+                self.event("react", json!({"emoji": e})).await;
+                "reacted".into()
+            }
             "quick_replies" => {
                 let choices: Vec<String> = a["choices"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| x.chars().take(200).collect()).take(4).collect();
                 if choices.is_empty() { anyhow::bail!("choices is empty"); }
@@ -619,7 +633,7 @@ impl Run {
                 "save" => {
                     let data = tokio::fs::read(g("path")).await.with_context(|| format!("reading {}", g("path")))?;
                     let name = std::path::Path::new(g("path")).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    c.call("file.put", json!({"name": name, "mime": mime_of(&name), "data": B64.encode(data)})).await?.to_string()
+                    c.call("file.put", json!({"task": self.task_id, "name": name, "mime": mime_of(&name), "data": B64.encode(data)})).await?.to_string()
                 }
                 _ => c.call("item.list", json!({"kind": "file"})).await?.to_string(),
             },
@@ -704,7 +718,7 @@ impl Run {
         let text = r["text"].as_str().unwrap_or("");
         if !text.contains("\"ok\": true") && !text.contains("\"ok\":true") { anyhow::bail!("the document was not made: {}", text.chars().take(1500).collect::<String>()); }
         let data = tokio::fs::read(&out).await?;
-        let f = c.call("file.put", json!({"name": format!("{}.{format}", name.trim()), "mime": mime_of(&out), "data": B64.encode(data)})).await?;
+        let f = c.call("file.put", json!({"task": self.task_id, "name": format!("{}.{format}", name.trim()), "mime": mime_of(&out), "data": B64.encode(data)})).await?;
         Ok(format!("made {out} and added it to the library: {f}"))
     }
 
@@ -762,6 +776,13 @@ fn excerpt(t: &str, head: usize, tail: usize) -> String {
 }
 
 /// The SDK runner reads its job as JSON, so the human sees the whole task on an approval card.
+/// One emoji (with its modifiers), nothing else: what the agent may tap on the human's message.
+pub(crate) fn valid_reaction(e: &str) -> Option<String> {
+    let e = e.trim();
+    let ok = !e.is_empty() && e.chars().count() <= 8 && e.len() <= 32 && !e.chars().any(|c| c.is_ascii() || c.is_whitespace() || c.is_control());
+    ok.then(|| e.to_string())
+}
+
 fn engine_command(engine: &str, task: &str, cwd: &str, session: &str, token_file: &str) -> String {
     let engine = if ["claude", "muse"].contains(&engine) { engine } else { "codex" };
     let mut job = json!({"task": task, "cwd": cwd});
@@ -863,6 +884,10 @@ mod tests {
     #[test] fn excerpts_keep_both_ends() {
         assert_eq!(excerpt("short", 3, 3), "short");
         assert_eq!(excerpt("äbcdefghij", 2, 3), "äb [...] hij");
+    }
+    #[test] fn reactions_are_one_emoji() {
+        for ok in ["🍿", "👍🏽", "❤️", "🧑‍💻"] { assert!(valid_reaction(ok).is_some(), "{ok}"); }
+        for bad in ["", "ok", "🍿 lol", "<b>", "🍿🍿🍿🍿🍿🍿🍿🍿🍿"] { assert!(valid_reaction(bad).is_none(), "{bad}"); }
     }
     #[test] fn engine_tasks_are_quoted() {
         let c = engine_command("codex; reboot", "x'; rm -rf ~; '", "/home/agent/work", "s1", "/home/agent/.cache/piagent/engine-t 1.token");

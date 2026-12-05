@@ -933,9 +933,10 @@ Checked the page at 9."] { assert!(nothing(quiet), "{quiet:?}"); }
         // a saved memory, a new space and a real action get cards too; reading and small steps do not
         b.handle(&Caller::Brain, "memory.set", json!({"key": "car", "value": "2014 Civic", "source": "t-made"})).await.unwrap();
         b.handle(&Caller::Brain, "item.add", json!({"task": "t-made", "kind": "space", "title": "Oil log", "body": "<p>hi</p>"})).await.unwrap();
+        b.handle(&Caller::Brain, "file.put", json!({"task": "t-made", "name": "report.pdf", "mime": "application/pdf", "data": "JVBERi0="})).await.unwrap();
         let kinds: Vec<String> = b.store.q("SELECT data FROM task_log WHERE task_id='t-made' AND kind='made' ORDER BY ts", params![]).iter()
             .map(|r| serde_json::from_str::<Value>(r["data"].as_str().unwrap()).unwrap()["kind"].as_str().unwrap().to_string()).collect();
-        assert_eq!(kinds, ["goal", "memory", "space"]);
+        assert_eq!(kinds, ["goal", "memory", "space", "file"]);
         assert_eq!(action_card("connector", &json!({"service": "gmail", "method": "send_email"})).unwrap()["text"], "send email in gmail");
         assert_eq!(action_card("write_file", &json!({"path": "/home/agent/oil.md"})).unwrap()["text"], "Saved /home/agent/oil.md");
         for quiet in ["shell", "browser_click", "read_file", "ui_act"] { assert!(action_card(quiet, &json!({})).is_none(), "{quiet}"); }
