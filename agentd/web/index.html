@@ -155,6 +155,17 @@ main:not(.chat) .content{max-width:680px} main:not(.chat) header{width:100%;max-
 .file-image .file-open{flex-direction:column;align-items:stretch;padding:0;overflow:hidden;gap:0} .file-image img{display:block;width:100%;max-height:260px;object-fit:cover;background:#1f1f21}
 .file-image .file-badge{display:none} .file-image .file-words{padding:6px 10px 8px}
 .bubble.user .file-open{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.18)} .bubble.user .file-words small{color:rgba(255,255,255,.75)}
+.toast{position:fixed;left:50%;bottom:calc(110px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:7;padding:10px 16px;border-radius:999px;background:#3a3a3d;color:#fff;font-size:.95rem;box-shadow:0 6px 20px #0008}
+.msg-more{position:absolute;top:4px;right:4px;width:30px;height:30px;min-height:0;padding:0;border-radius:50%;background:transparent;border:0;color:var(--muted);font-size:18px;line-height:1;opacity:0;transition:opacity .15s}
+.bubble:hover .msg-more,.bubble:focus-within .msg-more,.msg-more:focus-visible{opacity:1} @media (pointer: coarse){.msg-more{display:none}}
+.bubble:not(.user) .msg-more{top:50%;right:-36px;transform:translateY(-50%)} .bubble.user .msg-more{top:50%;right:auto;left:-36px;transform:translateY(-50%)}
+.bubble:hover .msg-more,.msg-more:hover{background:#2a2a2c}
+.msg-menu{position:fixed;z-index:6;min-width:220px;max-width:calc(100vw - 16px);padding:8px;border-radius:18px;background:#2c2c2e;box-shadow:0 12px 34px #000b;display:grid;gap:2px}
+.react-tray{display:flex;flex-wrap:wrap;gap:2px;padding:2px 2px 8px;margin-bottom:4px;border-bottom:1px solid var(--line)} .react-tray.all{max-width:300px}
+.react-pick{width:40px;height:40px;min-height:0;padding:0;border-radius:50%;background:transparent;border:0;font-size:22px;display:grid;place-items:center}
+.react-pick:hover,.react-pick:focus-visible{background:#3a3a3d} .react-pick[aria-pressed=true]{background:#0a84ff55}
+.msg-item{text-align:left;padding:11px 14px;border-radius:10px;background:transparent;border:0;color:inherit;font-size:1rem} .msg-item:hover,.msg-item:focus-visible{background:#3a3a3d}
+.my-reaction{position:absolute;right:-6px;bottom:-12px;min-height:0;padding:3px 6px;border-radius:999px;background:#2e2e30;box-shadow:0 0 0 2px #181819;font-size:14px;line-height:1}
 .attach-menu{position:absolute;left:12px;bottom:calc(100% - 4px);z-index:3;display:grid;gap:2px;padding:8px;min-width:200px;border-radius:20px;background:#2c2c2e;box-shadow:0 10px 30px #000a}
 .attach-item{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px;background:transparent;border:0;color:inherit;font-size:1.05rem;text-align:left}
 .attach-item:hover,.attach-item:focus-visible{background:#3a3a3d} .attach-item svg{width:24px;height:24px}
@@ -750,6 +761,7 @@ function taskTurn(task, open, next) {
       const user = el('div', 'bubble user');
       if (task.prompt) user.append(el('p', 'copy', task.prompt));
       for (const file of others) user.append(fileCard(file));
+      if (task.prompt) attachMenu(user, {text:task.prompt, task, reactable:false});
       turn.append(user);
       last = user;
     }
@@ -781,12 +793,16 @@ function taskTurn(task, open, next) {
       }
       bubble.append(option);
     }
-    const react = button(task.reaction ? '♥' : '♡', () => change('task.react', {id:task.id, reaction:task.reaction ? '' : 'heart'}), 'react');
-    react.setAttribute('aria-label', task.reaction ? 'Clear reaction' : 'React with heart');
-    react.setAttribute('aria-pressed', String(Boolean(task.reaction)));
-    bubble.append(react);
-    // double-tap a reply to heart it; the heart shows once it is set
-    bubble.ondblclick = event => { if (!event.target.closest('button,a')) react.click(); };
+    // your reaction, as a badge on the reply
+    const mine = reactionEmoji(task.reaction);
+    if (mine) {
+      const badge = button(mine, () => change('task.react', {id:task.id, reaction:''}), 'my-reaction');
+      badge.setAttribute('aria-label', 'Your reaction ' + mine + '. Remove it');
+      bubble.append(badge);
+    }
+    attachMenu(bubble, {text:task.result, task, reactable:true});
+    // double-tap a reply to heart it
+    bubble.ondblclick = event => { if (!event.target.closest('button,a')) change('task.react', {id:task.id, reaction:mine === '❤️' ? '' : '❤️'}); };
     turn.append(bubble);
   }
   const made = [...(task.made || []), ...(state.made.get(task.id) || [])];
@@ -847,6 +863,76 @@ function madeCard(made) {
   card.append(el('span', 'made-icon', icon), words);
   if (open) card.append(el('span', 'made-go', '›'));
   return card;
+}
+// ---- the message menu: react, reply, copy, share. From the ⋯ button or a long press.
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const MORE_REACTIONS = ['🔥', '🎉', '👏', '💯', '🤔', '👀', '😅', '🙌', '💪', '✅', '❌', '🍿', '😎', '🥲', '😡', '🤝', '💀', '🫡'];
+/** A reaction as shown: the old "heart" value counts as ❤️. */
+function reactionEmoji(value) { return value === 'heart' ? '❤️' : String(value || ''); }
+/** A short neutral message at the bottom of the screen. */
+function toast(text) {
+  document.querySelector('.toast')?.remove();
+  const t = el('div', 'toast', text);
+  t.setAttribute('role', 'status');
+  document.body.append(t);
+  setTimeout(() => t.remove(), 1800);
+}
+function attachMenu(bubble, item) {
+  const more = el('button', 'msg-more', '⋯');
+  more.type = 'button';
+  more.setAttribute('aria-label', 'More options');
+  more.setAttribute('aria-haspopup', 'menu');
+  more.onclick = event => { event.stopPropagation(); messageMenu(more, item); };
+  bubble.append(more);
+  // a long press does the same on a phone
+  let timer = null;
+  bubble.addEventListener('touchstart', event => {
+    if (event.target.closest('button,a,input,textarea')) return;
+    timer = setTimeout(() => { timer = null; navigator.vibrate?.(10); messageMenu(more, item); }, 480);
+  }, {passive:true});
+  for (const stop of ['touchend', 'touchmove', 'touchcancel']) bubble.addEventListener(stop, () => { clearTimeout(timer); timer = null; }, {passive:true});
+  bubble.addEventListener('contextmenu', event => { if (window.matchMedia('(pointer: coarse)').matches) event.preventDefault(); });
+}
+function messageMenu(anchor, item) {
+  document.querySelector('.msg-menu')?.remove();
+  const menu = el('div', 'msg-menu');
+  menu.setAttribute('role', 'menu');
+  const close = () => { menu.remove(); document.removeEventListener('click', outside, true); };
+  const outside = event => { if (!menu.contains(event.target)) close(); };
+  const current = reactionEmoji(item.task.reaction);
+  if (item.reactable) {
+    const tray = el('div', 'react-tray');
+    const pick = emoji => {
+      const b = button(emoji, async () => { close(); await change('task.react', {id:item.task.id, reaction:current === emoji ? '' : emoji}); }, 'react-pick');
+      b.setAttribute('aria-label', 'React with ' + emoji);
+      b.setAttribute('aria-pressed', String(current === emoji));
+      return b;
+    };
+    tray.append(...QUICK_REACTIONS.map(pick));
+    const plus = button('+', () => { tray.replaceChildren(...[...QUICK_REACTIONS, ...MORE_REACTIONS].map(pick)); tray.classList.add('all'); }, 'react-pick');
+    plus.setAttribute('aria-label', 'More reactions');
+    tray.append(plus);
+    menu.append(tray);
+  }
+  const text = asText(item.text || '');
+  const entry = (label, run) => { const b = button(label, async () => { close(); await run(); }, 'msg-item'); b.setAttribute('role', 'menuitem'); return b; };
+  menu.append(
+    entry('Reply', () => {
+      const quote = text.split(/\n/).slice(0, 3).join(' ').slice(0, 200);
+      $('message').value = '> ' + quote + '\n' + $('message').value;
+      drawComposer();
+      $('message').focus();
+    }),
+    entry('Copy', async () => { await navigator.clipboard.writeText(text); toast('Copied'); }),
+    entry('Share', async () => { if (navigator.share) await navigator.share({text}).catch(() => {}); else { await navigator.clipboard.writeText(text); toast('Copied'); } }));
+  document.body.append(menu);
+  // under the ⋯, kept on screen
+  const r = anchor.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
+  menu.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+  menu.addEventListener('keydown', event => { if (event.key === 'Escape') { close(); anchor.focus(); } });
+  setTimeout(() => document.addEventListener('click', outside, true));
+  menu.querySelector('button')?.focus();
 }
 function stepLabel(kind, data) {
   if (typeof data === 'string') {

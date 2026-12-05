@@ -280,7 +280,10 @@ impl Broker {
             "chat.messages" => json!(self.messages(p)),
             "task.react" => {
                 need_human()?;
-                self.store.exec("UPDATE tasks SET reaction=? WHERE id=?", params![clip(s(p, "reaction"), 16), id]);
+                // one emoji (or nothing); "heart" is the older way of saying ❤️
+                let r = s(p, "reaction");
+                let r = if r.is_empty() || r == "heart" { r.to_string() } else { crate::brain::valid_reaction(r).context("a reaction is one emoji")? };
+                self.store.exec("UPDATE tasks SET reaction=? WHERE id=?", params![r, id]);
                 ok
             }
             "search" => {
